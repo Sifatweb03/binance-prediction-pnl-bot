@@ -74,6 +74,7 @@ class MachineTest(unittest.TestCase):
 class PaperSimTest(unittest.TestCase):
     def drive(self, trader, colours, pair="BTC15"):
         """Feed closed candles; tick inside each next candle for entry."""
+        trader.set_pairs({pair: True})
         trader.start_paper()
         base = 1_700_000_100_000 - (1_700_000_100_000 % TF)
         candles = []
@@ -319,13 +320,20 @@ class ApiAuthTest(unittest.TestCase):
 
 class PairSetTest(unittest.TestCase):
     def test_defaults_on_off(self):
+        # Baked defaults = Sifat's screenshots 2026-12-17 23:53.
         t = make_trader()
         self.assertEqual(
-            {k: v for k, v in t.pairs_on.items() if v},
-            {"BTC15": True, "ETH5": True, "ETH1H": True})
-        for k in ("BTC", "ETH", "ETH3", "BTC1H", "ETH5M7", "BTC5M7",
-                  "NVDA15", "BTC1H6", "ETH1H6"):
+            {k for k, v in t.pairs_on.items() if v},
+            {"BTC5M7", "ETH5M7", "ETH5", "ETH", "BTC1H6", "ETH1H6"})
+        for k in ("BTC", "BTC15", "ETH3", "NVDA15", "ETH1H", "BTC1H"):
             self.assertFalse(t.pairs_on[k], k)
+        for k in t.pair_stakes:
+            want = {1: 2.0, 2: 4.0} if k in ("BTC1H6", "ETH1H6") \
+                else {1: 1.0, 2: 2.0}
+            self.assertEqual(t.pair_stakes[k], want, k)
+        self.assertTrue(t.settings["advance_15m"])
+        self.assertTrue(t.settings["advance_1h"])
+        self.assertFalse(t.settings["advance_5m"])
 
     def test_pair_configs(self):
         from auto_trade import PAIRS
@@ -347,24 +355,42 @@ class PairSetTest(unittest.TestCase):
         self.assertFalse(entry_allowed("BTC1H", 200, 2.90))
         self.assertTrue(entry_allowed("BTC1H", 200, 2.80))
 
-    def test_migration_preserves_existing_new_off(self):
-        # Old saved state: only the original 3 pairs, ETH5 turned OFF.
+    def test_migration_resets_to_baked_defaults_once(self):
+        # Old saved state (no defaults_version): toggles/stakes/
+        # advance switches replaced by baked defaults ONCE; balance
+        # and rounds preserved. After that, changes persist.
         fd, path = tempfile.mkstemp(suffix=".json")
         with os.fdopen(fd, "w") as f:
             json.dump({"paper_balance": 61.5, "rounds": [], "entered": [],
                        "pairs_on": {"BTC15": True, "ETH5": False,
-                                    "ETH1H": True}}, f)
+                                    "ETH1H": True},
+                       "pair_stakes": {"BTC1H6": {"1": 1, "2": 2},
+                                       "ETH5": {"1": 3, "2": 6}},
+                       "settings": {"advance_5m": True,
+                                    "advance_15m": False,
+                                    "advance_1h": False,
+                                    "sound": False}}, f)
         t = AutoTrader(state_file=path, notify=lambda x: None)
-        self.assertTrue(t.pairs_on["BTC15"])
-        self.assertFalse(t.pairs_on["ETH5"])       # preserved
-        self.assertTrue(t.pairs_on["ETH1H"])
-        for k in ("BTC", "ETH", "ETH3", "BTC1H", "ETH5M7", "BTC5M7",
-                  "NVDA15", "BTC1H6", "ETH1H6"):  # new pairs default OFF
-            self.assertFalse(t.pairs_on[k], k)
+        self.assertEqual({k for k, v in t.pairs_on.items() if v},
+                         {"BTC5M7", "ETH5M7", "ETH5", "ETH",
+                          "BTC1H6", "ETH1H6"})
+        self.assertEqual(t.pair_stakes["BTC1H6"], {1: 2.0, 2: 4.0})
+        self.assertEqual(t.pair_stakes["ETH1H6"], {1: 2.0, 2: 4.0})
+        self.assertEqual(t.pair_stakes["ETH5"], {1: 1.0, 2: 2.0})
+        self.assertFalse(t.settings["advance_5m"])
+        self.assertTrue(t.settings["advance_15m"])
+        self.assertTrue(t.settings["advance_1h"])
+        self.assertFalse(t.settings["sound"])  # other settings kept
         self.assertEqual(t.paper_balance, 61.5)
-        # Stakes migrate to $1/$2 defaults for every pair.
-        for k in t.pair_stakes:
-            self.assertEqual(t.pair_stakes[k], {1: 1.0, 2: 2.0}, k)
+        # His later changes persist (no second reset).
+        t.set_pairs({"BTC15": True, "ETH5": False})
+        t.set_stakes("ETH5", 3, 6)
+        t.set_settings({"advance_5m": True})
+        t2 = AutoTrader(state_file=path, notify=lambda x: None)
+        self.assertTrue(t2.pairs_on["BTC15"])
+        self.assertFalse(t2.pairs_on["ETH5"])
+        self.assertEqual(t2.pair_stakes["ETH5"], {1: 3.0, 2: 6.0})
+        self.assertTrue(t2.settings["advance_5m"])
 
     def test_toggle_off_pair_and_persist(self):
         t = make_trader()
@@ -808,6 +834,7 @@ class NotificationTest(unittest.TestCase):
         # rounds/notifications (the 16:47 duplicate's root cause).
         msgs = []
         t = make_trader(notify=msgs.append)
+        t.set_pairs({"BTC15": True})
         t.set_settings({"paper_notifications": True})
         t.start_paper()
         base = 1_700_000_100_000 - (1_700_000_100_000 % TF)
@@ -946,6 +973,7 @@ class StakeEditTest(unittest.TestCase):
 
     def test_paper_round_uses_pair_stakes(self):
         t = make_trader()
+        t.set_pairs({"BTC15": True})
         t.set_stakes("BTC15", 2, 4)
         t.start_paper()
         base = 1_700_000_100_000 - (1_700_000_100_000 % TF)
@@ -965,7 +993,7 @@ class StakeEditTest(unittest.TestCase):
 
 
 class NewPairsTest(unittest.TestCase):
-    """ETH/BTC 5m N=7, NVDA 15m N=5, BTC/ETH 1H N=6 (default OFF)."""
+    """ETH/BTC 5m N=7, NVDA 15m N=5, BTC/ETH 1H N=6."""
 
     def test_configs_distinct_keys(self):
         from auto_trade import PAIRS, pair_label
@@ -976,7 +1004,8 @@ class NewPairsTest(unittest.TestCase):
                   "ETH1H6": (3600, 6, "ETH 1H N=6")}
         for k, (tf, n, label) in expect.items():
             self.assertEqual((PAIRS[k]["tf_sec"], PAIRS[k]["n"]), (tf, n), k)
-            self.assertFalse(PAIRS[k]["default_on"], k)
+            # Baked defaults 2026-12-17 23:53: only NVDA15 OFF here.
+            self.assertEqual(PAIRS[k]["default_on"], k != "NVDA15", k)
             self.assertEqual(pair_label(k), label)
         # Existing pairs unchanged and distinct from the new ones.
         self.assertEqual(PAIRS["BTC"]["n"], 4)
@@ -1345,8 +1374,45 @@ class PairGroupingTest(unittest.TestCase):
         self.assertFalse(trader2.settings["sound"])
 
 
+class _AdvanceQuoteClient:
+    """Fake quotes: same-direction certainty + next-candle entry.
+
+    quote_for(pair, direction, stake, end, allow_low_payout=True)
+    is the current-candle certainty check; without the flag it is
+    the next-candle advance order quote (paper, no order placed).
+    """
+
+    def __init__(self, same_payout=1.01, next_payout=2.10):
+        self.same_payout = same_payout
+        self.next_payout = next_payout
+        self.calls = []
+
+    def quote_for(self, pair, direction, stake, end_ms,
+                  allow_low_payout=False):
+        self.calls.append((pair, direction, end_ms, allow_low_payout))
+        payout = self.same_payout if allow_low_payout \
+            else self.next_payout
+        if payout is None:
+            return None
+        return {"payout": payout, "quote_id": "q-adv"}
+
+
 class AdvanceEntryTest(unittest.TestCase):
-    """Advance entry (Sifat 2026-12-17): N-1 closed + current strong."""
+    """Advance entry payout rule (Sifat 2026-12-17): same-direction
+    payout 1.00x-1.01x counts current candle as the Nth."""
+
+    def setUp(self):
+        os.environ["PAPER_USE_QUOTES"] = "1"
+
+    def tearDown(self):
+        os.environ.pop("PAPER_USE_QUOTES", None)
+
+    def make_advance_trader(self, same_payout=1.01, next_payout=2.10,
+                            **kw):
+        client = _AdvanceQuoteClient(same_payout, next_payout)
+        t = make_trader(live_client_factory=lambda: client, **kw)
+        t._advance_client = client
+        return t
 
     def find_entry(self, pair, tf_ms, pred):
         base = 1_700_000_100_000 - (1_700_000_100_000 % tf_ms)
@@ -1358,7 +1424,8 @@ class AdvanceEntryTest(unittest.TestCase):
 
     def drive_advance(self, trader, entry, pair="BTC15", tf_ms=TF,
                       run="green", move=0.3):
-        """One closed run candle (N=2) + strong current -> advance."""
+        """One closed run candle (N=2) + current -> advance check."""
+        trader.set_pairs({pair: True})
         trader.start_paper()
         trader.set_settings({"paper_notifications": True})
         closed = [candle(entry - 2 * tf_ms, run)]
@@ -1368,23 +1435,38 @@ class AdvanceEntryTest(unittest.TestCase):
                     current_by_pair={pair: current})
         return closed
 
-    def test_signal_detection(self):
-        m = PairMachine("BTC15")  # N=2: one closed green is N-1
+    def test_signal_detection_payout_rule_both_directions(self):
+        # Green run (N=2): current Up payout 1.00-1.01 -> advance DOWN.
+        m = PairMachine("BTC15")
         m.on_closed_candle(0, "green")
-        cur = {"start_ms": TF, "open_px": 100.0, "close_px": 100.3}
+        cur = {"start_ms": TF, "open_px": 100.0, "close_px": 100.05}
+        for payout in (1.00, 1.005, 1.01):
+            self.assertEqual(
+                advance_signal("BTC15", m, cur, 2 * TF - 30_000,
+                               payout), "DOWN", payout)
+        # >1.01x: not ~99% certain, no advance (weak or strong move).
+        for payout in (1.02, 1.10, 1.50, None):
+            self.assertIsNone(
+                advance_signal("BTC15", m, cur, 2 * TF - 30_000,
+                               payout), payout)
+        strong = {"start_ms": TF, "open_px": 100.0, "close_px": 101.0}
+        self.assertIsNone(
+            advance_signal("BTC15", m, strong, 2 * TF - 30_000, 1.05))
+        # Too early in candle / opposite colour: no advance.
+        self.assertIsNone(
+            advance_signal("BTC15", m, cur, TF + 60_000, 1.01))
+        opp = {"start_ms": TF, "open_px": 100.0, "close_px": 99.95}
+        self.assertIsNone(
+            advance_signal("BTC15", m, opp, 2 * TF - 30_000, 1.01))
+        # Red run: current Down payout 1.00-1.01 -> advance UP.
+        m2 = PairMachine("BTC15")
+        m2.on_closed_candle(0, "red")
+        cur_r = {"start_ms": TF, "open_px": 100.0, "close_px": 99.95}
         self.assertEqual(
-            advance_signal("BTC15", m, cur, 2 * TF - 30_000), "DOWN")
-        # Weak move (<0.15%): no advance.
-        weak = {"start_ms": TF, "open_px": 100.0, "close_px": 100.05}
+            advance_signal("BTC15", m2, cur_r, 2 * TF - 30_000, 1.01),
+            "UP")
         self.assertIsNone(
-            advance_signal("BTC15", m, weak, 2 * TF - 30_000))
-        # Too early in candle: no advance.
-        self.assertIsNone(
-            advance_signal("BTC15", m, cur, TF + 60_000))
-        # Current candle opposite colour: no advance.
-        opp = {"start_ms": TF, "open_px": 100.0, "close_px": 99.7}
-        self.assertIsNone(
-            advance_signal("BTC15", m, opp, 2 * TF - 30_000))
+            advance_signal("BTC15", m2, cur_r, 2 * TF - 30_000, 1.02))
 
     def test_defaults_and_toggle_persist(self):
         t = make_trader(demo=True)
@@ -1400,8 +1482,8 @@ class AdvanceEntryTest(unittest.TestCase):
 
     def test_paper_advance_fill_no_duplicate_win(self):
         msgs = []
-        t = make_trader(notify=msgs.append)
-        entry = self.find_entry("BTC15", TF, lambda p: p >= 2.0)
+        t = self.make_advance_trader(notify=msgs.append)
+        entry = self.find_entry("BTC15", TF, lambda p: True)
         closed = self.drive_advance(t, entry)
         self.assertIn("BTC15", t.active)
         rnd = t.active["BTC15"]
@@ -1425,8 +1507,9 @@ class AdvanceEntryTest(unittest.TestCase):
         t.stop()
 
     def test_step2_after_advance_loss(self):
-        t = make_trader()
-        entry = self.find_entry("BTC15", TF, lambda p: p >= 2.0)
+        # Step2 paper entry quotes too (PAPER_USE_QUOTES): 2.10x.
+        t = self.make_advance_trader()
+        entry = self.find_entry("BTC15", TF, lambda p: True)
         closed = self.drive_advance(t, entry)
         closed = closed + [candle(entry - TF, "green"),
                            candle(entry, "green")]  # step1 DOWN loses
@@ -1444,8 +1527,8 @@ class AdvanceEntryTest(unittest.TestCase):
 
     def test_flip_at_close_noted_round_continues(self):
         msgs = []
-        t = make_trader(notify=msgs.append)
-        entry = self.find_entry("BTC15", TF, lambda p: p >= 2.0)
+        t = self.make_advance_trader(notify=msgs.append)
+        entry = self.find_entry("BTC15", TF, lambda p: True)
         closed = self.drive_advance(t, entry)
         # Signal candle flips red at close: noted, round continues.
         closed = closed + [candle(entry - TF, "red")]
@@ -1459,8 +1542,10 @@ class AdvanceEntryTest(unittest.TestCase):
         t.stop()
 
     def test_low_payout_skips_advance_normal_entry_tries(self):
-        t = make_trader()
-        entry = self.find_entry("BTC15", TF, lambda p: 1.85 <= p < 2.0)
+        # Advance order quote 1.90x < 2.00x early rule: skip advance;
+        # normal entry after candle open fills at 1.90x (band ok).
+        t = self.make_advance_trader(next_payout=1.90)
+        entry = self.find_entry("BTC15", TF, lambda p: True)
         closed = self.drive_advance(t, entry)
         self.assertNotIn("BTC15", t.active)  # advance skipped (<2.00x)
         # Normal trigger at candle open still enters (band 1.85x+).
@@ -1473,8 +1558,8 @@ class AdvanceEntryTest(unittest.TestCase):
 
     def test_5m_default_off_then_on(self):
         tf5 = 300_000
-        entry = self.find_entry("BTC", tf5, lambda p: p >= 1.90)
-        t = make_trader()
+        entry = self.find_entry("BTC", tf5, lambda p: True)
+        t = self.make_advance_trader()
         t.set_pairs({"BTC": True})
         t.start_paper()
         closed = [candle(entry - 4 * tf5, "green"),
@@ -1490,6 +1575,38 @@ class AdvanceEntryTest(unittest.TestCase):
                current_by_pair={"BTC": current})
         self.assertIn("BTC", t.active)
         self.assertTrue(t.active["BTC"]["advance"])
+        t.stop()
+
+    def test_same_payout_above_101_no_advance(self):
+        t = self.make_advance_trader(same_payout=1.02)
+        entry = self.find_entry("BTC15", TF, lambda p: True)
+        self.drive_advance(t, entry)
+        self.assertNotIn("BTC15", t.active)
+        t.stop()
+
+    def test_red_run_advance_up(self):
+        t = self.make_advance_trader(same_payout=1.00)
+        entry = self.find_entry("BTC15", TF, lambda p: True)
+        self.drive_advance(t, entry, run="red")
+        self.assertIn("BTC15", t.active)
+        self.assertEqual(t.active["BTC15"]["direction"], "UP")
+        self.assertTrue(t.active["BTC15"]["advance"])
+        # Certainty quote was for DOWN (same direction as red run).
+        self.assertIn(("BTC15", "DOWN", entry, True),
+                      t._advance_client.calls)
+        t.stop()
+
+    def test_paper_without_quotes_skips_advance(self):
+        os.environ.pop("PAPER_USE_QUOTES", None)
+        t = make_trader()  # no quote client at all
+        entry = self.find_entry("BTC15", TF, lambda p: True)
+        closed = self.drive_advance(t, entry)
+        self.assertNotIn("BTC15", t.active)  # advance skipped
+        # Normal paper entry still tries at candle open.
+        closed = closed + [candle(entry - TF, "green")]
+        t.tick(entry + 120_000, candles_by_pair={"BTC15": closed})
+        self.assertIn("BTC15", t.active)
+        self.assertFalse(t.active["BTC15"].get("advance"))
         t.stop()
 
 
@@ -1652,6 +1769,17 @@ class QuoteSanityTest(unittest.TestCase):
         # Percent / wei scaled averagePrice cross-checks fine.
         q = parse_quote(self._quote(1.92, avg=52.08), 1)
         self.assertAlmostEqual(q["payout"], 1.92, places=2)
+
+    def test_low_payout_quote_only_when_allowed(self):
+        # Advance certainty check: 1.01x quote parses only with
+        # allow_low_payout; normal entry path still rejects <=1.01x.
+        from binance_client import parse_quote, BinanceError
+        with self.assertRaises(BinanceError):
+            parse_quote(self._quote(1.00), 1)  # <=1x: sanity reject
+        q = parse_quote(self._quote(1.01), 1, allow_low_payout=True)
+        self.assertAlmostEqual(q["payout"], 1.01, places=2)
+        q = parse_quote(self._quote(1.00), 1, allow_low_payout=True)
+        self.assertAlmostEqual(q["payout"], 1.00, places=2)
 
     def test_expired_candle_and_wrong_window_not_matched(self):
         from binance_client import find_market_candidates
@@ -1842,3 +1970,17 @@ class PastMarketsTest(unittest.TestCase):
         out2 = t2._candles_for("BTC15", PAIRS["BTC15"], base + TF)
         self.assertEqual(out2[0]["colour"], "green")
         self.assertEqual(t2.feed_source["BTC15"], "spot-fallback")
+
+
+class EnglishOnlyAppTest(unittest.TestCase):
+    """App + bot messages: English only, no Bangla/Banglish text."""
+
+    def test_no_bengali_script_in_app_or_bot(self):
+        import re
+        here = os.path.dirname(os.path.abspath(__file__))
+        for name in ("webapp.html", "bot.py", "webapp.py",
+                     "auto_trade.py"):
+            with open(os.path.join(here, name), encoding="utf-8") as f:
+                text = f.read()
+            self.assertEqual(re.findall(r"[\u0980-\u09FF]", text), [],
+                             name)

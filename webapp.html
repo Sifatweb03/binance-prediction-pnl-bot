@@ -312,7 +312,7 @@ transition-duration:.01ms!important}}
 <svg id="chart" viewBox="0 0 480 132" preserveAspectRatio="none"></svg>
 <div class="chart-tip" id="chartTip"></div>
 <div class="chart-x" id="chartX"></div>
-<div class="chart-read" id="chartRead">Drag on the chart to see PnL by time</div>
+<div class="chart-read" id="chartRead"></div>
 </div>
 <div class="meta" id="homeMeta"></div>
 </div>
@@ -366,9 +366,7 @@ transition-duration:.01ms!important}}
 <button data-range="30d">30D</button><button data-range="all">All</button></nav>
 <div><h2 id="histCount">Trades</h2><div id="histList"></div>
 <button class="ghost-btn" id="histMore" style="display:none">Load more ↓</button>
-<p class="note">🤖 Bot = trades matched to the bot ledger (live) plus paper
-bot rounds, labelled PAPER. 👤 My trades = settled trades not placed by
-the bot. Paper rounds are never added to Prediction PnL.</p></div>
+</div>
 </div></section>
 
 <section class="view" id="view-bot"><div class="stagger">
@@ -402,7 +400,6 @@ the bot. Paper rounds are never added to Prediction PnL.</p></div>
 </div>
 </div>
 <div><h2>⏩ Advance Entry</h2>
-<div class="sub" style="margin-bottom:10px">N−1 candle + চলতি candle-ও same colour, strong move হলে পরের candle-এর trade আগেই place হয় — payout বেশি পাওয়ার সুযোগ। Payout early rule-এর নিচে থাকলে advance হবে না, normal entry-ই হবে।</div>
 <button class="switch-row" id="adv15"><span>⏩ Advance · 15m pairs</span>
 <span class="switch on" id="adv15Switch"></span></button>
 <button class="switch-row" id="adv1h"><span>⏩ Advance · 1H pairs</span>
@@ -413,10 +410,7 @@ the bot. Paper rounds are never added to Prediction PnL.</p></div>
 <div><h2>Pairs — tap to on/off</h2><div id="botPairs"></div></div>
 <div><h2>Bot PnL by pair</h2><div id="botPairPnl"></div></div>
 <div><h2>Recent rounds</h2><div id="botRounds"></div></div>
-<p class="note">Paper is the default. Live starts here with one confirmation —
-real money. Stakes are editable per pair (default $1/$2); max loss per
-round = step1 + step2, shown on each pair. Bot PnL counts only trades
-this bot placed; Prediction PnL is account-wide. The two are never added together.</p>
+
 </div></section>
 
 <section class="view" id="view-card"><div class="stagger">
@@ -454,23 +448,8 @@ this bot placed; Prediction PnL is account-wide. The two are never added togethe
 <span class="switch on" id="setDailySwitch"></span></button>
 <button class="switch-row" id="setPaperNotify"><span>📄 Paper trade notifications</span>
 <span class="switch" id="setPaperNotifySwitch"></span></button>
-<p class="note">🔴 Live trade notifications are always on — entry and result
-message for every live trade. Daily report sends yesterday's PnL card +
-summary at 12:00 AM Dhaka.</p>
+
 </div>
-<div class="hero"><div class="lb">About</div>
-<div class="meta" style="margin-top:10px">
-<b>Binance Prediction PnL</b> v2.0<br>
-Prediction PnL: settled-history realized profit, Dhaka calendar days
-(1D = today 12:00 AM – 11:59 PM).<br>
-Bot Trade: BTC15 N=2 · ETH5 N=5 · ETH1H N=2 on; BTC 5m N=4 · ETH N=2 ·
-ETH3 N=3 · BTC1H N=2 · ETH 5m N=7 · BTC 5m N=7 · NVDA 15m N=5 ·
-BTC 1H N=6 · ETH 1H N=6 off (toggle in Bot tab). Stakes editable per
-pair (default $1/$2). 5m band 1.70–2.80x, priority 1.90x+.
-Bot Trade Card in the Bot tab (or /botcard) shows the bot-ledger result,
-live/paper separate.<br>
-Only you can open this app — Telegram login is verified on every request.
-</div></div>
 </div></section>
 </main>
 

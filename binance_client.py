@@ -572,7 +572,7 @@ def _norm_price(v):
     return float(d) if 0 < d < 1 else None
 
 
-def parse_quote(data, stake_usdt):
+def parse_quote(data, stake_usdt, allow_low_payout=False):
     """Validate a get-quote reply; return payout fields.
 
     Raises BinanceError on insane/inconsistent quotes. Amount units
@@ -604,7 +604,11 @@ def parse_quote(data, stake_usdt):
     detail = (f"payout {payout:.2f}x avgPrice={data.get('averagePrice')} "
               f"amountIn={amount_in:g} amountOut={amount_out:g} "
               f"fee={fee_shares:g}")
-    if not (1.0 < payout <= MAX_SANE_PAYOUT):
+    # allow_low_payout: advance-entry certainty check quotes the
+    # current candle's same direction at 1.00x-1.01x (never ordered).
+    sane_lo = 0.99 if allow_low_payout else 1.0
+    if not (sane_lo <= payout <= MAX_SANE_PAYOUT
+            and (allow_low_payout or payout > 1.0)):
         raise BinanceError(f"quote sanity rejected {detail}; "
                            "wrong/expired market suspected, no order")
     if avg:
@@ -620,7 +624,7 @@ def parse_quote(data, stake_usdt):
 
 
 def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
-              now_ms=None):
+              now_ms=None, allow_low_payout=False):
     """Find the exact market + quote. None = skip (never guess).
 
     Sets self.last_market_reason (short, for UNFILLED notification).
@@ -682,7 +686,8 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
                  "amountIn": str(int(round(stake_usdt * _WEI))),
                  "slippageBps": 100, "chainId": "56"})
             try:
-                q = parse_quote(data, stake_usdt)
+                q = parse_quote(data, stake_usdt,
+                                allow_low_payout=allow_low_payout)
             except BinanceError as e:
                 from datetime import datetime, timezone
                 fmt = lambda ms: (datetime.fromtimestamp(

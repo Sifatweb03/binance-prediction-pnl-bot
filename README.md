@@ -103,23 +103,30 @@ initData যাচাই করে তোমার user id মিললেই da
 
 ## 🤖 Bot Trade (Auto Trade) — আগে Paper, Live পরে
 
-তোমার আগের bot-এর একই rules। **ON:** **BTC15 (15m, N=2), ETH5 (15m,
-N=5), ETH1H (1h, N=2)**। **OFF** (app থেকে on করা যাবে): **BTC (5m,
-N=4), ETH (15m, N=2), ETH3 (15m, N=3), BTC1H (1h, N=2), ETH 5m N=7,
-BTC 5m N=7, NVDA 15m N=5, BTC 1H N=6, ETH 1H N=6** — পরপর Nটা
-একই রঙের candle হলে উল্টো দিকে trade।
+তোমার আগের bot-এর একই rules। **Baked default** (2026-12-17 23:53
+screenshot অনুযায়ী, restart-এও এটাই): **ON: BTC 5m N=7, ETH 5m N=7,
+ETH5 (15m, N=5), ETH (15m, N=2) — stake $1/$2; BTC 1H N=6,
+ETH 1H N=6 — stake $2/$4**। **OFF:** **BTC (5m, N=4), BTC15 (15m,
+N=2), ETH3 (15m, N=3), NVDA 15m N=5, ETH1H (1h, N=2), BTC1H (1h,
+N=2)** — stake $1/$2। Advance 15m/1H ON, 5m OFF। পুরনো saved
+toggle/stake একবার এই default-এ reset হবে (defaults version
+migration); তারপর তোমার বদলানো setting-ই থাকবে। পরপর Nটা একই
+রঙের candle হলে উল্টো দিকে trade।
 **Stake edit:** প্রতিটা pair-এর step1/step2 stake Bot tab থেকে বদলানো
-যায় (default $1/$2; step1 $0.50–$5, step2 $0.50–$10, step2 >= step1;
-max round loss = step1+step2 pair-এর নিচেই দেখায়)।
+যায় (step1 $0.50–$5, step2 $0.50–$10, step2 >= step1; max round
+loss = step1+step2 pair-এর নিচেই দেখায়)।
 Payout band: **5m-এ 1.70x–2.80x, priority 1.90x+** (প্রথম ২ মিনিট
 শুধু 1.90x বা বেশি, তারপর ৪ মিনিট পর্যন্ত 1.70x থেকে), 15m-এ
 1.85x–3.00x, 1h-এ 1.85x–2.80x। NVDA candle Yahoo Finance থেকে আসে
 (US market খোলা থাকলেই), live market না মিললে skip + reason।
 **⏩ Advance Entry** (Bot tab-এ toggle: 15m/1H default ON, 5m default
-OFF): N−1টা closed candle একই রঙের আর চলতি candle-ও শেষ মুহূর্তে
-(15m/1H শেষ ৬০ সেকেন্ড, 5m শেষ ৩০ সেকেন্ড) একই রঙে strong move
-(15m/1H ≥0.15%, 5m ≥0.08%) হলে পরের candle-এর step 1 trade আগেই
-place হয় — payout বেশি পাওয়ার সুযোগ। Advance-এ payout early
+OFF): N−1টা closed candle একই রঙের আর চলতি candle-এর একই দিকের
+payout **1.00x–1.01x** হলে (market ~99% নিশ্চিত চলতি candle-ও একই
+রঙে শেষ হবে; শেষ ৬০ সেকেন্ডে check, 5m শেষ ৩০ সেকেন্ড; red/green
+দুই দিকেই) চলতি candle-কে N-তম ধরে পরের candle-এর step 1 trade
+আগেই place হয়। Payout 1.01x-এর বেশি হলে advance হবে না। Paper-এ
+advance শুধু real quote থাকলে (`PAPER_USE_QUOTES=1`), না হলে normal
+paper entry-ই হবে। Advance-এ payout early
 rule-এর (15m/1H ≥2.00x, 5m ≥1.90x) নিচে থাকলে advance হবে না,
 normal entry-ই হবে। Advance place হলে normal trigger duplicate
 হবে না; step 1 হারলে step 2 normal নিয়মেই হবে। শেষ মুহূর্তে

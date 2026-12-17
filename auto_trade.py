@@ -6,12 +6,16 @@ Railway env gate 2026-12-17). Live is never enabled by default and
 never resumes after a restart.
 
 Strategy (exact, from his bot v4.18.6):
-- Pairs ON: BTC15 (15m, N=2), ETH5 (15m, N=5), ETH1H (60m, N=2).
-- Pairs OFF (Sifat added back 2026-12-17, default OFF, toggle in app):
-  BTC (5m, N=4), ETH (15m, N=2), ETH3 (15m, N=3), BTC1H (60m, N=2).
-- Pairs OFF added 2026-12-17 evening (backtested, default OFF):
-  ETH 5m N=7, BTC 5m N=7, NVDA 15m N=5 (Yahoo feed, US hours),
-  BTC 1H N=6, ETH 1H N=6. Existing pairs remain distinct.
+- Baked defaults (Sifat's screenshots 2026-12-17 23:53, exact):
+  ON: BTC 5m N=7 $1/$2, ETH 5m N=7 $1/$2, ETH5 (15m N=5) $1/$2,
+  ETH (15m N=2) $1/$2, BTC 1H N=6 $2/$4, ETH 1H N=6 $2/$4.
+  OFF: BTC 5m N=4, BTC15 (15m N=2), ETH3 (15m N=3),
+  NVDA 15m N=5 (Yahoo feed, US hours), ETH1H (60m N=2),
+  BTC1H (60m N=2), stakes $1/$2. Advance 15m/1H ON, 5m OFF.
+  Fresh state produces exactly this; a defaults-version migration
+  replaces old saved toggles/stakes/advance switches with these
+  defaults ONCE (rounds/balance/other settings preserved). After
+  that, his toggles/stakes persist normally.
 - N consecutive same-colour closed candles -> trade OPPOSITE next candle.
 - Cooldown: no re-entry in the same run; ends only when a closed candle
   of the opposite colour breaks the run.
@@ -24,11 +28,14 @@ Strategy (exact, from his bot v4.18.6):
   first 5 min every 10s, first 1.5 min only >= 2.00x; 1h
   1.85x-2.80x, retry first 10 min, first 3 min only >= 2.00x.
   Same step1+2.
-- ADVANCE ENTRY (Sifat 2026-12-17): when N-1 closed candles are the
-  same colour AND the current candle is the same colour near its end
-  with a strong move (proxy for the market showing ~98% that side:
-  15m/1H move >= 0.15% in last 60s, 5m >= 0.08% in last 30s), treat
-  the current candle as the Nth and place step 1 for the NEXT candle
+- ADVANCE ENTRY (Sifat 2026-12-17, payout rule): when N-1 closed
+  candles are the same colour AND the current candle's SAME-direction
+  payout is 1.00x-1.01x (market ~99% certain the current candle
+  closes that colour; checked in the last 60s, 5m last 30s), treat
+  the current candle as the Nth and place step 1 for the NEXT candle.
+  Both directions. Paper advance needs a real quote
+  (PAPER_USE_QUOTES=1 + keys); without quotes paper skips advance
+  and normal paper entry still tries.
   in advance. Advance counts as the earliest entry, so payout must
   meet the early rule (>= 2.00x 15m/1H, >= 1.90x 5m) and be inside
   the band; below that, advance is skipped and normal entry still
@@ -73,6 +80,10 @@ import requests
 MIN_STAKE = 0.5
 STEP_STAKE_CAPS = {1: 5.0, 2: 10.0}  # hard caps, whatever config says
 DEFAULT_STAKES = {1: 1.0, 2: 2.0}
+# Bump when baked defaults change: old saved toggles/stakes/advance
+# switches are replaced by the baked defaults once on load.
+DEFAULTS_VERSION = 2
+ADVANCE_PAYOUT_RANGE = (1.00, 1.01)  # same-direction, current candle
 PAPER_START_BALANCE = 50.0
 DHAKA = timezone(timedelta(hours=6))
 
@@ -85,13 +96,13 @@ _BAND_1H = {"band": (1.85, 2.80), "retry_sec": 600, "early_sec": 180,
 PAIRS = {
     # ON by default (Sifat's current set).
     "BTC15": {"asset": "BTC", "symbol": "BTCUSDT", "tf_sec": 900, "n": 2,
-              "default_on": True, "title_names": ("bitcoin", "btc"),
+              "default_on": False, "title_names": ("bitcoin", "btc"),
               **_BAND_15M},
     "ETH5": {"asset": "ETH", "symbol": "ETHUSDT", "tf_sec": 900, "n": 5,
              "default_on": True, "title_names": ("ethereum", "eth"),
              **_BAND_15M},
     "ETH1H": {"asset": "ETH", "symbol": "ETHUSDT", "tf_sec": 3600, "n": 2,
-              "default_on": True, "title_names": ("ethereum", "eth"),
+              "default_on": False, "title_names": ("ethereum", "eth"),
               **_BAND_1H},
     # OFF by default (added back 2026-12-17; toggle in app to enable).
     # 5m band: 1.70x-2.80x, priority 1.90x+ (Sifat 2026-12-17).
@@ -99,7 +110,7 @@ PAIRS = {
             "default_on": False, "title_names": ("bitcoin", "btc"),
             **_BAND_5M},
     "ETH": {"asset": "ETH", "symbol": "ETHUSDT", "tf_sec": 900, "n": 2,
-            "default_on": False, "title_names": ("ethereum", "eth"),
+            "default_on": True, "title_names": ("ethereum", "eth"),
             **_BAND_15M},
     "ETH3": {"asset": "ETH", "symbol": "ETHUSDT", "tf_sec": 900, "n": 3,
              "default_on": False, "title_names": ("ethereum", "eth"),
@@ -109,19 +120,19 @@ PAIRS = {
               **_BAND_1H},
     # OFF by default (added 2026-12-17 evening after backtests).
     "ETH5M7": {"asset": "ETH", "symbol": "ETHUSDT", "tf_sec": 300, "n": 7,
-               "default_on": False, "label": "ETH 5m N=7",
+               "default_on": True, "label": "ETH 5m N=7",
                "title_names": ("ethereum", "eth"), **_BAND_5M},
     "BTC5M7": {"asset": "BTC", "symbol": "BTCUSDT", "tf_sec": 300, "n": 7,
-               "default_on": False, "label": "BTC 5m N=7",
+               "default_on": True, "label": "BTC 5m N=7",
                "title_names": ("bitcoin", "btc"), **_BAND_5M},
     "NVDA15": {"asset": "NVDA", "symbol": "NVDA", "tf_sec": 900, "n": 5,
                "default_on": False, "label": "NVDA 15m N=5",
                "title_names": ("nvidia", "nvda"), **_BAND_15M},
     "BTC1H6": {"asset": "BTC", "symbol": "BTCUSDT", "tf_sec": 3600, "n": 6,
-               "default_on": False, "label": "BTC 1H N=6",
+               "default_on": True, "default_stakes": {1: 2.0, 2: 4.0}, "label": "BTC 1H N=6",
                "title_names": ("bitcoin", "btc"), **_BAND_1H},
     "ETH1H6": {"asset": "ETH", "symbol": "ETHUSDT", "tf_sec": 3600, "n": 6,
-               "default_on": False, "label": "ETH 1H N=6",
+               "default_on": True, "default_stakes": {1: 2.0, 2: 4.0}, "label": "ETH 1H N=6",
                "title_names": ("ethereum", "eth"), **_BAND_1H},
 }
 
@@ -192,25 +203,25 @@ def candle_colour(open_px, close_px):
     return "green" if close_px >= open_px else "red"
 
 
-# Advance entry per timeframe: check window before candle close and
-# minimum current-candle move (strong-move proxy for ~98% market).
+# Advance entry per timeframe: check window before candle close.
+# Trigger is the current candle's same-direction payout being
+# 1.00x-1.01x (ADVANCE_PAYOUT_RANGE), not price move size.
 ADVANCE_RULES = {
-    300: {"window_sec": 30, "min_move_pct": 0.08},
-    900: {"window_sec": 60, "min_move_pct": 0.15},
-    3600: {"window_sec": 60, "min_move_pct": 0.15},
+    300: {"window_sec": 30},
+    900: {"window_sec": 60},
+    3600: {"window_sec": 60},
 }
 ADVANCE_SETTING_KEYS = {300: "advance_5m", 900: "advance_15m",
                         3600: "advance_1h"}
 
 
-def advance_signal(pair_key, machine, current, now_ms):
-    """Direction for an advance step-1 entry, or None. Pure/tested.
+def advance_ready(pair_key, machine, current, now_ms):
+    """Opposite direction if advance COULD fire, else None.
 
-    current: {"start_ms", "open_px", "close_px"} of the still-open
-    candle (close_px = latest price). Fires only when exactly N-1
-    closed candles share a colour, the current candle is that same
-    colour with a strong move, and we are inside the last seconds
-    before it closes. Never during a round or cooldown.
+    Everything except the payout condition: exactly N-1 closed
+    same-colour candles immediately before the current candle, not
+    in a round/cooldown, inside the last seconds, current candle
+    still that colour. Pure/tested.
     """
     cfg = PAIRS[pair_key]
     rule = ADVANCE_RULES.get(cfg["tf_sec"])
@@ -230,15 +241,30 @@ def advance_signal(pair_key, machine, current, now_ms):
     remaining = (start + tf_ms - now_ms) / 1000.0
     if remaining <= 0 or remaining > rule["window_sec"]:
         return None
-    open_px, last_px = current["open_px"], current["close_px"]
-    if not open_px:
+    if not current["open_px"]:
         return None
-    if candle_colour(open_px, last_px) != machine.run_colour:
-        return None
-    move_pct = abs(last_px / open_px - 1) * 100
-    if move_pct < rule["min_move_pct"]:
+    if candle_colour(current["open_px"],
+                     current["close_px"]) != machine.run_colour:
         return None
     return "DOWN" if machine.run_colour == "green" else "UP"
+
+
+def advance_signal(pair_key, machine, current, now_ms,
+                   same_payout=None):
+    """Direction for an advance step-1 entry, or None. Pure/tested.
+
+    Fires only when advance_ready AND the current candle's
+    same-direction payout is 1.00x-1.01x (Sifat 2026-12-17: market
+    ~99% certain, so count the current candle as the Nth). Both
+    directions; >1.01x (or no quote) never advances.
+    """
+    direction = advance_ready(pair_key, machine, current, now_ms)
+    if not direction or same_payout is None:
+        return None
+    lo, hi = ADVANCE_PAYOUT_RANGE
+    if not (lo <= same_payout <= hi):
+        return None
+    return direction
 
 
 class PairMachine:
@@ -494,14 +520,16 @@ class AutoTrader:
         self.live_client_factory = live_client_factory
         self.lock = threading.RLock()
         self.mode = "stopped"  # stopped | paper | live
-        # Defaults first (ON set on, added-back pairs OFF); saved state
-        # then overlays in _load_state, so migration preserves his
-        # existing toggles and new pairs stay OFF.
+        # Baked defaults first (Sifat 2026-12-17 23:53 screenshots);
+        # saved state overlays in _load_state, except a one-time
+        # defaults-version migration replaces toggles/stakes/advance.
         self.pairs_on = {k: bool(cfg["default_on"])
                          for k, cfg in PAIRS.items()}
-        # Per-pair editable stakes; saved state overlays in _load_state,
-        # new pairs migrate to the $1/$2 default.
-        self.pair_stakes = {k: dict(DEFAULT_STAKES) for k in PAIRS}
+        # Per-pair editable stakes (baked default per pair); saved
+        # state overlays in _load_state after the one-time migration.
+        self.pair_stakes = {k: dict(cfg.get("default_stakes",
+                                        DEFAULT_STAKES))
+                           for k, cfg in PAIRS.items()}
         self.machines = {k: PairMachine(k) for k in PAIRS}
         # Pairs whose tracker must sync from feed history before it
         # may signal (startup, each Start, pair toggled ON). Sync
@@ -560,6 +588,19 @@ class AutoTrader:
             self._merge_settings(s.get("settings") or {})
             self.daily_report_last_sent = str(
                 s.get("daily_report_last_sent") or "")
+            if s.get("defaults_version") != DEFAULTS_VERSION:
+                # One-time reset to Sifat's baked defaults (23:53
+                # screenshots): toggles, stakes, advance switches.
+                # Rounds, balance, other settings are preserved.
+                self.pairs_on = {k: bool(cfg["default_on"])
+                                 for k, cfg in PAIRS.items()}
+                self.pair_stakes = {
+                    k: dict(cfg.get("default_stakes", DEFAULT_STAKES))
+                    for k, cfg in PAIRS.items()}
+                self.settings["advance_5m"] = False
+                self.settings["advance_15m"] = True
+                self.settings["advance_1h"] = True
+                self._save_state()
         except (OSError, ValueError):
             pass
         # Never resume trading after restart. Paper/live both start
@@ -570,7 +611,8 @@ class AutoTrader:
         try:
             tmp = self.state_file + ".tmp"
             with open(tmp, "w") as f:
-                json.dump({"paper_balance": self.paper_balance,
+                json.dump({"defaults_version": DEFAULTS_VERSION,
+                           "paper_balance": self.paper_balance,
                            "rounds": self.rounds[-500:],
                            "entered": sorted(self.entered)[-2000:],
                            "finished_rounds":
@@ -846,10 +888,33 @@ class AutoTrader:
             return
         if pair in self.active:
             return
-        direction = advance_signal(pair, self.machines[pair],
-                                   current, now_ms)
+        direction = advance_ready(pair, self.machines[pair],
+                                  current, now_ms)
         if not direction:
             return
+        # Payout rule: current candle's SAME-direction payout must
+        # be 1.00x-1.01x. Needs a real quote: live always; paper
+        # only with PAPER_USE_QUOTES=1 + keys, else skip advance
+        # (normal paper entry still tries at candle open).
+        if self.mode == "paper" and not (
+                os.environ.get("PAPER_USE_QUOTES") == "1"
+                and self.live_client_factory):
+            return
+        if not self.live_client_factory:
+            return
+        same_dir = "UP" if direction == "DOWN" else "DOWN"
+        try:
+            q_same = self._client().quote_for(
+                pair, same_dir, self.stake_for(pair, 1),
+                current["start_ms"] + cfg["tf_sec"] * 1000,
+                allow_low_payout=True)
+        except Exception as e:
+            self.last_error = f"advance quote {pair}: {e}"
+            return
+        same_payout = q_same["payout"] if q_same else None
+        if advance_signal(pair, self.machines[pair], current,
+                          now_ms, same_payout) != direction:
+            return  # >1.01x / no quote: not ~99% certain, no advance
         entry_start = current["start_ms"] + cfg["tf_sec"] * 1000
         rnd = {"id": f"{pair}-{entry_start}", "pair": pair,
                "direction": direction,
@@ -857,7 +922,8 @@ class AutoTrader:
                "step": 1, "state": "awaiting_entry",
                "candle_start_ms": entry_start, "mode": self.mode,
                "pnl": 0.0, "fills": [], "started_ms": now_ms,
-               "advance": True, "advance_flip": False}
+               "advance": True, "advance_flip": False,
+               "advance_same_payout": same_payout}
         stake = self.stake_for(pair, 1)
         guard = f"{rnd['id']}-s1"
         if guard in self.entered or rnd["id"] in self.finished_rounds:
