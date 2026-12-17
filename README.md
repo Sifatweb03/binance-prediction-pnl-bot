@@ -1,0 +1,168 @@
+# Binance Prediction PnL Bot
+
+Telegram bot-এ তোমার Binance Prediction-এর সব profit দেখাবে —
+pair অনুযায়ী আলাদা আলাদা (BTC 15m, ETH 15m, NVDA, আর যা যা trade করেছ সব),
+**1D / 7D / 30D / All** button সহ। যেকোনো **pair (BTC 15m / ETH 15m / NVDA…)
+বা All Pairs × যেকোনো range** বেছে **📸 PnL Card**-এ click করলে Binance
+Prediction share card-এর হুবহু copy look-এর PnL photo তৈরি হবে (কালো
+background, হলুদ BINANCE logo, Won/Loss pill, বড় সবুজ/লাল total, ROI pill,
+Total Cost / Total Claim, QR code)।
+
+Bot-এর ভেতরে **📊 Open App** button-এ Telegram Mini App (Web App)-ও আছে —
+smooth premium interface-এ total, ROI, range, pair breakdown, আর সেখান
+থেকেই card generate + download।
+
+App-এ দুটো আলাদা tab: **📊 PnL** (Prediction PnL — Binance account-এর
+সব settled trade-এর profit) আর **🤖 Bot Trade** (auto trade + শুধু
+bot-এর নিজের **Bot PnL**)। দুটো PnL আলাদা হিসাব, কখনো যোগ করা হয় না।
+উপরে 🌙/☀️ button-এ dark/light mode বদলানো যায় (default Telegram-এর
+theme, তোমার পছন্দ মনে থাকে)। PnL card-এর ছবি সবসময় Binance-এর কালো
+style-এই হবে।
+
+## ⚠️ সবচেয়ে জরুরি কথা
+
+**API key, secret, bot token — কখনো chat-এ পাঠাবে না।**
+শুধু Railway Variables-এ নিজে বসাবে। কেউ চাইলে দেবে না, আমিও চাইবো না।
+
+## ধাপ ১: Telegram bot বানাও
+
+1. Telegram-এ **@BotFather** খোলো
+2. `/newbot` পাঠাও, bot-এর নাম আর username দাও
+3. BotFather একটা **token** দেবে — ওটা কপি করে রাখো (chat-এ পাঠিও না)
+
+## ধাপ ২: Binance-এ setup ঠিক আছে কিনা দেখো
+
+API কাজ করতে এই ৪টা লাগবে (Binance-এর নিয়ম):
+
+1. Binance account-এ **KYC / identity verification** করা
+2. Binance app-এ **Prediction Account** খোলা
+3. Binance app-এ **Prediction SAS authorization** দেওয়া
+4. API key-তে **Prediction Trading** permission on
+
+## ধাপ ৩: Binance API key বানাও
+
+1. Binance website/app → Profile → **API Management** → Create API
+2. Permission-এ শুধু এগুলো on রাখো:
+   - ✅ **Enable Reading**
+   - ✅ **Enable Prediction Trading**
+   - ❌ **Enable Withdrawals — অবশ্যই OFF**
+   - ❌ Spot/Futures trading লাগবে না, OFF রাখো
+3. **API Key** আর **Secret Key** কপি করে রাখো (secret একবারই দেখায়)
+
+> Prediction Trading permission থাকলে key দিয়ে trade-ও করা যায়, তাই
+> secret কাউকে দেবে না। Key-টা শক্তিশালী — শুধু Railway Variables-এ রাখো।
+
+## ধাপ ৪: Railway-তে deploy
+
+1. এই folder-এর code GitHub-এ তুলে Railway-তে নতুন service বানাও
+   (আগের bot-এর মতোই), অথবা Railway CLI দিয়ে deploy করো
+2. Service → **Variables**-এ এই ৪টা বসাও:
+
+| Variable | Value |
+|---|---|
+| `TELEGRAM_BOT_TOKEN` | BotFather-এর token |
+| `BINANCE_API_KEY` | তোমার API key |
+| `BINANCE_API_SECRET` | তোমার secret key |
+| `ALLOWED_TELEGRAM_USER_ID` | তোমার Telegram user id (নিচে দেখো) |
+
+3. Deploy হলে bot চালু হবে। `Procfile` আর `requirements.txt` দেওয়া আছে।
+
+## ধাপ ৫: নিজের Telegram id বের করো
+
+1. Bot চালু হলে তাকে `/myid` পাঠাও — bot তোমার id বলে দেবে
+2. সেই id Railway Variables-এ `ALLOWED_TELEGRAM_USER_ID`-তে বসাও
+3. এরপর শুধু তুমিই bot ব্যবহার করতে পারবে, অন্য কেউ না
+
+## ধাপ ৬: Mini App (Web App) চালু করো
+
+1. Railway service → **Settings → Networking → Generate Domain** দিয়ে
+   public URL বানাও (যেমন `https://xxxx.up.railway.app`)
+2. সেই URL-টা Variables-এ বসাও: `WEBAPP_URL` = ওই URL
+3. Redeploy করো — bot-এ **📊 Open App** button আসবে
+4. (Optional) BotFather → `/mybots` → bot → **Bot Settings → Menu Button**
+   → URL হিসেবে একই `WEBAPP_URL` বসালে chat-এর menu থেকেও app খুলবে
+
+`WEBAPP_URL` না বসালে bot আগের মতোই button দিয়ে চলবে, শুধু Mini App
+button-টা দেখাবে না। App-এর data শুধু তুমিই দেখতে পারবে — Telegram-এর
+initData যাচাই করে তোমার user id মিললেই data দেয়, অন্য কেউ পাবে না।
+
+## ব্যবহার
+
+- `/profit` — 7 দিনের profit, pair অনুযায়ী আলাদা
+- **1D / 7D / 30D / All** button — সময় বদলাও
+- **Pair button** (BTC 15m, ETH 15m, NVDA…) — শুধু ওই pair বেছে নাও,
+  **All Pairs** দিলে সব একসাথে
+- **📸 PnL Card** — বেছে নেওয়া pair × সময়ের Binance-style PnL photo
+- **📊 Open App** — Mini App খোলো (smooth interface, card download সহ)
+- **🔄 Refresh** — Binance থেকে নতুন হিসাব আনো
+
+
+## 🤖 Bot Trade (Auto Trade) — আগে Paper, Live পরে
+
+তোমার আগের bot-এর একই rules: **BTC15 (15m, N=2), ETH5 (15m, N=5),
+ETH1H (1h, N=2)** — পরপর Nটা একই রঙের candle হলে উল্টো দিকে trade,
+stake **$1, loss হলে $2, তারপর stop** (round-এ সর্বোচ্চ $3 loss),
+payout band 15m-এ 1.85x–3.00x, 1h-এ 1.85x–2.80x।
+
+- App-এর **🤖 Bot Trade** tab থেকে **▶ Start Paper / ⏹ Stop**, pair
+  on/off, Bot PnL (today/7d/30d/all, pair অনুযায়ী), recent rounds।
+- Bot command: `/autostart` (paper), `/autostop`, `/autostatus`
+  (Bot PnL), `/profit` (Prediction PnL — আলাদা হিসাব)।
+- **Paper default।** Paper balance $50 থেকে শুরু, payout simulated
+  (label দেওয়া থাকে) — আসল টাকা যায় না।
+- **Live চালু করতে ৩টা লাগবে:** (১) Railway Variables-এ
+  `ALLOW_LIVE=1`, (২) Binance app-এ Prediction Account + SAS
+  authorization + API key-তে Prediction Trading permission,
+  (৩) app-এ 🔴 Live চেপে confirm, অথবা bot-এ `/autolive` দিয়ে confirm।
+  একটা না থাকলে live order যাবে না। Restart/redeploy হলে bot
+  **stopped** অবস্থায় উঠবে — নিজে থেকে live resume হবে না।
+- ⚠️ **Risk:** Live মানে আসল টাকা। Edge পাতলা, losing দিন আসবেই।
+  Bot-এর candle হিসাব Binance spot price দিয়ে, কিন্তু Binance
+  Prediction settle হয় Chainlink দিয়ে — কাছাকাছি candle-এ দুটো
+  আলাদা হতে পারে, তখন bot-এর হিসাব আর আসল result মিলবে না।
+- ⚠️ **State reset:** Railway-র filesystem ephemeral — redeploy হলে
+  paper balance/round history reset হয়ে যেতে পারে।
+- **PnL আলাদা কেন:** Prediction PnL tab account-এর সব settled trade
+  দেখায় — live bot-এর trade settle হলে সেখানেও দেখাবে (ওটা
+  account-wide)। Bot Trade tab শুধু bot-এর নিজের ledger থেকে হিসাব
+  করে, তাই bot আসলে কত profit/loss করলো সেটা ওখানেই ঠিক দেখবে।
+  Manual trade আলাদা করে বের করা হয় না (matching নিশ্চিত না বলে
+  অনুমান করা হয় না)।
+- Optional: `PAPER_USE_QUOTES=1` দিলে paper entry-তে আসল Binance
+  quote-এর payout ব্যবহার হবে (order যাবে না, শুধু quote পড়বে)।
+
+## Demo mode (key ছাড়া test)
+
+Railway Variables-এ `DEMO_MODE=1` বসালে sample data দিয়ে bot চলবে,
+Binance key লাগবে না। Card-এর look দেখার জন্য। আসল হিসাবের জন্য
+`DEMO_MODE` মুছে দাও।
+
+## হিসাব কীভাবে হয়
+
+- Binance API-র settled position history থেকে প্রতিটা settled trade-এর
+  `realizedPnl` যোগ করা হয়, pair অনুযায়ী ভাগ করে।
+- 1D মানে শেষ ২৪ ঘণ্টা, 7D/30D মানে শেষ ৭/৩০ দিন (settled হওয়ার সময় ধরে)।
+
+## জানা সীমাবদ্ধতা (প্রথম live run-এ মিলিয়ে দেখতে হবে)
+
+- Settlement-এর **আগে sell** করে profit নিলে, সেটা settled history-তে
+  আসে কিনা Binance-এর public docs থেকে নিশ্চিত হওয়া যায়নি।
+  প্রথমবার bot-এর All time হিসাব Binance app-এর হিসাবের সাথে মিলিয়ে দেখো।
+  মিল না হলে screenshot পাঠিও, ঠিক করে দেবো।
+- Wallet address bot নিজে খুঁজে নেয়। না পেলে Railway Variables-এ
+  `BINANCE_PREDICTION_WALLET` নামে নিজের prediction wallet address বসাও
+  (address গোপন না, কিন্তু তবু chat-এ পাঠানোর দরকার নেই)।
+
+## API তথ্য (developer-এর জন্য)
+
+- Base: `https://api.binance.com`, signed SAPI (HMAC-SHA256, `X-MBX-APIKEY`)
+- `GET /sapi/v1/w3w/wallet/prediction/wallet/list`
+- `GET /sapi/v1/w3w/wallet/prediction/position/settled-history`
+  (`walletAddress`, `offset`, `limit`; response-এ `positions[].realizedPnl`,
+  `marketTopicTitle`, `settledDate`, `totalCost`, `claimAmount`)
+- Auto trade: `GET .../market/list`, `GET .../market/detail`
+  (`markets[].tradingStatus=OPEN` হলেই order), `POST .../trade/get-quote`
+  (`quoteId`, `amountIn` wei, `amountOut`, `feeAmount`),
+  `POST .../trade/place-order-bundle` (MARKET=FOK, LIMIT=GTC,
+  SAS authorization লাগে), `GET .../order/history`
+- Security type: `PREDICTION_TRADE`

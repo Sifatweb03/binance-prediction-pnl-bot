@@ -1,0 +1,552 @@
+"""Auto-trade engine: Sifat's Predict.fun bot rules on Binance Prediction.
+
+Approved 2026-12-17. PAPER mode is the default. Live requires BOTH
+ALLOW_LIVE=1 in Railway Variables AND an explicit in-app/bot confirm.
+Live is never enabled by default and never resumes after a restart.
+
+Strategy (exact, from his bot v4.18.6):
+- Pairs ON: BTC15 (15m, N=2), ETH5 (15m, N=5), ETH1H (60m, N=2).
+- N consecutive same-colour closed candles -> trade OPPOSITE next candle.
+- Cooldown: no re-entry in the same run; ends only when a closed candle
+  of the opposite colour breaks the run.
+- Stakes: step1 $1, loss -> step2 $2, then stop. Max $3 loss/round.
+  Hard cap $2 per order in code, whatever config says.
+- Payout bands: 15m 1.85x-3.00x, entry retry first 5 min every 10s,
+  first 1.5 min only if payout >= 2.00x; 1h 1.85x-2.80x, retry first
+  10 min every 10s, first 3 min only if >= 2.00x. Same step1+2.
+- Return-based PnL: win credits stake x (payout - 1) per filled step.
+  Step1 unfilled -> round ends unfilled (no step2, nothing to recover).
+  Step2 unfilled -> round books -$1.
+
+Feed: Binance public spot 1m klines (BTCUSDT/ETHUSDT), grouped into
+15m/60m buckets. Candle colour = last 1m close of bucket vs first 1m
+close of bucket (approximation of his bot's 60s-TWAP open/close).
+LIMIT: Binance Prediction resolves on Predict.fun/Chainlink, not on
+this feed. Near-flat candles can disagree (his bot has confirmed false
+settlements from exactly this). Bookkeeping here follows this feed;
+live money follows Chainlink resolution. Reconcile in the app.
+
+Bot PnL is accounted ONLY from this bot's own round ledger, kept
+separate from the account-wide Prediction PnL (settled-history).
+Paper balance starts at $50. State persists to a JSON file; Railway's
+filesystem is ephemeral, so state can reset on redeploy (README warns).
+"""
+import hashlib
+import json
+import os
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+import requests
+
+HARD_STAKE_CAP = 2.0
+STEP_STAKES = {1: 1.0, 2: 2.0}
+PAPER_START_BALANCE = 50.0
+DHAKA = timezone(timedelta(hours=6))
+
+PAIRS = {
+    "BTC15": {"asset": "BTC", "symbol": "BTCUSDT", "tf_sec": 900, "n": 2,
+              "band": (1.85, 3.00), "retry_sec": 300, "early_sec": 90,
+              "title_names": ("bitcoin", "btc")},
+    "ETH5": {"asset": "ETH", "symbol": "ETHUSDT", "tf_sec": 900, "n": 5,
+             "band": (1.85, 3.00), "retry_sec": 300, "early_sec": 90,
+             "title_names": ("ethereum", "eth")},
+    "ETH1H": {"asset": "ETH", "symbol": "ETHUSDT", "tf_sec": 3600, "n": 2,
+              "band": (1.85, 2.80), "retry_sec": 600, "early_sec": 180,
+              "title_names": ("ethereum", "eth")},
+}
+
+
+def entry_allowed(pair_key, elapsed_sec, payout):
+    """Band + early-entry rule. Pure function, unit-tested."""
+    cfg = PAIRS[pair_key]
+    lo, hi = cfg["band"]
+    if payout is None or payout < lo or payout > hi:
+        return False
+    if elapsed_sec > cfg["retry_sec"]:
+        return False
+    if elapsed_sec < cfg["early_sec"] and payout < 2.00:
+        return False
+    return True
+
+
+def candle_colour(open_px, close_px):
+    return "green" if close_px >= open_px else "red"
+
+
+class PairMachine:
+    """Pure signal/cooldown state machine for one pair.
+
+    Feed closed candles in order via on_closed_candle(start_ms, colour).
+    Returns event dicts: {"type": "signal", direction, run_colour} when a
+    round should start on the NEXT candle, {"type": "cooldown_end"}.
+    Round step progression is driven by the engine calling
+    round_step_result(won) after each settled step candle.
+    """
+
+    def __init__(self, pair_key):
+        self.pair = pair_key
+        self.n = PAIRS[pair_key]["n"]
+        self.run_colour = None
+        self.run_count = 0
+        self.cooldown_colour = None  # run colour we must break
+        self.in_round = False
+        self.last_candle_start = None
+
+    def on_closed_candle(self, start_ms, colour):
+        if self.last_candle_start is not None and start_ms <= self.last_candle_start:
+            return []  # duplicate / out of order guard
+        self.last_candle_start = start_ms
+        events = []
+        if self.in_round:
+            # Engine settles the step first (round_step_result); candle
+            # colour still updates run tracking below once round ends.
+            return events
+        if self.cooldown_colour is not None:
+            if colour != self.cooldown_colour:
+                self.cooldown_colour = None
+                self.run_colour, self.run_count = colour, 1
+                events.append({"type": "cooldown_end"})
+            else:
+                self.run_colour, self.run_count = colour, self.run_count + 1
+            return events
+        if colour == self.run_colour:
+            self.run_count += 1
+        else:
+            self.run_colour, self.run_count = colour, 1
+        if self.run_count >= self.n:
+            direction = "DOWN" if colour == "green" else "UP"
+            events.append({"type": "signal", "direction": direction,
+                           "run_colour": colour})
+            self.in_round = True
+            self.cooldown_colour = colour
+        return events
+
+    def round_finished(self, last_colour):
+        """Call when a round ends (win/stop/unfilled) after settlement.
+
+        Cooldown stays until a closed candle breaks the run colour.
+        If the settling candle already broke it, cooldown ends now and
+        that candle counts as run_count=1 of the new colour.
+        """
+        self.in_round = False
+        if self.cooldown_colour is not None and last_colour != self.cooldown_colour:
+            self.cooldown_colour = None
+            self.run_colour, self.run_count = last_colour, 1
+        elif last_colour == self.cooldown_colour:
+            self.run_colour = last_colour
+            self.run_count = max(self.run_count, self.n)
+
+
+class BinanceFeed:
+    """Closed 15m/60m candles from Binance public 1m spot klines."""
+
+    def __init__(self, session=None):
+        self.session = session or requests.Session()
+
+    def closed_candles(self, symbol, tf_sec, limit_buckets=12):
+        minutes = tf_sec // 60
+        resp = self.session.get(
+            "https://api.binance.com/api/v3/klines",
+            params={"symbol": symbol, "interval": "1m",
+                    "limit": minutes * (limit_buckets + 1)},
+            timeout=15)
+        resp.raise_for_status()
+        rows = resp.json()
+        now_ms = int(time.time() * 1000)
+        buckets = {}
+        for r in rows:
+            start = int(r[0])
+            bucket = start - (start % (tf_sec * 1000))
+            buckets.setdefault(bucket, []).append((start, float(r[4])))
+        out = []
+        for bucket in sorted(buckets):
+            mins = sorted(buckets[bucket])
+            if bucket + tf_sec * 1000 > now_ms:
+                continue  # still open
+            if len(mins) < minutes * 0.8:
+                continue  # incomplete data, do not guess
+            out.append({"start_ms": bucket,
+                        "open_px": mins[0][1], "close_px": mins[-1][1],
+                        "colour": candle_colour(mins[0][1], mins[-1][1])})
+        return out
+
+
+def simulated_payout(round_id):
+    """Deterministic simulated payout inside the band, clearly labelled."""
+    h = int(hashlib.sha256(round_id.encode()).hexdigest()[:8], 16)
+    return round(1.85 + (h % 46) / 100.0, 2)  # 1.85x - 2.30x
+
+
+class AutoTrader:
+    """Engine: paper by default, live double-gated, bot-ledger PnL only."""
+
+    def __init__(self, state_file=None, notify=None, demo=False,
+                 feed=None, live_client_factory=None):
+        self.state_file = state_file or os.environ.get(
+            "AUTO_STATE_FILE",
+            os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "auto_state.json"))
+        self.notify = notify or (lambda text: print("[auto]", text))
+        self.demo = demo
+        self.feed = feed or BinanceFeed()
+        self.live_client_factory = live_client_factory
+        self.lock = threading.RLock()
+        self.mode = "stopped"  # stopped | paper | live
+        self.pairs_on = {k: True for k in PAIRS}
+        self.machines = {k: PairMachine(k) for k in PAIRS}
+        self.active = {}       # pair -> round dict awaiting entry/settle
+        self.entered = set()   # duplicate-entry guard keys
+        self.rounds = []       # bot ledger (paper + live, tagged by mode)
+        self.paper_balance = PAPER_START_BALANCE
+        self.live_errors = 0
+        self.last_error = ""
+        self._load_state()
+        self._thread = None
+        self._stop_thread = threading.Event()
+
+    # ---------- persistence ----------
+    def _load_state(self):
+        try:
+            with open(self.state_file) as f:
+                s = json.load(f)
+            self.paper_balance = float(s.get("paper_balance",
+                                             PAPER_START_BALANCE))
+            self.rounds = s.get("rounds", [])
+            self.entered = set(s.get("entered", []))
+            for k, v in (s.get("pairs_on") or {}).items():
+                if k in self.pairs_on:
+                    self.pairs_on[k] = bool(v)
+        except (OSError, ValueError):
+            pass
+        # Never resume trading after restart. Paper/live both start
+        # stopped; Sifat presses Start again. (Safety, deliberate.)
+        self.mode = "stopped"
+
+    def _save_state(self):
+        try:
+            tmp = self.state_file + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump({"paper_balance": self.paper_balance,
+                           "rounds": self.rounds[-500:],
+                           "entered": sorted(self.entered)[-2000:],
+                           "pairs_on": self.pairs_on}, f)
+            os.replace(tmp, self.state_file)
+        except OSError as e:
+            print("auto state save failed:", e)
+
+    # ---------- control ----------
+    def allow_live_env(self):
+        return os.environ.get("ALLOW_LIVE", "") == "1" and not self.demo
+
+    def start_paper(self):
+        with self.lock:
+            self.mode = "paper"
+            self.live_errors = 0
+            self._ensure_thread()
+            return self.status()
+
+    def start_live(self, confirm=False):
+        with self.lock:
+            if not self.allow_live_env():
+                raise RuntimeError(
+                    "Live locked: set ALLOW_LIVE=1 in Railway Variables "
+                    "first (and SAS + Prediction Trading permission).")
+            if not confirm:
+                raise RuntimeError("Live needs explicit confirmation.")
+            self.mode = "live"
+            self.live_errors = 0
+            self._ensure_thread()
+            self.notify("🔴 Auto Trade LIVE started ($1/$2 cap). "
+                        "/autostop to stop.")
+            return self.status()
+
+    def stop(self, reason=""):
+        with self.lock:
+            was = self.mode
+            self.mode = "stopped"
+            # Kill switch: cancel pending entries immediately. Filled
+            # steps still settle in bookkeeping; no step2 entry after stop.
+            for rnd in self.active.values():
+                if rnd["state"] == "awaiting_entry":
+                    rnd["state"] = "cancelled"
+            self._save_state()
+            if was != "stopped":
+                self.notify(f"⏹ Auto Trade stopped ({was}). {reason}".strip())
+            return self.status()
+
+    def set_pairs(self, pairs_on):
+        with self.lock:
+            for k, v in (pairs_on or {}).items():
+                if k in self.pairs_on:
+                    self.pairs_on[k] = bool(v)
+            self._save_state()
+            return self.status()
+
+    def _ensure_thread(self):
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop_thread.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def _loop(self):
+        while not self._stop_thread.wait(10):
+            try:
+                self.tick(int(time.time() * 1000))
+            except Exception as e:  # engine must not die silently
+                print("auto tick error:", type(e).__name__, e)
+
+    # ---------- core tick ----------
+    def tick(self, now_ms, candles_by_pair=None):
+        """One engine pass. candles_by_pair injectable for tests/demo."""
+        with self.lock:
+            for pair, cfg in PAIRS.items():
+                if candles_by_pair is not None:
+                    candles = candles_by_pair.get(pair, [])
+                elif self.demo:
+                    candles = []
+                else:
+                    try:
+                        candles = self.feed.closed_candles(
+                            cfg["symbol"], cfg["tf_sec"])
+                    except Exception as e:
+                        self.last_error = f"feed {pair}: {e}"
+                        continue
+                for candle in candles:
+                    self._on_candle(pair, candle, now_ms)
+                self._try_entry(pair, now_ms)
+
+    def _on_candle(self, pair, candle, now_ms):
+        rnd = self.active.get(pair)
+        if rnd and rnd["state"] == "awaiting_settle" \
+                and candle["start_ms"] == rnd["candle_start_ms"]:
+            self._settle_step(pair, rnd, candle)
+            return
+        if rnd and rnd["state"] == "awaiting_entry" \
+                and candle["start_ms"] >= rnd["candle_start_ms"]:
+            # Entry window candle already closed without a fill.
+            self._finish_round(pair, rnd, filled=False,
+                               last_colour=candle["colour"])
+            return
+        if not self.pairs_on[pair] or self.mode == "stopped":
+            # Still track run/cooldown so start does not fire on stale run?
+            # No: while stopped/OFF, only advance the duplicate guard.
+            m = self.machines[pair]
+            if m.last_candle_start is None or \
+                    candle["start_ms"] > m.last_candle_start:
+                m.last_candle_start = candle["start_ms"]
+                m.run_colour, m.run_count = candle["colour"], 1
+                m.cooldown_colour = None
+                m.in_round = False
+            return
+        for ev in self.machines[pair].on_closed_candle(
+                candle["start_ms"], candle["colour"]):
+            if ev["type"] == "signal":
+                cfg = PAIRS[pair]
+                entry_start = candle["start_ms"] + cfg["tf_sec"] * 1000
+                self.active[pair] = {
+                    "id": f"{pair}-{entry_start}",
+                    "pair": pair, "direction": ev["direction"],
+                    "run_colour": ev["run_colour"], "step": 1,
+                    "state": "awaiting_entry",
+                    "candle_start_ms": entry_start,
+                    "mode": self.mode, "pnl": 0.0, "fills": [],
+                    "started_ms": now_ms,
+                }
+
+    def _try_entry(self, pair, now_ms):
+        rnd = self.active.get(pair)
+        if not rnd or rnd["state"] != "awaiting_entry":
+            return
+        if self.mode == "stopped" or rnd["mode"] != self.mode:
+            return
+        cfg = PAIRS[pair]
+        elapsed = (now_ms - rnd["candle_start_ms"]) / 1000.0
+        if elapsed < 0:
+            return
+        if elapsed > cfg["retry_sec"]:
+            # Window passed; settlement candle close will finish it,
+            # or finish now if candle already over.
+            if now_ms >= rnd["candle_start_ms"] + cfg["tf_sec"] * 1000:
+                self._finish_round(pair, rnd, filled=False,
+                                   last_colour=rnd["run_colour"])
+            return
+        stake = min(STEP_STAKES[rnd["step"]], HARD_STAKE_CAP)
+        guard = f"{rnd['id']}-s{rnd['step']}"
+        if guard in self.entered:
+            return
+        try:
+            if rnd["mode"] == "live":
+                fill = self._live_entry(pair, rnd, stake, elapsed)
+            else:
+                fill = self._paper_entry(pair, rnd, stake, elapsed)
+        except Exception as e:
+            self.last_error = f"entry {pair}: {e}"
+            if rnd["mode"] == "live":
+                self.live_errors += 1
+                self.notify(f"⚠️ Live entry error {pair}: {e}")
+                if self.live_errors >= 3:
+                    self.stop("Auto-stopped after 3 live API errors.")
+            return
+        if fill is None:
+            return  # payout outside band yet; retry in 10s
+        self.entered.add(guard)
+        rnd["fills"].append(fill)
+        rnd["state"] = "awaiting_settle"
+        self.live_errors = 0
+        self._save_state()
+        self.notify(
+            f"{'🔴 LIVE' if rnd['mode'] == 'live' else '📄 Paper'} "
+            f"{pair} {rnd['direction']} step{rnd['step']} "
+            f"${stake:.0f} @ {fill['payout']:.2f}x"
+            f"{' (simulated payout)' if fill.get('simulated') else ''}")
+
+    def _paper_entry(self, pair, rnd, stake, elapsed):
+        # Optional real quote (no order placed) if keys + opt-in env.
+        if os.environ.get("PAPER_USE_QUOTES") == "1" \
+                and self.live_client_factory:
+            try:
+                q = self.live_client_factory().quote_for(
+                    pair, rnd["direction"], stake,
+                    rnd["candle_start_ms"] + PAIRS[pair]["tf_sec"] * 1000)
+                if q and entry_allowed(pair, elapsed, q["payout"]):
+                    return {"step": rnd["step"], "stake": stake,
+                            "payout": q["payout"], "simulated": False,
+                            "source": "binance-quote"}
+                return None
+            except Exception as e:
+                self.last_error = f"paper quote {pair}: {e}"
+                # fall through to simulated, labelled as such
+        payout = simulated_payout(f"{rnd['id']}-s{rnd['step']}")
+        if not entry_allowed(pair, elapsed, payout):
+            return None
+        return {"step": rnd["step"], "stake": stake, "payout": payout,
+                "simulated": True, "source": "simulated"}
+
+    def _live_entry(self, pair, rnd, stake, elapsed):
+        if not self.allow_live_env():
+            raise RuntimeError("ALLOW_LIVE not set; refusing live order")
+        if stake > HARD_STAKE_CAP:
+            raise RuntimeError("stake above hard cap; refusing")
+        if not self.live_client_factory:
+            raise RuntimeError("live client not configured")
+        client = self.live_client_factory()
+        end_ms = rnd["candle_start_ms"] + PAIRS[pair]["tf_sec"] * 1000
+        q = client.quote_for(pair, rnd["direction"], stake, end_ms)
+        if q is None:
+            return None  # market not found/ambiguous: skip, never guess
+        if not entry_allowed(pair, elapsed, q["payout"]):
+            return None
+        # Every live order attempt is logged before placement.
+        print(f"LIVE ORDER ATTEMPT {pair} {rnd['direction']} "
+              f"step{rnd['step']} stake=${stake} payout={q['payout']:.4f} "
+              f"quoteId={q.get('quote_id')}")
+        order = client.place_market_order(q, stake)
+        return {"step": rnd["step"], "stake": stake,
+                "payout": q["payout"], "simulated": False,
+                "source": "binance-live",
+                "order_id": str(order.get("orderId") or order.get("id")
+                                or ""),
+                "quote_id": q.get("quote_id", "")}
+
+    def _settle_step(self, pair, rnd, candle):
+        fill = rnd["fills"][-1]
+        won = (rnd["direction"] == "UP") == (candle["colour"] == "green")
+        if won:
+            pnl = fill["stake"] * (fill["payout"] - 1)
+            rnd["pnl"] += pnl
+            self._finish_round(pair, rnd, filled=True,
+                               last_colour=candle["colour"], result="WIN")
+        elif rnd["step"] == 1:
+            rnd["pnl"] -= fill["stake"]
+            if self.mode == "stopped":
+                self._finish_round(pair, rnd, filled=True,
+                                   last_colour=candle["colour"],
+                                   result="STOPPED")
+                return
+            # Step 2 on the next candle, same direction.
+            rnd["step"] = 2
+            rnd["state"] = "awaiting_entry"
+            rnd["candle_start_ms"] += PAIRS[pair]["tf_sec"] * 1000
+        else:
+            rnd["pnl"] -= fill["stake"]
+            self._finish_round(pair, rnd, filled=True,
+                               last_colour=candle["colour"], result="STOP")
+
+    def _finish_round(self, pair, rnd, filled, last_colour, result=None):
+        if result is None:
+            result = "UNFILLED" if not filled else "DONE"
+            if not filled and rnd["step"] == 2 and rnd["fills"]:
+                result = "STEP2_UNFILLED"  # pnl already carries -$1
+        record = {
+            "id": rnd["id"], "pair": pair, "direction": rnd["direction"],
+            "mode": rnd["mode"], "result": result,
+            "pnl": round(rnd["pnl"], 4), "fills": rnd["fills"],
+            "started_ms": rnd["started_ms"],
+            "finished_ms": int(time.time() * 1000),
+        }
+        self.rounds.append(record)
+        if rnd["mode"] == "paper":
+            self.paper_balance = round(self.paper_balance + rnd["pnl"], 4)
+        self.machines[pair].round_finished(last_colour)
+        self.active.pop(pair, None)
+        self._save_state()
+        self.notify(
+            f"{'🔴 LIVE' if rnd['mode'] == 'live' else '📄 Paper'} "
+            f"{pair} {result} {rnd['pnl']:+.2f} USDT"
+            + (f" · paper balance ${self.paper_balance:.2f}"
+               if rnd["mode"] == "paper" else ""))
+
+    # ---------- bot-only PnL (separate from Prediction PnL) ----------
+    def bot_pnl(self, mode=None):
+        now = datetime.now(DHAKA)
+        start_today = int(now.replace(hour=0, minute=0, second=0,
+                                      microsecond=0).timestamp() * 1000)
+        windows = {"today": start_today,
+                   "7d": int((now - timedelta(days=7)).timestamp() * 1000),
+                   "30d": int((now - timedelta(days=30)).timestamp() * 1000),
+                   "all": 0}
+        out = {}
+        for name, cutoff in windows.items():
+            rows = [r for r in self.rounds
+                    if r["finished_ms"] >= cutoff
+                    and (mode is None or r["mode"] == mode)]
+            out[name] = round(sum(r["pnl"] for r in rows), 2)
+        per_pair = {}
+        for pair in PAIRS:
+            rows = [r for r in self.rounds if r["pair"] == pair
+                    and (mode is None or r["mode"] == mode)]
+            per_pair[pair] = {
+                "pnl": round(sum(r["pnl"] for r in rows), 2),
+                "rounds": len(rows),
+                "wins": sum(1 for r in rows if r["pnl"] > 0),
+                "losses": sum(1 for r in rows if r["pnl"] < 0),
+            }
+        rows = [r for r in self.rounds if mode is None or r["mode"] == mode]
+        return {"windows": out, "per_pair": per_pair,
+                "wins": sum(1 for r in rows if r["pnl"] > 0),
+                "losses": sum(1 for r in rows if r["pnl"] < 0),
+                "rounds": len(rows)}
+
+    def status(self):
+        with self.lock:
+            return {
+                "mode": self.mode,
+                "status_label": {"stopped": "Stopped",
+                                 "paper": "Paper Running",
+                                 "live": "Live Running"}[self.mode],
+                "allow_live": self.allow_live_env(),
+                "pairs_on": dict(self.pairs_on),
+                "paper_balance": round(self.paper_balance, 2),
+                "bot_pnl_paper": self.bot_pnl("paper"),
+                "bot_pnl_live": self.bot_pnl("live"),
+                "active": [{"pair": r["pair"], "direction": r["direction"],
+                            "step": r["step"], "state": r["state"],
+                            "mode": r["mode"]}
+                           for r in self.active.values()],
+                "recent_rounds": list(reversed(self.rounds[-10:])),
+                "last_error": self.last_error,
+                "demo": self.demo,
+            }

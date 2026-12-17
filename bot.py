@@ -1,0 +1,296 @@
+"""Telegram bot: Binance Prediction profit by pair (1d/7d/30d/all) + PnL card.
+
+Env vars (set in Railway Variables, never in chat / code):
+  TELEGRAM_BOT_TOKEN          from @BotFather
+  BINANCE_API_KEY             Binance API key (Prediction Trading ON,
+                              Withdrawals OFF)
+  BINANCE_API_SECRET          Binance API secret
+  ALLOWED_TELEGRAM_USER_ID    only this Telegram user can use the bot
+                              (send /myid to the bot to learn your id)
+  DEMO_MODE=1                 optional: sample data, no Binance keys needed
+  WEBAPP_URL                  public Railway URL; enables 📊 Open App
+                              Mini App button + HTTP server on PORT
+
+/profit reads settled-position history (Prediction PnL, account-wide).
+Auto Trade (Bot PnL, separate ledger) is PAPER by default; live needs
+ALLOW_LIVE=1 in Railway Variables + explicit /autolive confirmation.
+"""
+import os
+import time
+
+import requests
+
+from binance_client import BinanceError, BinancePredictionClient
+from mock_data import mock_positions
+from pnl import RANGE_LABELS, aggregate, available_pairs, money
+from pnl_card import render_card
+from auto_trade import AutoTrader
+
+TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+ALLOWED_ID = os.environ.get("ALLOWED_TELEGRAM_USER_ID", "").strip()
+DEMO = os.environ.get("DEMO_MODE", "") == "1"
+API = f"https://api.telegram.org/bot{TOKEN}"
+
+WEBAPP_URL = os.environ.get("WEBAPP_URL", "").strip()
+_cache = {"at": 0, "positions": None}
+_state = {}  # chat_id -> {"range": "7d", "pair": None, "pairs": [...]}
+
+
+def chat_state(chat_id):
+    return _state.setdefault(chat_id, {"range": "7d", "pair": None,
+                                       "pairs": []})
+
+
+def positions():
+    if DEMO:
+        return mock_positions()
+    if _cache["positions"] is not None and time.time() - _cache["at"] < 60:
+        return _cache["positions"]
+    data = BinancePredictionClient().settled_positions()
+    _cache.update(at=time.time(), positions=data)
+    return data
+
+
+def tg(method, **kwargs):
+    return requests.post(f"{API}/{method}", timeout=35, **kwargs)
+
+
+def _notify(text):
+    if ALLOWED_ID:
+        tg("sendMessage", json={"chat_id": int(ALLOWED_ID), "text": text})
+
+
+AUTO = AutoTrader(notify=_notify, demo=DEMO,
+                  live_client_factory=lambda: BinancePredictionClient())
+
+
+def keyboard(chat_id):
+    st = chat_state(chat_id)
+    def rbtn(label, key):
+        mark = "• " if key == st["range"] else ""
+        return {"text": f"{mark}{label}", "callback_data": f"range:{key}"}
+    rows = [[rbtn("1D", "1d"), rbtn("7D", "7d"),
+             rbtn("30D", "30d"), rbtn("All", "all")]]
+    pair_btns = [{"text": ("• " if st["pair"] is None else "") + "All Pairs",
+                  "callback_data": "pair:all"}]
+    for i, name in enumerate(st["pairs"]):
+        short = name.replace(" Up/Down", "")
+        mark = "• " if st["pair"] == name else ""
+        pair_btns.append({"text": f"{mark}{short}",
+                          "callback_data": f"pair:{i}"})
+    for i in range(0, len(pair_btns), 2):
+        rows.append(pair_btns[i:i + 2])
+    rows.append([{"text": "📸 PnL Card", "callback_data": "card"},
+                 {"text": "🔄 Refresh", "callback_data": "refresh"}])
+    if WEBAPP_URL:
+        rows.append([{"text": "📊 Open App",
+                      "web_app": {"url": WEBAPP_URL}}])
+    return {"inline_keyboard": rows}
+
+
+def report_text(summary):
+    sel = summary["pair"] or "All Pairs"
+    lines = [f"<b>Binance Prediction PnL</b> — {summary['label']} · {sel}",
+             f"<b>Total: {money(summary['total'])}</b>  "
+             f"({summary['count']} settled · {summary['wins']}W/{summary['losses']}L)",
+             f"Cost ${summary['cost']:,.2f} · Claim ${summary['claim']:,.2f}",
+             ""]
+    if summary["pair"] is None:
+        if not summary["pairs"]:
+            lines.append("No settled trades in this period.")
+        for p in summary["pairs"]:
+            lines.append(f"{'🟢' if p['pnl'] >= 0 else '🔴'} <b>{p['name']}</b>  "
+                         f"{money(p['pnl'])}  <i>({p['count']} trades)</i>")
+        lines += ["", "Tap a pair below, then 📸 PnL Card for its card."]
+    else:
+        lines.append("Tap 📸 PnL Card for this pair's card, "
+                     "or All Pairs to go back.")
+    if DEMO:
+        lines += ["", "<i>Demo data — not real money.</i>"]
+    return "\n".join(lines)
+
+
+def send_report(chat_id, message_id=None):
+    st = chat_state(chat_id)
+    try:
+        data = positions()
+        st["pairs"] = available_pairs(data)
+        if st["pair"] is not None and st["pair"] not in st["pairs"]:
+            st["pair"] = None
+        summary = aggregate(data, st["range"], pair=st["pair"])
+    except BinanceError as e:
+        tg("sendMessage", json={"chat_id": chat_id, "text": f"⚠️ {e}"})
+        return
+    payload = {"chat_id": chat_id, "text": report_text(summary),
+               "parse_mode": "HTML", "reply_markup": keyboard(chat_id)}
+    if message_id:
+        payload["message_id"] = message_id
+        if tg("editMessageText", json=payload).ok:
+            return
+    tg("sendMessage", json=payload)
+
+
+def send_card(chat_id):
+    st = chat_state(chat_id)
+    try:
+        summary = aggregate(positions(), st["range"], pair=st["pair"])
+    except BinanceError as e:
+        tg("sendMessage", json={"chat_id": chat_id, "text": f"⚠️ {e}"})
+        return
+    png = render_card(summary, demo=DEMO)
+    sel = (st["pair"] or "All Pairs").replace(" Up/Down", "")
+    tg("sendPhoto",
+       data={"chat_id": chat_id,
+             "caption": f"{sel} — {RANGE_LABELS[st['range']]}: "
+                        f"{money(summary['total'])}"},
+       files={"photo": ("pnl-card.png", png, "image/png")})
+
+
+def allowed(user_id):
+    return bool(ALLOWED_ID) and str(user_id) == ALLOWED_ID
+
+
+def auto_status_text():
+    st = AUTO.status()
+    pp, lp = st["bot_pnl_paper"], st["bot_pnl_live"]
+    pairs = " · ".join(f"{k} {'ON' if v else 'OFF'}"
+                        for k, v in st["pairs_on"].items())
+    lines = [f"<b>🤖 Bot Trade</b> — {st['status_label']}",
+             f"Pairs: {pairs}",
+             f"Paper balance: <b>${st['paper_balance']:.2f}</b>",
+             f"<b>Bot PnL (paper):</b> today {money(pp['windows']['today'])}"
+             f" · 7d {money(pp['windows']['7d'])}"
+             f" · 30d {money(pp['windows']['30d'])}"
+             f" · all {money(pp['windows']['all'])}"
+             f" ({pp['wins']}W/{pp['losses']}L)",
+             f"<b>Bot PnL (live):</b> today {money(lp['windows']['today'])}"
+             f" · all {money(lp['windows']['all'])}"
+             f" ({lp['wins']}W/{lp['losses']}L)",
+             "<i>Bot PnL is bot-ledger only, separate from /profit "
+             "Prediction PnL.</i>"]
+    for r in st["recent_rounds"][:5]:
+        lines.append(f"{'🟢' if r['pnl'] > 0 else '🔴' if r['pnl'] < 0 else '⚪'}"
+                     f" {r['pair']} {r['direction']} {r['result']}"
+                     f" {money(r['pnl'])} ({r['mode']})")
+    if st["last_error"]:
+        lines.append(f"⚠️ {st['last_error']}")
+    lines.append("/autostart paper · /autostop · /autolive live (confirm)")
+    return "\n".join(lines)
+
+
+def handle_message(msg):
+    chat_id = msg["chat"]["id"]
+    user_id = msg.get("from", {}).get("id")
+    text = (msg.get("text") or "").strip().lower()
+    if text.startswith("/myid"):
+        tg("sendMessage", json={"chat_id": chat_id,
+                                "text": f"Your Telegram user id: {user_id}"})
+        return
+    if not allowed(user_id):
+        tg("sendMessage", json={
+            "chat_id": chat_id,
+            "text": "Private bot. Owner: set ALLOWED_TELEGRAM_USER_ID "
+                    f"in Railway Variables (your id: {user_id})."})
+        return
+    if text.startswith(("/profit", "/start", "/pnl")):
+        send_report(chat_id)
+    elif text.startswith("/autostart"):
+        AUTO.start_paper()
+        tg("sendMessage", json={"chat_id": chat_id, "parse_mode": "HTML",
+                                "text": "📄 Paper auto trade started.\n"
+                                        + auto_status_text()})
+    elif text.startswith("/autostop"):
+        AUTO.stop()
+        tg("sendMessage", json={"chat_id": chat_id, "parse_mode": "HTML",
+                                "text": "⏹ Auto trade stopped.\n"
+                                        + auto_status_text()})
+    elif text.startswith("/autostatus"):
+        tg("sendMessage", json={"chat_id": chat_id, "parse_mode": "HTML",
+                                "text": auto_status_text()})
+    elif text.startswith("/autolive"):
+        if not AUTO.allow_live_env():
+            tg("sendMessage", json={"chat_id": chat_id, "text":
+                "🔒 Live locked. Set ALLOW_LIVE=1 in Railway Variables "
+                "first (SAS + Prediction Trading permission required). "
+                "Paper: /autostart"})
+        else:
+            tg("sendMessage", json={
+                "chat_id": chat_id,
+                "text": "🔴 Start LIVE auto trade? Real money, $1/$2 cap, "
+                        "max $3 loss per round. Confirm:",
+                "reply_markup": {"inline_keyboard": [[
+                    {"text": "✅ Yes, start LIVE",
+                     "callback_data": "autolive:confirm"},
+                    {"text": "Cancel", "callback_data": "autolive:cancel"},
+                ]]}})
+    else:
+        tg("sendMessage", json={"chat_id": chat_id, "text":
+            "/profit Prediction PnL · /autostatus Bot Trade + Bot PnL"})
+
+
+def handle_callback(cb):
+    user_id = cb.get("from", {}).get("id")
+    tg("answerCallbackQuery", json={"callback_query_id": cb["id"]})
+    if not allowed(user_id):
+        return
+    chat_id = cb["message"]["chat"]["id"]
+    message_id = cb["message"]["message_id"]
+    st = chat_state(chat_id)
+    action, _, key = (cb.get("data") or "").partition(":")
+    if action == "autolive":
+        chat_id = cb["message"]["chat"]["id"]
+        if key == "confirm":
+            try:
+                AUTO.start_live(confirm=True)
+                text = "🔴 LIVE auto trade started. /autostop to stop."
+            except RuntimeError as e:
+                text = f"🔒 {e}"
+        else:
+            text = "Live start cancelled."
+        tg("sendMessage", json={"chat_id": chat_id, "text": text})
+        return
+    if action == "card":
+        send_card(chat_id)
+        return
+    if action == "range" and key in RANGE_LABELS:
+        st["range"] = key
+    elif action == "pair":
+        if key == "all":
+            st["pair"] = None
+        elif key.isdigit() and int(key) < len(st["pairs"]):
+            st["pair"] = st["pairs"][int(key)]
+    elif action == "refresh":
+        _cache["at"] = 0  # re-read Binance
+    send_report(chat_id, message_id=message_id)
+
+
+def main():
+    if not TOKEN:
+        raise SystemExit("TELEGRAM_BOT_TOKEN not set (Railway Variables).")
+    print(f"Bot starting. demo={DEMO} allowed_id_set={bool(ALLOWED_ID)}")
+    if WEBAPP_URL:
+        from webapp import start_webapp_thread
+        start_webapp_thread(positions, demo=DEMO, token=TOKEN,
+                            allowed_id=ALLOWED_ID, auto=AUTO)
+    else:
+        print("WEBAPP_URL not set — Mini App button hidden, "
+              "buttons-only mode.")
+    offset = None
+    while True:
+        try:
+            r = requests.get(f"{API}/getUpdates",
+                             params={"timeout": 30, "offset": offset},
+                             timeout=40)
+            for update in r.json().get("result", []):
+                offset = update["update_id"] + 1
+                if "message" in update:
+                    handle_message(update["message"])
+                elif "callback_query" in update:
+                    handle_callback(update["callback_query"])
+        except Exception as e:  # keep polling through network blips
+            print("poll error:", e)
+            time.sleep(5)
+
+
+if __name__ == "__main__":
+    main()

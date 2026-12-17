@@ -1,0 +1,210 @@
+"""Telegram Mini App backend: serves webapp.html + JSON/PNG API.
+
+Runs in a thread alongside bot polling on the same Railway service
+(PORT env). Real data requires valid Telegram initData (HMAC with the
+bot token) whose user id equals ALLOWED_TELEGRAM_USER_ID. DEMO_MODE
+bypasses auth and serves sample data for local testing.
+
+Standalone local test:  DEMO_MODE=1 PORT=8080 python3 webapp.py
+"""
+import hashlib
+import hmac
+import json
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qsl, urlparse, parse_qs
+
+from pnl import RANGE_LABELS, aggregate, available_pairs
+from pnl_card import render_card
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def valid_init_data(init_data, token, allowed_id):
+    """Verify Telegram WebApp initData HMAC + allowed user id."""
+    if not init_data or not token or not allowed_id:
+        return False
+    fields = dict(parse_qsl(init_data, keep_blank_values=True))
+    received = fields.pop("hash", "")
+    if not received:
+        return False
+    check = "\n".join(f"{k}={fields[k]}" for k in sorted(fields))
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    expected = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, received):
+        return False
+    try:
+        user = json.loads(fields.get("user", "{}"))
+    except ValueError:
+        return False
+    return str(user.get("id")) == str(allowed_id)
+
+
+def _summary_json(summary, pairs_all, breakdown=None):
+    roi = (float(summary["total"] / summary["cost"] * 100)
+           if summary["cost"] > 0 else 0.0)
+    return {
+        "range": summary["range"], "label": summary["label"],
+        "pair": summary["pair"],
+        "total": float(summary["total"]), "cost": float(summary["cost"]),
+        "claim": float(summary["claim"]), "roi": roi,
+        "wins": summary["wins"], "losses": summary["losses"],
+        "count": summary["count"],
+        "pairs": [{"name": p["name"], "pnl": float(p["pnl"]),
+                   "cost": float(p["cost"]), "claim": float(p["claim"]),
+                   "wins": p["wins"], "losses": p["losses"],
+                   "count": p["count"]} for p in summary["pairs"]],
+        "available_pairs": pairs_all,
+        "breakdown": [{"name": p["name"], "pnl": float(p["pnl"]),
+                       "count": p["count"]}
+                      for p in (breakdown or summary["pairs"])],
+    }
+
+
+def make_handler(get_positions, demo, token, allowed_id, auto=None):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(self, code, body, ctype):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _authed(self):
+            if demo:
+                return True
+            init = self.headers.get("X-Telegram-Init-Data", "")
+            return valid_init_data(init, token, allowed_id)
+
+        def _selection(self, qs):
+            rng = (qs.get("range") or ["7d"])[0]
+            if rng not in RANGE_LABELS:
+                rng = "7d"
+            pair = (qs.get("pair") or [""])[0] or None
+            data = get_positions()
+            pairs_all = available_pairs(data)
+            if pair is not None and pair not in pairs_all:
+                pair = None
+            summary = aggregate(data, rng, pair=pair)
+            breakdown = (summary["pairs"] if pair is None
+                         else aggregate(data, rng)["pairs"])
+            return summary, pairs_all, breakdown
+
+        def do_GET(self):
+            url = urlparse(self.path)
+            qs = parse_qs(url.query)
+            try:
+                if url.path in ("/", "/index.html"):
+                    with open(os.path.join(HERE, "webapp.html"), "rb") as f:
+                        self._send(200, f.read(), "text/html; charset=utf-8")
+                elif url.path == "/api/profit":
+                    if not self._authed():
+                        self._send(403, b'{"error":"unauthorized"}',
+                                   "application/json")
+                        return
+                    summary, pairs_all, breakdown = self._selection(qs)
+                    body = json.dumps(
+                        _summary_json(summary, pairs_all, breakdown))
+                    body = body[:-1] + f',"demo":{str(demo).lower()}}}'
+                    self._send(200, body.encode(), "application/json")
+                elif url.path == "/api/card":
+                    if not self._authed():
+                        self._send(403, b'{"error":"unauthorized"}',
+                                   "application/json")
+                        return
+                    summary, _, _ = self._selection(qs)
+                    self._send(200, render_card(summary, demo=demo),
+                               "image/png")
+                elif url.path == "/api/auto/status":
+                    if not self._authed():
+                        self._send(403, b'{"error":"unauthorized"}',
+                                   "application/json")
+                        return
+                    if auto is None:
+                        self._send(503, b'{"error":"auto trade unavailable"}',
+                                   "application/json")
+                        return
+                    self._send(200, json.dumps(auto.status()).encode(),
+                               "application/json")
+                else:
+                    self._send(404, b"not found", "text/plain")
+            except Exception as e:  # never leak internals/secrets
+                print("webapp error:", type(e).__name__, e)
+                self._send(500, b'{"error":"server error"}',
+                           "application/json")
+
+        def do_POST(self):
+            url = urlparse(self.path)
+            try:
+                if not url.path.startswith("/api/auto/"):
+                    self._send(404, b"not found", "text/plain")
+                    return
+                if not self._authed():
+                    self._send(403, b'{"error":"unauthorized"}',
+                               "application/json")
+                    return
+                if auto is None:
+                    self._send(503, b'{"error":"auto trade unavailable"}',
+                               "application/json")
+                    return
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                if url.path == "/api/auto/start":
+                    mode = body.get("mode", "paper")
+                    if mode == "live":
+                        # Two-step in app: Live switch + confirm dialog
+                        # sends confirm:true. Env ALLOW_LIVE also required.
+                        status = auto.start_live(
+                            confirm=body.get("confirm") is True)
+                    else:
+                        status = auto.start_paper()
+                elif url.path == "/api/auto/stop":
+                    status = auto.stop()
+                elif url.path == "/api/auto/pairs":
+                    status = auto.set_pairs(body.get("pairs_on") or {})
+                else:
+                    self._send(404, b"not found", "text/plain")
+                    return
+                self._send(200, json.dumps(status).encode(),
+                           "application/json")
+            except RuntimeError as e:
+                self._send(400, json.dumps({"error": str(e)}).encode(),
+                           "application/json")
+            except Exception as e:
+                print("webapp auto error:", type(e).__name__, e)
+                self._send(500, b'{"error":"server error"}',
+                           "application/json")
+
+    return Handler
+
+
+def start_webapp_thread(get_positions, demo=False, token="", allowed_id="", auto=None):
+    port = int(os.environ.get("PORT", "8080"))
+    server = ThreadingHTTPServer(
+        ("0.0.0.0", port), make_handler(get_positions, demo, token, allowed_id, auto=auto))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print(f"Mini App server listening on port {port} (demo={demo})")
+    return server
+
+
+if __name__ == "__main__":
+    from mock_data import mock_positions
+    demo = os.environ.get("DEMO_MODE", "") == "1"
+    if demo:
+        get_pos = mock_positions
+    else:
+        from binance_client import BinancePredictionClient
+        get_pos = lambda: BinancePredictionClient().settled_positions()  # noqa
+    from auto_trade import AutoTrader
+    srv = start_webapp_thread(
+        get_pos, demo=demo, auto=AutoTrader(demo=demo),
+        token=os.environ.get("TELEGRAM_BOT_TOKEN", ""),
+        allowed_id=os.environ.get("ALLOWED_TELEGRAM_USER_ID", ""))
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        srv.shutdown()
