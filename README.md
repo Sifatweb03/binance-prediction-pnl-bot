@@ -24,15 +24,16 @@ theme, তোমার পছন্দ মনে থাকে)। PnL card-এ�
 style-এই হবে।
 
 
-## Bot error alerts
+## Bot errors / health check
 
-Every bot error (feed, API, market matching, quote, order, tick
-loop, daily report, Telegram poll) sends a short English Telegram
-alert starting with `BOT ERROR` to the Binance Predict Hub chat,
-deduped to max 1 per same error per 30 minutes, with URLs/secrets
-stripped. Normal band UNFILLED is not an error and does not alert.
-Muse's error-watch cron reads these alerts in the chat and fixes
-the bot without screenshots.
+Bot errors (feed, API, market matching, quote, order, tick loop,
+daily report, Telegram poll) are NOT sent to Telegram. They are
+recorded (sanitized, deduped, timestamped) and exposed read-only
+at `GET /healthz` with uptime, mode, pairs ON, last tick and feed
+source — no secrets, balances, PnL or user ids. Muse's
+error-watch cron fetches /healthz and fixes the bot. Trade
+entry/result notifications are unchanged. Normal band UNFILLED
+is not an error.
 
 ## ⚠️ সবচেয়ে জরুরি কথা
 
@@ -197,8 +198,10 @@ serve হয়, error toast একবারই দেখায় (spam না)
 - **📅 Daily report:** প্রতিদিন রাত **১২:০০ (Dhaka)**-তে bot নিজে থেকে
   গত দিনের PnL card + summary (total after fees, W-L, win rate, best
   pair, Bot Trade result থাকলে সেটাও) পাঠিয়ে দেবে। Settings tab বা
-  `/dailyreport on|off` দিয়ে on/off। Bot midnight-এ বন্ধ থাকলে
-  দুপুর ১২টার আগে চালু হলেই missed report যাবে, পরে হলে skip।
+  `/dailyreport on|off` দিয়ে on/off। Report শুধু 00:00-00:10
+  window-তে যাবে, bot midnight-এর আগে থেকে চালু থাকলেই; restart/
+  update-এর পর catch-up resend হবে না (duplicate বন্ধ)। Bot
+  midnight-এ বন্ধ থাকলে সেদিনের report skip।
 - **🔴 Live trade notification:** live trade নিলেই সাথে সাথে message
   (pair, Up/Down, step, $, payout, সময়), result হলেও message
   (WIN/LOSS/STOP, round profit/loss)। Live notification সবসময় on।

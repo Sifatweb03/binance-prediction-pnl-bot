@@ -36,6 +36,10 @@ DEMO = os.environ.get("DEMO_MODE", "") == "1"
 API = f"https://api.telegram.org/bot{TOKEN}"
 
 WEBAPP_URL = os.environ.get("WEBAPP_URL", "").strip()
+# Process start (Dhaka). Daily report fires only if this process was
+# already running before midnight — a restart/deploy after midnight
+# must never resend it (dedupe state is ephemeral on Railway).
+PROCESS_STARTED_AT = datetime.now(DHAKA)
 _cache = {"at": 0, "positions": None}
 _state = {}  # chat_id -> {"range": "7d", "pair": None, "pairs": [...]}
 
@@ -69,9 +73,9 @@ def _notify(text):
         print("notify failed:", type(e).__name__, e)
 
 
-# Deduped Telegram error alerts (max 1 per same error per 30 min)
-# so Muse's error-watch cron sees bot errors in this chat.
-_ERROR_ALERTER = ErrorAlerter(_notify)
+# Bot-level errors recorded for /healthz only (Muse checks);
+# never sent to Sifat's Telegram.
+_ERROR_ALERTER = ErrorAlerter()
 
 
 def _error_alert(msg):
@@ -186,22 +190,29 @@ def send_bot_card(chat_id, range_key="1d", mode=None):
 
 
 # ---------- daily midnight report (Dhaka) ----------
-def daily_report_due(now_dhaka, last_sent, enabled=True):
+def daily_report_due(now_dhaka, last_sent, enabled=True, started_at=None):
     """Date to report now, or None. Pure function, unit-tested.
 
-    At/after midnight the report is for yesterday (the day that just
-    ended). Fires once per date: last_sent is the last reported date
-    (YYYY-MM-DD). If the bot was down at midnight, a missed report is
-    sent on startup only before 12:00 noon; after noon it is skipped
-    (no stale surprise report in the afternoon).
+    Window-only: fires only 00:00-00:10 Dhaka, for yesterday (the day
+    that just ended), once per date (last_sent = last reported date).
+    NO startup catch-up: the process must have been running before
+    midnight (started_at < today 00:00). A restart/deploy after
+    midnight never resends — dedupe state is ephemeral on Railway, so
+    catch-up logic caused duplicate reports on every update. If the
+    bot was down at midnight, that day's report is simply skipped.
     """
     if not enabled:
         return None
+    if not (now_dhaka.hour == 0 and now_dhaka.minute < 10):
+        return None  # outside the 00:00-00:10 window
     yesterday = now_dhaka.date() - timedelta(days=1)
     if last_sent and last_sent >= yesterday.isoformat():
         return None
-    if now_dhaka.hour >= 12:
-        return None  # missed window; skip today, next midnight fresh
+    if started_at is not None:
+        midnight = now_dhaka.replace(hour=0, minute=0, second=0,
+                                      microsecond=0)
+        if started_at >= midnight:
+            return None  # restarted after midnight: no resend
     return yesterday
 
 
@@ -246,8 +257,12 @@ def _daily_report_loop():
             now = datetime.now(DHAKA)
             day = daily_report_due(
                 now, AUTO.daily_report_last_sent,
-                enabled=AUTO.settings.get("daily_report", True))
+                enabled=AUTO.settings.get("daily_report", True),
+                started_at=PROCESS_STARTED_AT)
             if day is not None and ALLOWED_ID and not DEMO:
+                # Mark BEFORE sending: a crash/restart mid-send must
+                # not produce a duplicate (startup guard also blocks).
+                AUTO.mark_daily_report_sent(day.isoformat())
                 try:
                     send_daily_report(day)
                 except Exception as e:
@@ -260,7 +275,6 @@ def _daily_report_loop():
                         _error_alert(
                             f"daily report {day.isoformat()}: "
                             f"{type(e2).__name__}: {e2}")
-                AUTO.mark_daily_report_sent(day.isoformat())
         except Exception as e:  # scheduler must never crash the bot
             print("daily scheduler error:", type(e).__name__, e)
             _error_alert(f"daily scheduler: {type(e).__name__}: {e}")
@@ -455,7 +469,8 @@ def main():
             return BinancePredictionClient().wallet_summary()
         start_webapp_thread(positions, demo=DEMO, token=TOKEN,
                             allowed_id=ALLOWED_ID, auto=AUTO,
-                            get_wallet=_wallet)
+                            get_wallet=_wallet,
+                            health_errors=_ERROR_ALERTER.recent_errors)
     else:
         print("WEBAPP_URL not set — Mini App button hidden, "
               "buttons-only mode.")

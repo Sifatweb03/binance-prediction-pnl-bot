@@ -115,41 +115,49 @@ def sanitize_error_text(msg):
 
 
 class ErrorAlerter:
-    """Deduped Telegram error alerts (max 1 per error per 30 min).
+    """Sanitized deduped error log for /healthz ONLY.
 
-    Sifat 2026-12-18: every bot error should reach the Binance
-    Predict Hub chat so Muse's error-watch cron can see it there
-    and fix it without him sending screenshots. Normal band
-    UNFILLED is not an error and never alerts here.
+    Sifat 2026-12-18: errors must NOT come to his Telegram. They are
+    recorded here (sanitized, deduped, timestamped) and Muse's
+    error-watch cron reads them from GET /healthz and fixes the bot.
+    Trade entry/result notifications are separate and unchanged.
+    Normal band UNFILLED is not an error and is never recorded here.
+    The notify argument is accepted for compatibility and ignored.
     """
 
-    def __init__(self, notify, dedupe_sec=ERROR_ALERT_DEDUPE_SEC,
+    def __init__(self, notify=None, dedupe_sec=ERROR_ALERT_DEDUPE_SEC,
                  clock=None):
-        self.notify = notify
         self.dedupe_sec = dedupe_sec
         self.clock = clock or time.time
-        self._sent = {}  # sanitized error -> last sent epoch
+        self._recent = []  # deduped error log for /healthz
+
+    def recent_errors(self, limit=10):
+        """Sanitized deduped errors, newest first (for /healthz)."""
+        rows = sorted(self._recent, key=lambda r: r["last_at"],
+                      reverse=True)[:limit]
+        return [{"error": r["error"], "count": r["count"],
+                 "first_at": datetime.fromtimestamp(
+                     r["first_at"], DHAKA).isoformat(),
+                 "last_at": datetime.fromtimestamp(
+                     r["last_at"], DHAKA).isoformat()}
+                for r in rows]
 
     def alert(self, msg):
         clean = sanitize_error_text(msg)
         if not clean:
             return False
         now = self.clock()
-        last = self._sent.get(clean)
-        if last is not None and now - last < self.dedupe_sec:
-            return False
-        self._sent[clean] = now
-        # Bound memory: drop entries older than the dedupe window.
-        self._sent = {k: v for k, v in self._sent.items()
-                      if now - v < self.dedupe_sec}
-        when = datetime.fromtimestamp(now, DHAKA).strftime(
-            "%I:%M %p").lstrip("0")
-        try:
-            self.notify(f"⚠️ BOT ERROR · {clean} · {when} Dhaka")
-        except Exception as e:  # alerting must never break trading
-            print("error alert failed:", type(e).__name__, e)
-            return False
-        return True
+        for r in self._recent:
+            if r["error"] == clean:
+                r["count"] += 1
+                r["last_at"] = now
+                break
+        else:
+            self._recent.append({"error": clean, "count": 1,
+                                 "first_at": now, "last_at": now})
+            self._recent = sorted(
+                self._recent, key=lambda r: r["last_at"])[-20:]
+        return True  # recorded for /healthz; never sent to Telegram
 
 
 _BAND_5M = {"band": (1.70, 2.80), "retry_sec": 240, "early_sec": 120,
@@ -729,7 +737,9 @@ class AutoTrader:
         self.paper_balance = PAPER_START_BALANCE
         self.live_errors = 0
         self.last_error = ""
-        self.error_alerter = ErrorAlerter(self.notify)
+        self.started_at = time.time()
+        self.last_tick_at = None  # epoch of last engine tick
+        self.error_alerter = ErrorAlerter()  # /healthz only, no Telegram
         self.feed_source = {}  # pair -> binance-past | spot-fallback
         self._client_cache = None
         # User settings (persisted): daily midnight report ON by
@@ -969,8 +979,8 @@ class AutoTrader:
     def _set_error(self, msg):
         # Dedupe: identical repeated errors keep the first one, so
         # status/toast do not spam the same failure every tick.
-        # Every error also sends a deduped Telegram alert (max 1
-        # per same error per 30 min) for Muse's error-watch cron.
+        # Errors are recorded for /healthz only (Muse checks);
+        # they are never sent to Sifat's Telegram.
         clean = sanitize_error_text(msg)
         if clean != self.last_error:
             self.last_error = clean
@@ -1015,6 +1025,7 @@ class AutoTrader:
     def tick(self, now_ms, candles_by_pair=None, current_by_pair=None):
         """One engine pass. Candle inputs injectable for tests/demo."""
         with self.lock:
+            self.last_tick_at = now_ms / 1000.0
             for pair, cfg in PAIRS.items():
                 if candles_by_pair is not None:
                     candles = candles_by_pair.get(pair, [])
@@ -1531,6 +1542,31 @@ class AutoTrader:
                 "claim": staked + total, "wins": wins, "losses": losses,
                 "count": count, "period_start_ms": period_start,
                 "period_end_ms": (end_excl - 1 if end_excl else now_ms)}
+
+    def health(self):
+        """Read-only public health for GET /healthz (Muse checks).
+
+        NO secrets, NO balances/PnL amounts, NO user ids, NO stakes.
+        """
+        with self.lock:
+            now = time.time()
+            def iso(epoch):
+                return (None if epoch is None else
+                        datetime.fromtimestamp(epoch, DHAKA).isoformat())
+            return {
+                "ok": True,
+                "uptime_sec": int(now - self.started_at),
+                "started_at": iso(self.started_at),
+                "mode": self.mode,
+                "pairs_on": sorted(k for k, v in self.pairs_on.items()
+                                   if v),
+                "last_tick_at": iso(self.last_tick_at),
+                "last_tick_age_sec": (
+                    None if self.last_tick_at is None
+                    else int(now - self.last_tick_at)),
+                "feed_source": dict(self.feed_source),
+                "last_errors": self.error_alerter.recent_errors(),
+            }
 
     def status(self):
         with self.lock:

@@ -12,6 +12,7 @@ import hmac
 import json
 import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlparse, parse_qs
 
@@ -184,16 +185,52 @@ def _wallet_json(w, bot_active):
             "errors": w.get("errors", [])}
 
 
+def _health_json(auto, health_errors, started_at):
+    """Public read-only health (GET /healthz, no auth).
+
+    NO secrets, NO balances/PnL amounts, NO user ids, NO stakes.
+    Muse's error-watch cron fetches this instead of Telegram Web.
+    """
+    if auto is not None:
+        h = auto.health()
+    else:
+        h = {"ok": True, "uptime_sec": int(time.time() - started_at),
+             "started_at": None, "mode": "stopped", "pairs_on": [],
+             "last_tick_at": None, "last_tick_age_sec": None,
+             "feed_source": {}, "last_errors": []}
+    errors = list(h.get("last_errors") or [])
+    if health_errors is not None:
+        try:
+            errors += list(health_errors() or [])
+        except Exception:
+            pass
+    by_text = {}
+    for e in errors:
+        key = e.get("error", "")
+        if key and (key not in by_text
+                    or e.get("last_at", "") > by_text[key].get(
+                        "last_at", "")):
+            by_text[key] = e
+    h["last_errors"] = sorted(
+        by_text.values(), key=lambda e: e.get("last_at", ""),
+        reverse=True)[:10]
+    return h
+
+
 def make_handler(get_positions, demo, token, allowed_id, auto=None,
-                 get_wallet=None):
+                 get_wallet=None, health_errors=None):
+    _started_at = time.time()
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
-        def _send(self, code, body, ctype):
+        def _send(self, code, body, ctype, headers=None):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
 
@@ -256,7 +293,12 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
             url = urlparse(self.path)
             qs = parse_qs(url.query)
             try:
-                if url.path in ("/", "/index.html"):
+                if url.path == "/healthz":
+                    body = json.dumps(_health_json(
+                        auto, health_errors, _started_at)).encode()
+                    self._send(200, body, "application/json",
+                               {"Cache-Control": "no-store"})
+                elif url.path in ("/", "/index.html"):
                     with open(os.path.join(HERE, "webapp.html"), "rb") as f:
                         self._send(200, f.read(), "text/html; charset=utf-8")
                 elif url.path == "/api/profit":
@@ -555,7 +597,7 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
 
 
 def start_webapp_thread(get_positions, demo=False, token="", allowed_id="",
-                        auto=None, get_wallet=None):
+                        auto=None, get_wallet=None, health_errors=None):
     port = int(os.environ.get("PORT", "8080"))
     if get_wallet is None and demo:
         from mock_data import mock_wallet
@@ -563,7 +605,8 @@ def start_webapp_thread(get_positions, demo=False, token="", allowed_id="",
     server = ThreadingHTTPServer(
         ("0.0.0.0", port), make_handler(get_positions, demo, token,
                                         allowed_id, auto=auto,
-                                        get_wallet=get_wallet))
+                                        get_wallet=get_wallet,
+                                        health_errors=health_errors))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"Mini App server listening on port {port} (demo={demo})")
     return server

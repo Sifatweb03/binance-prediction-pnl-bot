@@ -732,22 +732,40 @@ class DailyReportTest(unittest.TestCase):
         from datetime import datetime
         from zoneinfo import ZoneInfo
         tz = ZoneInfo("Asia/Dhaka")
-        # Just after midnight: report yesterday.
+        running = datetime(2026, 12, 17, 22, 0, tzinfo=tz)
+        # Just after midnight, running since before midnight: send once.
         now = datetime(2026, 12, 18, 0, 1, tzinfo=tz)
-        self.assertEqual(str(botmod.daily_report_due(now, "")),
-                         "2026-12-17")
-        # Already sent: no duplicate.
-        self.assertIsNone(botmod.daily_report_due(now, "2026-12-17"))
-        # Missed, startup before noon: send.
-        now = datetime(2026, 12, 18, 9, 0, tzinfo=tz)
-        self.assertEqual(str(botmod.daily_report_due(now, "2026-12-16")),
-                         "2026-12-17")
-        # Missed, afternoon: skip stale report.
-        now = datetime(2026, 12, 18, 13, 0, tzinfo=tz)
-        self.assertIsNone(botmod.daily_report_due(now, "2026-12-16"))
+        self.assertEqual(
+            str(botmod.daily_report_due(now, "", started_at=running)),
+            "2026-12-17")
+        # Already sent (in-state dedupe): no duplicate.
+        self.assertIsNone(botmod.daily_report_due(
+            now, "2026-12-17", started_at=running))
+        # Window edge 00:09 still sends; 00:10 does not.
+        now = datetime(2026, 12, 18, 0, 9, tzinfo=tz)
+        self.assertEqual(
+            str(botmod.daily_report_due(now, "", started_at=running)),
+            "2026-12-17")
+        now = datetime(2026, 12, 18, 0, 10, tzinfo=tz)
+        self.assertIsNone(botmod.daily_report_due(
+            now, "", started_at=running))
+        # Restart/update at 00:08, dedupe state lost: NO resend.
+        now = datetime(2026, 12, 18, 0, 8, tzinfo=tz)
+        self.assertIsNone(botmod.daily_report_due(
+            now, "", started_at=now))
+        # Restart at 00:01 after midnight send: no resend either.
+        now = datetime(2026, 12, 18, 0, 1, tzinfo=tz)
+        self.assertIsNone(botmod.daily_report_due(
+            now, "", started_at=now))
+        # No startup catch-up later in the day.
+        for hour in (1, 9, 13):
+            now = datetime(2026, 12, 18, hour, 0, tzinfo=tz)
+            self.assertIsNone(botmod.daily_report_due(
+                now, "2026-12-16", started_at=running))
         # Disabled: never.
         now = datetime(2026, 12, 18, 0, 1, tzinfo=tz)
-        self.assertIsNone(botmod.daily_report_due(now, "", enabled=False))
+        self.assertIsNone(botmod.daily_report_due(
+            now, "", enabled=False, started_at=running))
 
     def test_summary_text_and_bot_day(self):
         import bot as botmod
@@ -2113,23 +2131,23 @@ class FeedResilienceTest(unittest.TestCase):
 
 
 class ErrorAlertTest(unittest.TestCase):
-    """Deduped Telegram error alerts (Sifat 2026-12-18)."""
+    """Errors recorded for /healthz only, NEVER Telegram (Sifat)."""
 
-    def test_dedupe_30min_then_resend(self):
+    def test_recorded_deduped_never_sent_to_telegram(self):
         from auto_trade import ErrorAlerter
         sent, clock = [], [1_700_000_000.0]
         a = ErrorAlerter(sent.append, clock=lambda: clock[0])
         self.assertTrue(a.alert("feed ETH1H: feed HTTP 500"))
-        self.assertFalse(a.alert("feed ETH1H: feed HTTP 500"))
-        clock[0] += 29 * 60
-        self.assertFalse(a.alert("feed ETH1H: feed HTTP 500"))
-        clock[0] += 2 * 60  # 31 min after first
+        clock[0] += 60
         self.assertTrue(a.alert("feed ETH1H: feed HTTP 500"))
-        self.assertEqual(len(sent), 2)
-        self.assertIn("BOT ERROR", sent[0])
-        self.assertIn("feed ETH1H: feed HTTP 500", sent[0])
-        # A different error alerts immediately.
         self.assertTrue(a.alert("feed BTC15: feed HTTP 500"))
+        self.assertEqual(sent, [])  # nothing to Telegram, ever
+        rows = a.recent_errors()
+        self.assertEqual(len(rows), 2)  # deduped by text
+        eth = [r for r in rows if "ETH1H" in r["error"]][0]
+        self.assertEqual(eth["count"], 2)
+        self.assertIn("T", eth["first_at"])
+        self.assertGreater(eth["last_at"], eth["first_at"])
 
     def test_sanitize_strips_secrets_and_urls(self):
         from auto_trade import sanitize_error_text
@@ -2143,13 +2161,15 @@ class ErrorAlertTest(unittest.TestCase):
         self.assertNotIn("api.binance.com", out)
         self.assertLessEqual(len(out), 180)
 
-    def test_feed_error_alerts_once_via_set_error(self):
+    def test_feed_error_recorded_not_sent_via_set_error(self):
         sent = []
         t = make_trader(notify=sent.append)
         t._set_error("feed ETH1H: feed HTTP 500")
         t._set_error("feed ETH1H: feed HTTP 500")
-        errors = [m for m in sent if "BOT ERROR" in m]
-        self.assertEqual(len(errors), 1)
+        self.assertEqual(sent, [])  # no Telegram error message
+        rows = t.error_alerter.recent_errors()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["count"], 2)
         self.assertEqual(t.last_error, "feed ETH1H: feed HTTP 500")
 
     def test_market_matching_alerts_but_band_unfilled_does_not(self):
@@ -2167,8 +2187,10 @@ class ErrorAlertTest(unittest.TestCase):
         rnd = {"id": "BTC15-1", "pair": "BTC15", "direction": "UP",
                "step": 1, "candle_start_ms": 0, "mode": "live"}
         self.assertIsNone(t._live_entry("BTC15", rnd, 1.0, 100))
-        self.assertTrue(any("market matching BTC15" in m
-                            for m in sent))
+        self.assertEqual(sent, [])  # recorded only, not Telegram
+        self.assertTrue(any(
+            "market matching BTC15" in r["error"]
+            for r in t.error_alerter.recent_errors()))
 
         class BandQuote:
             last_market_reason = ""
@@ -2177,7 +2199,65 @@ class ErrorAlertTest(unittest.TestCase):
                 return {"payout": 1.50, "quote_id": "q"}
 
         sent.clear()
+        before = len(t.error_alerter.recent_errors())
         t._client_cache = BandQuote()
         self.assertIsNone(t._live_entry("BTC15", rnd, 1.0, 100))
-        self.assertFalse(any("BOT ERROR" in m for m in sent))
+        self.assertEqual(sent, [])
+        # Normal band UNFILLED is not recorded as an error.
+        self.assertEqual(len(t.error_alerter.recent_errors()), before)
         self.assertIn("below", rnd["unfilled_reason"])
+
+
+class HealthzTest(unittest.TestCase):
+    """GET /healthz public, read-only, no secrets/PnL/user ids."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.auto = make_trader(demo=True)
+        cls.auto._set_error(
+            "feed ETH1H: https://api.binance.com/x?signature="
+            "abcdef0123456789abcdef0123456789 apiKey=XYZSECRET123")
+        cls.auto.tick(1_700_000_000_000, candles_by_pair={})
+        os.environ["PORT"] = "18096"
+        from auto_trade import ErrorAlerter
+        cls.bot_errors = ErrorAlerter()
+        cls.bot_errors.alert("daily scheduler: RuntimeError: boom")
+        # demo=False + token/allowed set: /healthz must work WITHOUT
+        # Telegram initData auth (Muse cron, no Telegram login).
+        cls.srv = webapp.start_webapp_thread(
+            mock_positions, demo=False, token="123456:fake-token-value",
+            allowed_id="999888777", auto=cls.auto,
+            health_errors=cls.bot_errors.recent_errors)
+        cls.base = "http://127.0.0.1:18096"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def test_healthz_shape_and_no_secrets(self):
+        with urllib.request.urlopen(self.base + "/healthz",
+                                    timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            raw = resp.read().decode()
+        h = json.loads(raw)
+        self.assertTrue(h["ok"])
+        self.assertIn("uptime_sec", h)
+        self.assertIn(h["mode"], ("stopped", "paper", "live"))
+        self.assertIsInstance(h["pairs_on"], list)
+        self.assertIn("ETH5M7", h["pairs_on"])
+        self.assertIsNotNone(h["last_tick_at"])
+        self.assertIn("last_tick_age_sec", h)
+        self.assertIsInstance(h["feed_source"], dict)
+        errs = [e["error"] for e in h["last_errors"]]
+        self.assertTrue(any("feed ETH1H" in e for e in errs))
+        self.assertTrue(any("daily scheduler" in e for e in errs))
+        for e in h["last_errors"]:
+            self.assertIn("count", e)
+            self.assertIn("first_at", e)
+            self.assertIn("last_at", e)
+        # No secrets / balances / PnL / user ids anywhere.
+        for bad in ("XYZSECRET123", "abcdef0123456789", "signature=",
+                    "999888777", "fake-token-value", "balance", "pnl",
+                    "stake", "token", "secret", "api_key", "user_id",
+                    "chat_id", "allowed"):
+            self.assertNotIn(bad, raw.lower(), bad)
