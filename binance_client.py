@@ -291,6 +291,51 @@ def _end_ms_of(topic, market):
     return None
 
 
+def _start_ms_of(topic, market):
+    for src in (market, topic):
+        for key in ("startTime", "startDate", "openTime", "startTimestamp"):
+            v = src.get(key)
+            if v:
+                try:
+                    v = int(float(v))
+                except (TypeError, ValueError):
+                    continue
+                return v if v > 10 ** 12 else v * 1000
+    return None
+
+
+def _duration_ok(topic, market, title, tf_sec):
+    """Market duration must match the pair timeframe when knowable.
+
+    Needed because e.g. a BTC 5m market and a BTC 15m market can end
+    at the same time; end-time matching alone would be ambiguous.
+    Sources, in order: start/end fields, an explicit "15 minute" /
+    "1 hour" phrase, or a clock range in the title
+    ("1:15AM-1:20AM"). If none is available, return True and let the
+    exactly-one-candidate rule protect us (skip on ambiguity).
+    """
+    start, end = _start_ms_of(topic, market), _end_ms_of(topic, market)
+    if start and end and end > start:
+        return abs((end - start) / 1000 - tf_sec) <= 120
+    m = _re.search(r"\b(\d+)\s*(m|min|mins|minute|minutes|h|hr|hour|hours)\b",
+                   title)
+    if m:
+        secs = int(m.group(1)) * (3600 if m.group(2).startswith("h") else 60)
+        return secs == tf_sec
+    m = _re.search(r"(\d{1,2}):(\d{2})\s*(am|pm)?\s*[-–]\s*"
+                   r"(\d{1,2}):(\d{2})\s*(am|pm)", title)
+    if m:
+        def mins(h, mi, ap):
+            h = int(h) % 12 + (12 if ap == "pm" else 0)
+            return h * 60 + int(mi)
+        a = mins(m.group(1), m.group(2), m.group(3) or m.group(6))
+        b = mins(m.group(4), m.group(5), m.group(6))
+        diff = (b - a) % (24 * 60)
+        if diff:
+            return diff * 60 == tf_sec
+    return True
+
+
 def _outcome_token(market, direction):
     outcomes = market.get("outcomes") or []
     want = direction.lower()  # up / down
@@ -326,6 +371,8 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms):
             end_ms = _end_ms_of(t, m)
             if end_ms is None or abs(end_ms - candle_end_ms) > 120_000:
                 continue  # must be THIS candle's market
+            if not _duration_ok(t, m, title, cfg["tf_sec"]):
+                continue  # same asset+end, wrong timeframe (5m vs 15m)
             token = _outcome_token(m, direction)
             if token:
                 candidates.append((t, m, token))

@@ -7,6 +7,8 @@ never resumes after a restart.
 
 Strategy (exact, from his bot v4.18.6):
 - Pairs ON: BTC15 (15m, N=2), ETH5 (15m, N=5), ETH1H (60m, N=2).
+- Pairs OFF (Sifat added back 2026-12-17, default OFF, toggle in app):
+  BTC (5m, N=4), ETH (15m, N=2), ETH3 (15m, N=3), BTC1H (60m, N=2).
 - N consecutive same-colour closed candles -> trade OPPOSITE next candle.
 - Cooldown: no re-entry in the same run; ends only when a closed candle
   of the opposite colour breaks the run.
@@ -46,16 +48,33 @@ STEP_STAKES = {1: 1.0, 2: 2.0}
 PAPER_START_BALANCE = 50.0
 DHAKA = timezone(timedelta(hours=6))
 
+_BAND_15M = {"band": (1.85, 3.00), "retry_sec": 300, "early_sec": 90}
+_BAND_1H = {"band": (1.85, 2.80), "retry_sec": 600, "early_sec": 180}
 PAIRS = {
+    # ON by default (Sifat's current set).
     "BTC15": {"asset": "BTC", "symbol": "BTCUSDT", "tf_sec": 900, "n": 2,
-              "band": (1.85, 3.00), "retry_sec": 300, "early_sec": 90,
-              "title_names": ("bitcoin", "btc")},
+              "default_on": True, "title_names": ("bitcoin", "btc"),
+              **_BAND_15M},
     "ETH5": {"asset": "ETH", "symbol": "ETHUSDT", "tf_sec": 900, "n": 5,
-             "band": (1.85, 3.00), "retry_sec": 300, "early_sec": 90,
-             "title_names": ("ethereum", "eth")},
+             "default_on": True, "title_names": ("ethereum", "eth"),
+             **_BAND_15M},
     "ETH1H": {"asset": "ETH", "symbol": "ETHUSDT", "tf_sec": 3600, "n": 2,
-              "band": (1.85, 2.80), "retry_sec": 600, "early_sec": 180,
-              "title_names": ("ethereum", "eth")},
+              "default_on": True, "title_names": ("ethereum", "eth"),
+              **_BAND_1H},
+    # OFF by default (added back 2026-12-17; toggle in app to enable).
+    # 5m uses the 15m band rules, per Sifat's spec.
+    "BTC": {"asset": "BTC", "symbol": "BTCUSDT", "tf_sec": 300, "n": 4,
+            "default_on": False, "title_names": ("bitcoin", "btc"),
+            **_BAND_15M},
+    "ETH": {"asset": "ETH", "symbol": "ETHUSDT", "tf_sec": 900, "n": 2,
+            "default_on": False, "title_names": ("ethereum", "eth"),
+            **_BAND_15M},
+    "ETH3": {"asset": "ETH", "symbol": "ETHUSDT", "tf_sec": 900, "n": 3,
+             "default_on": False, "title_names": ("ethereum", "eth"),
+             **_BAND_15M},
+    "BTC1H": {"asset": "BTC", "symbol": "BTCUSDT", "tf_sec": 3600, "n": 2,
+              "default_on": False, "title_names": ("bitcoin", "btc"),
+              **_BAND_1H},
 }
 
 
@@ -145,8 +164,14 @@ class BinanceFeed:
 
     def __init__(self, session=None):
         self.session = session or requests.Session()
+        self._cache = {}  # (symbol, tf_sec) -> (fetched_at, candles)
 
     def closed_candles(self, symbol, tf_sec, limit_buckets=12):
+        # Several pairs share symbol+timeframe; cache briefly so a tick
+        # does not refetch identical klines per pair.
+        hit = self._cache.get((symbol, tf_sec))
+        if hit and time.time() - hit[0] < 15:
+            return hit[1]
         minutes = tf_sec // 60
         resp = self.session.get(
             "https://api.binance.com/api/v3/klines",
@@ -171,6 +196,7 @@ class BinanceFeed:
             out.append({"start_ms": bucket,
                         "open_px": mins[0][1], "close_px": mins[-1][1],
                         "colour": candle_colour(mins[0][1], mins[-1][1])})
+        self._cache[(symbol, tf_sec)] = (time.time(), out)
         return out
 
 
@@ -195,7 +221,11 @@ class AutoTrader:
         self.live_client_factory = live_client_factory
         self.lock = threading.RLock()
         self.mode = "stopped"  # stopped | paper | live
-        self.pairs_on = {k: True for k in PAIRS}
+        # Defaults first (ON set on, added-back pairs OFF); saved state
+        # then overlays in _load_state, so migration preserves his
+        # existing toggles and new pairs stay OFF.
+        self.pairs_on = {k: bool(cfg["default_on"])
+                         for k, cfg in PAIRS.items()}
         self.machines = {k: PairMachine(k) for k in PAIRS}
         self.active = {}       # pair -> round dict awaiting entry/settle
         self.entered = set()   # duplicate-entry guard keys

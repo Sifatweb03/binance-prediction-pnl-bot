@@ -41,10 +41,28 @@ def valid_init_data(init_data, token, allowed_id):
     return str(user.get("id")) == str(allowed_id)
 
 
+def _series_json(summary, max_points=140):
+    """Cumulative PnL series for the Mini App chart (downsampled)."""
+    pts = [(int(t), float(v)) for t, v in summary.get("series", [])]
+    if len(pts) > max_points:
+        step = (len(pts) - 1) / (max_points - 1)
+        pts = [pts[round(i * step)] for i in range(max_points)]
+    return [{"t": t, "v": round(v, 2)} for t, v in pts]
+
+
 def _summary_json(summary, pairs_all, breakdown=None):
     roi = (float(summary["total"] / summary["cost"] * 100)
            if summary["cost"] > 0 else 0.0)
+    decided = summary["wins"] + summary["losses"]
+    rows = breakdown or summary["pairs"]
+    best = max(rows, key=lambda p: p["pnl"], default=None)
     return {
+        "series": _series_json(summary),
+        "win_rate": round(summary["wins"] / decided * 100, 1) if decided else 0.0,
+        "best_pair": ({"name": best["name"], "pnl": float(best["pnl"])}
+                      if best else None),
+        "period_start_ms": summary.get("period_start_ms"),
+        "period_end_ms": summary.get("period_end_ms"),
         "range": summary["range"], "label": summary["label"],
         "pair": summary["pair"],
         "total": float(summary["total"]), "cost": float(summary["cost"]),
@@ -57,6 +75,8 @@ def _summary_json(summary, pairs_all, breakdown=None):
                    "count": p["count"]} for p in summary["pairs"]],
         "available_pairs": pairs_all,
         "breakdown": [{"name": p["name"], "pnl": float(p["pnl"]),
+                       "cost": float(p["cost"]), "claim": float(p["claim"]),
+                       "wins": p["wins"], "losses": p["losses"],
                        "count": p["count"]}
                       for p in (breakdown or summary["pairs"])],
     }
@@ -116,9 +136,23 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None):
                         self._send(403, b'{"error":"unauthorized"}',
                                    "application/json")
                         return
-                    summary, _, _ = self._selection(qs)
-                    self._send(200, render_card(summary, demo=demo),
-                               "image/png")
+                    try:
+                        summary, _, _ = self._selection(qs)
+                        png = render_card(summary, demo=demo)
+                    except Exception as e:
+                        # Visible, specific error for the app toast
+                        # (previously a bare 500 the UI could not show).
+                        print("card error:", type(e).__name__, e)
+                        self._send(502, json.dumps(
+                            {"error": f"Card failed: {e}"}).encode(),
+                            "application/json")
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(png)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(png)
                 elif url.path == "/api/auto/status":
                     if not self._authed():
                         self._send(403, b'{"error":"unauthorized"}',
@@ -140,6 +174,44 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None):
         def do_POST(self):
             url = urlparse(self.path)
             try:
+                if url.path == "/api/card/send":
+                    # Telegram webview blob/download is unreliable, so the
+                    # card can also be delivered as a bot photo message.
+                    if not self._authed():
+                        self._send(403, b'{"error":"unauthorized"}',
+                                   "application/json")
+                        return
+                    length = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(length) or b"{}")
+                    qs = {"range": [body.get("range") or "7d"],
+                          "pair": [body.get("pair") or ""]}
+                    try:
+                        summary, _, _ = self._selection(qs)
+                        png = render_card(summary, demo=demo)
+                    except Exception as e:
+                        print("card send error:", type(e).__name__, e)
+                        self._send(502, json.dumps(
+                            {"error": f"Card failed: {e}"}).encode(),
+                            "application/json")
+                        return
+                    if demo or not token or not allowed_id:
+                        self._send(200, b'{"ok":true,"demo":true}',
+                                   "application/json")
+                        return
+                    import requests
+                    sel = (summary["pair"] or "All Pairs")
+                    r = requests.post(
+                        f"https://api.telegram.org/bot{token}/sendPhoto",
+                        data={"chat_id": int(allowed_id),
+                              "caption": f"{sel} — {summary['label']}"},
+                        files={"photo": ("pnl-card.png", png, "image/png")},
+                        timeout=30)
+                    if not r.ok:
+                        self._send(502, b'{"error":"Telegram send failed"}',
+                                   "application/json")
+                        return
+                    self._send(200, b'{"ok":true}', "application/json")
+                    return
                 if not url.path.startswith("/api/auto/"):
                     self._send(404, b"not found", "text/plain")
                     return

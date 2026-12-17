@@ -9,12 +9,15 @@ background, হলুদ BINANCE logo, Won/Loss pill, বড় সবুজ/ল
 Total Cost / Total Claim, QR code)।
 
 Bot-এর ভেতরে **📊 Open App** button-এ Telegram Mini App (Web App)-ও আছে —
-smooth premium interface-এ total, ROI, range, pair breakdown, আর সেখান
-থেকেই card generate + download।
+নিচে bottom navigation সহ আসল app-এর মতো premium interface: **Home**
+(animated total, ROI, cumulative chart, quick stats), **PnL** (pair
+breakdown, pair-এ tap করলে detail), **Bot** (auto trade), **Card**
+(pair × range বেছে card generate, preview, **Send to chat** দিয়ে bot
+chat-এ photo পাঠানো, download/share), **Settings** (dark/light, refresh)।
 
-App-এ দুটো আলাদা tab: **📊 PnL** (Prediction PnL — Binance account-এর
-সব settled trade-এর profit) আর **🤖 Bot Trade** (auto trade + শুধু
-bot-এর নিজের **Bot PnL**)। দুটো PnL আলাদা হিসাব, কখনো যোগ করা হয় না।
+**Prediction PnL** (Binance account-এর সব settled trade-এর profit) আর
+**Bot PnL** (শুধু bot-এর নিজের trade) — দুটো আলাদা হিসাব, কখনো যোগ
+করা হয় না। 1D মানে আজকের দিন রাত ১২টা–রাত ১১:৫৯ (Dhaka time)।
 উপরে 🌙/☀️ button-এ dark/light mode বদলানো যায় (default Telegram-এর
 theme, তোমার পছন্দ মনে থাকে)। PnL card-এর ছবি সবসময় Binance-এর কালো
 style-এই হবে।
@@ -99,8 +102,10 @@ initData যাচাই করে তোমার user id মিললেই da
 
 ## 🤖 Bot Trade (Auto Trade) — আগে Paper, Live পরে
 
-তোমার আগের bot-এর একই rules: **BTC15 (15m, N=2), ETH5 (15m, N=5),
-ETH1H (1h, N=2)** — পরপর Nটা একই রঙের candle হলে উল্টো দিকে trade,
+তোমার আগের bot-এর একই rules। **ON:** **BTC15 (15m, N=2), ETH5 (15m,
+N=5), ETH1H (1h, N=2)**। **OFF** (app থেকে on করা যাবে): **BTC (5m,
+N=4), ETH (15m, N=2), ETH3 (15m, N=3), BTC1H (1h, N=2)** — পরপর Nটা
+একই রঙের candle হলে উল্টো দিকে trade,
 stake **$1, loss হলে $2, তারপর stop** (round-এ সর্বোচ্চ $3 loss),
 payout band 15m-এ 1.85x–3.00x, 1h-এ 1.85x–2.80x।
 

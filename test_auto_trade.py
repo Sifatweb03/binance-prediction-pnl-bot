@@ -170,14 +170,36 @@ class ApiTest(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode()
 
-    def test_page_tabs_and_theme(self):
+    def test_page_views_nav_and_theme(self):
         code, html = self.req("/")
         self.assertEqual(code, 200)
-        for needle in ("tabPnl", "tabBot", "Prediction PnL", "Bot Trade",
-                       "Bot PnL", "themeBtn", "body.light",
+        for needle in ("view-home", "view-pnl", "view-bot", "view-card",
+                       "view-settings", "bottomNav", "Prediction PnL",
+                       "Bot Trade", "Bot PnL", "themeBtn", "body.light",
                        "pnlbot-theme", "colorScheme", "btnPaper",
-                       "btnLive", "Start Paper"):
+                       "btnLive", "Start Paper", "cardBtn", "sendBtn",
+                       "toast", "drawChart", "@keyframes rise",
+                       "BTC1H", "ETH3"):
             self.assertIn(needle, html)
+
+    def test_profit_series_and_card_png_demo(self):
+        code, body = self.req("/api/profit?range=7d")
+        self.assertEqual(code, 200)
+        d = json.loads(body)
+        self.assertIn("series", d)
+        self.assertGreaterEqual(len(d["series"]), 2)
+        self.assertIn("win_rate", d)
+        self.assertIn("best_pair", d)
+        r = urllib.request.Request(self.base + "/api/card?range=7d")
+        with urllib.request.urlopen(r, timeout=10) as resp:
+            png = resp.read()
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get_content_type(), "image/png")
+        self.assertTrue(png.startswith(b"\x89PNG"))
+        code, body = self.req("/api/card/send",
+                              {"range": "7d", "pair": ""})
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
 
     def test_auto_status_and_controls_demo(self):
         code, body = self.req("/api/auto/status")
@@ -209,6 +231,8 @@ class ApiAuthTest(unittest.TestCase):
                                ("/api/auto/start", {"mode": "paper"}),
                                ("/api/auto/stop", {}),
                                ("/api/auto/pairs", {"pairs_on": {}}),
+                               ("/api/card", None),
+                               ("/api/card/send", {"range": "7d"}),
                                ("/api/profit", None)):
                 data = json.dumps(body).encode() if body is not None else None
                 r = urllib.request.Request(
@@ -221,6 +245,81 @@ class ApiAuthTest(unittest.TestCase):
                     self.assertEqual(e.code, 403, path)
         finally:
             srv.shutdown()
+
+
+class PairSetTest(unittest.TestCase):
+    def test_defaults_on_off(self):
+        t = make_trader()
+        self.assertEqual(
+            {k: v for k, v in t.pairs_on.items() if v},
+            {"BTC15": True, "ETH5": True, "ETH1H": True})
+        for k in ("BTC", "ETH", "ETH3", "BTC1H"):
+            self.assertFalse(t.pairs_on[k], k)
+
+    def test_pair_configs(self):
+        from auto_trade import PAIRS
+        self.assertEqual((PAIRS["BTC"]["tf_sec"], PAIRS["BTC"]["n"]), (300, 4))
+        self.assertEqual((PAIRS["ETH"]["tf_sec"], PAIRS["ETH"]["n"]), (900, 2))
+        self.assertEqual((PAIRS["ETH3"]["tf_sec"], PAIRS["ETH3"]["n"]), (900, 3))
+        self.assertEqual((PAIRS["BTC1H"]["tf_sec"], PAIRS["BTC1H"]["n"]),
+                         (3600, 2))
+        # 5m/15m band rules, 1h band rules
+        self.assertTrue(entry_allowed("BTC", 100, 1.95))
+        self.assertFalse(entry_allowed("BTC", 10, 1.95))
+        self.assertFalse(entry_allowed("BTC1H", 200, 2.90))
+        self.assertTrue(entry_allowed("BTC1H", 200, 2.80))
+
+    def test_migration_preserves_existing_new_off(self):
+        # Old saved state: only the original 3 pairs, ETH5 turned OFF.
+        fd, path = tempfile.mkstemp(suffix=".json")
+        with os.fdopen(fd, "w") as f:
+            json.dump({"paper_balance": 61.5, "rounds": [], "entered": [],
+                       "pairs_on": {"BTC15": True, "ETH5": False,
+                                    "ETH1H": True}}, f)
+        t = AutoTrader(state_file=path, notify=lambda x: None)
+        self.assertTrue(t.pairs_on["BTC15"])
+        self.assertFalse(t.pairs_on["ETH5"])       # preserved
+        self.assertTrue(t.pairs_on["ETH1H"])
+        for k in ("BTC", "ETH", "ETH3", "BTC1H"):  # new pairs default OFF
+            self.assertFalse(t.pairs_on[k], k)
+        self.assertEqual(t.paper_balance, 61.5)
+
+    def test_toggle_off_pair_and_persist(self):
+        t = make_trader()
+        t.set_pairs({"BTC": True, "BTC15": False})
+        self.assertTrue(t.pairs_on["BTC"])
+        self.assertFalse(t.pairs_on["BTC15"])
+        t2 = AutoTrader(state_file=t.state_file, notify=lambda x: None)
+        self.assertTrue(t2.pairs_on["BTC"])
+        self.assertFalse(t2.pairs_on["BTC15"])
+
+    def test_off_pair_never_trades(self):
+        t = make_trader()
+        t.start_paper()
+        base = 1_700_000_100_000 - (1_700_000_100_000 % 300_000)
+        candles = [candle(base + i * 300_000, "green") for i in range(6)]
+        t.tick(base + 6 * 300_000 + 120_000,
+               candles_by_pair={"BTC": candles})
+        self.assertEqual(t.rounds, [])
+        self.assertNotIn("BTC", t.active)
+
+    def test_market_duration_matching(self):
+        from binance_client import _duration_ok
+        # Clock range in title: 5m market must not match 15m pair.
+        title = "bitcoin up or down - december 17, 1:15am-1:20am et"
+        self.assertTrue(_duration_ok({}, {}, title, 300))
+        self.assertFalse(_duration_ok({}, {}, title, 900))
+        title15 = "bitcoin up or down - december 17, 1:15am-1:30am et"
+        self.assertTrue(_duration_ok({}, {}, title15, 900))
+        self.assertFalse(_duration_ok({}, {}, title15, 300))
+        # Explicit phrase + start/end fields.
+        self.assertTrue(_duration_ok({}, {}, "eth up or down 1 hour", 3600))
+        self.assertFalse(_duration_ok({}, {}, "eth up or down 1 hour", 900))
+        m = {"startTime": 1_700_000_000_000, "endTime": 1_700_000_900_000}
+        self.assertTrue(_duration_ok({}, m, "btc up or down", 900))
+        self.assertFalse(_duration_ok({}, m, "btc up or down", 300))
+        # Unknown duration: allowed, unique-candidate rule protects.
+        self.assertTrue(_duration_ok({}, {}, "btc up or down", 900))
 
 
 class CalendarRangeTest(unittest.TestCase):
