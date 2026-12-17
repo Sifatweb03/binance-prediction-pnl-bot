@@ -229,6 +229,8 @@ class AutoTrader:
         self.machines = {k: PairMachine(k) for k in PAIRS}
         self.active = {}       # pair -> round dict awaiting entry/settle
         self.entered = set()   # duplicate-entry guard keys
+        self.finished_rounds = set()  # round ids already in ledger
+        self.notified = set()  # entry/result notification dedupe keys
         self.rounds = []       # bot ledger (paper + live, tagged by mode)
         self.paper_balance = PAPER_START_BALANCE
         self.live_errors = 0
@@ -253,6 +255,10 @@ class AutoTrader:
                                              PAPER_START_BALANCE))
             self.rounds = s.get("rounds", [])
             self.entered = set(s.get("entered", []))
+            self.finished_rounds = set(s.get("finished_rounds", []))
+            self.finished_rounds.update(
+                r["id"] for r in self.rounds if r.get("id"))
+            self.notified = set(s.get("notified", []))
             for k, v in (s.get("pairs_on") or {}).items():
                 if k in self.pairs_on:
                     self.pairs_on[k] = bool(v)
@@ -274,6 +280,9 @@ class AutoTrader:
                 json.dump({"paper_balance": self.paper_balance,
                            "rounds": self.rounds[-500:],
                            "entered": sorted(self.entered)[-2000:],
+                           "finished_rounds":
+                               sorted(self.finished_rounds)[-2000:],
+                           "notified": sorted(self.notified)[-2000:],
                            "pairs_on": self.pairs_on,
                            "settings": self.settings,
                            "daily_report_last_sent":
@@ -438,6 +447,14 @@ class AutoTrader:
             if ev["type"] == "signal":
                 cfg = PAIRS[pair]
                 entry_start = candle["start_ms"] + cfg["tf_sec"] * 1000
+                if entry_start + cfg["retry_sec"] * 1000 < now_ms:
+                    # Stale signal from feed history replay (e.g. right
+                    # after a restart, closed_candles returns ~12 old
+                    # buckets). Entry window already passed: never
+                    # create the round, so no phantom UNFILLED ledger
+                    # rows or duplicate result notifications.
+                    self.machines[pair].round_finished(ev["run_colour"])
+                    continue
                 self.active[pair] = {
                     "id": f"{pair}-{entry_start}",
                     "pair": pair, "direction": ev["direction"],
@@ -490,6 +507,11 @@ class AutoTrader:
         self.live_errors = 0
         self._save_state()
         now_dhaka = datetime.now(DHAKA).strftime("%I:%M %p").lstrip("0")
+        notify_key = f"entry:{guard}"
+        if notify_key in self.notified:
+            return
+        self.notified.add(notify_key)
+        self._save_state()
         self._notify_safe(
             f"{'🔴 LIVE trade' if rnd['mode'] == 'live' else '📄 Paper trade'}"
             f" · {pair} {rnd['direction'].title()}"
@@ -571,6 +593,14 @@ class AutoTrader:
                                last_colour=candle["colour"], result="STOP")
 
     def _finish_round(self, pair, rnd, filled, last_colour, result=None):
+        if rnd["id"] in self.finished_rounds:
+            # Idempotent: duplicate close calls (retry tick, candle
+            # replay, state reload) must not add a second ledger row
+            # or send a second result notification for one round.
+            if self.active.get(pair) is rnd:
+                self.active.pop(pair, None)
+            return
+        self.finished_rounds.add(rnd["id"])
         if result is None:
             result = "UNFILLED" if not filled else "DONE"
             if not filled and rnd["step"] == 2 and rnd["fills"]:
@@ -587,7 +617,12 @@ class AutoTrader:
             self.paper_balance = round(self.paper_balance + rnd["pnl"], 4)
         self.machines[pair].round_finished(last_colour)
         self.active.pop(pair, None)
+        notify_key = f"result:{rnd['id']}"
+        already_notified = notify_key in self.notified
+        self.notified.add(notify_key)
         self._save_state()
+        if already_notified:
+            return
         icon = "🟢" if rnd["pnl"] > 0 else "🔴" if rnd["pnl"] < 0 else "⚪"
         self._notify_safe(
             f"{icon} {'LIVE' if rnd['mode'] == 'live' else 'Paper'} result"

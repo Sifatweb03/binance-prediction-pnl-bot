@@ -745,6 +745,51 @@ class NotificationTest(unittest.TestCase):
         self.assertTrue(any("Paper trade" in m for m in msgs2), msgs2)
         self.assertTrue(any("Paper result" in m for m in msgs2), msgs2)
 
+    def test_duplicate_finish_one_ledger_one_notification(self):
+        # Regression 2026-12-17: duplicate "LIVE result ETH1H Down
+        # UNFILLED" sent twice in one minute.
+        msgs = []
+        t = make_trader(notify=msgs.append)
+        t.start_live(confirm=True)
+        msgs.clear()
+        rnd = {"id": "ETH1H-123", "pair": "ETH1H", "direction": "DOWN",
+               "run_colour": "green", "step": 1,
+               "state": "awaiting_entry", "candle_start_ms": 123,
+               "mode": "live", "pnl": 0.0, "fills": [],
+               "started_ms": 123}
+        t.active["ETH1H"] = rnd
+        t._finish_round("ETH1H", rnd, filled=False, last_colour="green")
+        t._finish_round("ETH1H", rnd, filled=False, last_colour="green")
+        t._finish_round("ETH1H", rnd, filled=False, last_colour="green")
+        self.assertEqual(len(t.rounds), 1)
+        results = [m for m in msgs if "LIVE result" in m]
+        self.assertEqual(len(results), 1, msgs)
+        # Dedupe survives restart via persisted state.
+        msgs2 = []
+        t2 = AutoTrader(state_file=t.state_file, notify=msgs2.append)
+        t2._finish_round("ETH1H", dict(rnd), filled=False,
+                         last_colour="green")
+        self.assertEqual(len(t2.rounds), 1)
+        self.assertEqual(msgs2, [])
+
+    def test_stale_history_replay_no_phantom_unfilled(self):
+        # After restart the feed returns ~12 old buckets at once; old
+        # signals whose entry window passed must not become UNFILLED
+        # rounds/notifications (the 16:47 duplicate's root cause).
+        msgs = []
+        t = make_trader(notify=msgs.append)
+        t.set_settings({"paper_notifications": True})
+        t.start_paper()
+        base = 1_700_000_100_000 - (1_700_000_100_000 % TF)
+        colours = ["green", "green", "red", "red",
+                   "green", "green", "red", "red"]
+        candles = [candle(base + i * TF, c)
+                   for i, c in enumerate(colours)]
+        now = base + 20 * TF  # long after every entry window
+        t.tick(now, candles_by_pair={"BTC15": candles})
+        self.assertEqual(t.rounds, [])
+        self.assertEqual([m for m in msgs if "result" in m], [])
+
 
 class StatsCalendarApiTest(unittest.TestCase):
     @classmethod
