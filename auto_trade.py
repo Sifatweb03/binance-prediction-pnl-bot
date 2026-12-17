@@ -233,6 +233,12 @@ class AutoTrader:
         self.paper_balance = PAPER_START_BALANCE
         self.live_errors = 0
         self.last_error = ""
+        # User settings (persisted): daily midnight report ON by
+        # default; paper trade notifications OFF (spam), live trade
+        # notifications always ON.
+        self.settings = {"daily_report": True,
+                         "paper_notifications": False}
+        self.daily_report_last_sent = ""  # YYYY-MM-DD reported
         self._load_state()
         self._thread = None
         self._stop_thread = threading.Event()
@@ -249,6 +255,11 @@ class AutoTrader:
             for k, v in (s.get("pairs_on") or {}).items():
                 if k in self.pairs_on:
                     self.pairs_on[k] = bool(v)
+            for k, v in (s.get("settings") or {}).items():
+                if k in self.settings:
+                    self.settings[k] = bool(v)
+            self.daily_report_last_sent = str(
+                s.get("daily_report_last_sent") or "")
         except (OSError, ValueError):
             pass
         # Never resume trading after restart. Paper/live both start
@@ -262,7 +273,10 @@ class AutoTrader:
                 json.dump({"paper_balance": self.paper_balance,
                            "rounds": self.rounds[-500:],
                            "entered": sorted(self.entered)[-2000:],
-                           "pairs_on": self.pairs_on}, f)
+                           "pairs_on": self.pairs_on,
+                           "settings": self.settings,
+                           "daily_report_last_sent":
+                               self.daily_report_last_sent}, f)
             os.replace(tmp, self.state_file)
         except OSError as e:
             print("auto state save failed:", e)
@@ -289,7 +303,7 @@ class AutoTrader:
             self.mode = "live"
             self.live_errors = 0
             self._ensure_thread()
-            self.notify("🔴 Auto Trade LIVE started ($1/$2 cap). "
+            self._notify_safe("🔴 Auto Trade LIVE started ($1/$2 cap). "
                         "/autostop to stop.")
             return self.status()
 
@@ -304,7 +318,7 @@ class AutoTrader:
                     rnd["state"] = "cancelled"
             self._save_state()
             if was != "stopped":
-                self.notify(f"⏹ Auto Trade stopped ({was}). {reason}".strip())
+                self._notify_safe(f"⏹ Auto Trade stopped ({was}). {reason}".strip())
             return self.status()
 
     def set_pairs(self, pairs_on):
@@ -314,6 +328,52 @@ class AutoTrader:
                     self.pairs_on[k] = bool(v)
             self._save_state()
             return self.status()
+
+    def set_settings(self, new):
+        with self.lock:
+            for k, v in (new or {}).items():
+                if k in self.settings:
+                    self.settings[k] = bool(v)
+            self._save_state()
+            return self.status()
+
+    def mark_daily_report_sent(self, date_str):
+        with self.lock:
+            self.daily_report_last_sent = date_str
+            self._save_state()
+
+    def _notify_safe(self, text, mode=None):
+        """Trade notification; never breaks trading, paper is opt-in.
+
+        Live entry/result messages always send. Paper entry/result
+        messages only when paper_notifications is ON. A Telegram
+        failure is swallowed (logged), trading continues.
+        """
+        if mode == "paper" and not self.settings.get(
+                "paper_notifications"):
+            return
+        try:
+            self.notify(text)
+        except Exception as e:
+            print("notify failed:", type(e).__name__, e)
+
+    def bot_day_result(self, day, mode):
+        """Bot-ledger result for one Dhaka date + mode (daily report)."""
+        rows = []
+        for r in self.rounds:
+            if r["mode"] != mode or not r.get("finished_ms"):
+                continue
+            d = datetime.fromtimestamp(
+                r["finished_ms"] / 1000, DHAKA).date()
+            if d == day:
+                rows.append(r)
+        staked = sum(f.get("stake", 0) for r in rows
+                     for f in r.get("fills", []))
+        return {"mode": mode, "rounds": len(rows),
+                "pnl": round(sum(r["pnl"] for r in rows), 2),
+                "wins": sum(1 for r in rows if r["pnl"] > 0),
+                "losses": sum(1 for r in rows if r["pnl"] < 0),
+                "staked": round(staked, 2)}
 
     def _ensure_thread(self):
         if self._thread and self._thread.is_alive():
@@ -417,7 +477,7 @@ class AutoTrader:
             self.last_error = f"entry {pair}: {e}"
             if rnd["mode"] == "live":
                 self.live_errors += 1
-                self.notify(f"⚠️ Live entry error {pair}: {e}")
+                self._notify_safe(f"⚠️ Live entry error {pair}: {e}")
                 if self.live_errors >= 3:
                     self.stop("Auto-stopped after 3 live API errors.")
             return
@@ -428,11 +488,14 @@ class AutoTrader:
         rnd["state"] = "awaiting_settle"
         self.live_errors = 0
         self._save_state()
-        self.notify(
-            f"{'🔴 LIVE' if rnd['mode'] == 'live' else '📄 Paper'} "
-            f"{pair} {rnd['direction']} step{rnd['step']} "
-            f"${stake:.0f} @ {fill['payout']:.2f}x"
-            f"{' (simulated payout)' if fill.get('simulated') else ''}")
+        now_dhaka = datetime.now(DHAKA).strftime("%I:%M %p").lstrip("0")
+        self._notify_safe(
+            f"{'🔴 LIVE trade' if rnd['mode'] == 'live' else '📄 Paper trade'}"
+            f" · {pair} {rnd['direction'].title()}"
+            f" · step {rnd['step']} · ${stake:.0f}"
+            f" @ {fill['payout']:.2f}x · {now_dhaka} Dhaka"
+            f"{' (simulated payout)' if fill.get('simulated') else ''}",
+            mode=rnd["mode"])
 
     def _paper_entry(self, pair, rnd, stake, elapsed):
         # Optional real quote (no order placed) if keys + opt-in env.
@@ -524,11 +587,14 @@ class AutoTrader:
         self.machines[pair].round_finished(last_colour)
         self.active.pop(pair, None)
         self._save_state()
-        self.notify(
-            f"{'🔴 LIVE' if rnd['mode'] == 'live' else '📄 Paper'} "
-            f"{pair} {result} {rnd['pnl']:+.2f} USDT"
+        icon = "🟢" if rnd["pnl"] > 0 else "🔴" if rnd["pnl"] < 0 else "⚪"
+        self._notify_safe(
+            f"{icon} {'LIVE' if rnd['mode'] == 'live' else 'Paper'} result"
+            f" · {pair} {rnd['direction'].title()} {result}"
+            f" · round {rnd['pnl']:+.2f} USDT"
             + (f" · paper balance ${self.paper_balance:.2f}"
-               if rnd["mode"] == "paper" else ""))
+               if rnd["mode"] == "paper" else ""),
+            mode=rnd["mode"])
 
     # ---------- bot-only PnL (separate from Prediction PnL) ----------
     def bot_pnl(self, mode=None):
@@ -636,5 +702,6 @@ class AutoTrader:
                            for r in self.active.values()],
                 "recent_rounds": list(reversed(self.rounds[-10:])),
                 "last_error": self.last_error,
+                "settings": dict(self.settings),
                 "demo": self.demo,
             }

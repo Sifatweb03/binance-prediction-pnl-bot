@@ -205,3 +205,117 @@ def aggregate(positions, range_key, now_ms=None, pair=None):
 def money(value):
     sign = "+" if value > 0 else ("-" if value < 0 else "")
     return f"{sign}${abs(value):,.2f}"
+
+
+# ---------- stats / calendar / single-day (Dhaka calendar days) ----------
+def _settled_date(p):
+    if not p.get("settled_ms"):
+        return None
+    return datetime.fromtimestamp(p["settled_ms"] / 1000, DHAKA).date()
+
+
+def day_summary(positions, day):
+    """All-pairs summary for ONE Dhaka calendar date (card-compatible).
+
+    day: datetime.date. Period bounds stay inside that date so the card
+    title shows the single date. After-fee realizedPnl, as everywhere.
+    """
+    rows = [p for p in positions if _settled_date(p) == day]
+    pairs = defaultdict(lambda: {"pnl": Decimal(0), "cost": Decimal(0),
+                                  "claim": Decimal(0), "wins": 0,
+                                  "losses": 0, "count": 0})
+    total = cost = claim = Decimal(0)
+    wins = losses = 0
+    for p in rows:
+        name = pair_name(p["title"], p.get("market_title", ""))
+        r = pairs[name]
+        r["pnl"] += p["pnl"]; r["cost"] += p["cost"]; r["count"] += 1
+        r["claim"] += p.get("claim") or Decimal(0)
+        total += p["pnl"]; cost += p["cost"]
+        claim += p.get("claim") or Decimal(0)
+        if p["pnl"] > 0:
+            r["wins"] += 1; wins += 1
+        elif p["pnl"] < 0:
+            r["losses"] += 1; losses += 1
+    pair_rows = [{"name": k, **v} for k, v in pairs.items()]
+    pair_rows.sort(key=lambda r: r["pnl"], reverse=True)
+    start = datetime(day.year, day.month, day.day, tzinfo=DHAKA)
+    start_ms = int(start.timestamp() * 1000)
+    return {"range": "1d", "label": day.isoformat(), "pair": None,
+            "date": day.isoformat(), "total": total, "cost": cost,
+            "claim": claim, "wins": wins, "losses": losses,
+            "count": len(rows), "pairs": pair_rows,
+            "period_start_ms": start_ms,
+            "period_end_ms": start_ms + 86399_000}
+
+
+def compute_stats(positions, range_key="all", now_ms=None):
+    """Win streak, best/worst day, most profitable pair (after fees).
+
+    Streaks/best-worst are all-time (Dhaka days); most profitable pair
+    is given both all-time and for the selected range.
+    """
+    now_ms = now_ms or int(time.time() * 1000)
+    ordered = sorted((p for p in positions if p.get("settled_ms")),
+                     key=lambda p: p["settled_ms"])
+    # Streaks by settled order; zero-PnL trades neither extend nor break.
+    best_streak = cur = 0
+    for p in ordered:
+        if p["pnl"] > 0:
+            cur += 1
+            best_streak = max(best_streak, cur)
+        elif p["pnl"] < 0:
+            cur = 0
+    current_streak = cur
+    # Best / worst Dhaka day.
+    by_day = defaultdict(lambda: Decimal(0))
+    for p in ordered:
+        by_day[_settled_date(p)] += p["pnl"]
+    best_day = worst_day = None
+    if by_day:
+        bd = max(by_day, key=lambda d: by_day[d])
+        wd = min(by_day, key=lambda d: by_day[d])
+        best_day = {"date": bd.isoformat(), "pnl": by_day[bd]}
+        worst_day = {"date": wd.isoformat(), "pnl": by_day[wd]}
+    def top_pair(rng):
+        rows = aggregate(positions, rng, now_ms=now_ms)["pairs"]
+        if not rows:
+            return None
+        t = rows[0]
+        return {"name": t["name"], "pnl": t["pnl"], "count": t["count"]}
+    return {"current_streak": current_streak, "best_streak": best_streak,
+            "best_day": best_day, "worst_day": worst_day,
+            "top_pair_all": top_pair("all"),
+            "top_pair_range": top_pair(range_key),
+            "range": range_key, "trading_days": len(by_day)}
+
+
+def calendar_month(positions, year, month):
+    """Per-day PnL for one Dhaka calendar month (for calendar view)."""
+    import calendar as _cal
+    ndays = _cal.monthrange(year, month)[1]
+    days = []
+    month_total = Decimal(0)
+    month_wins = month_losses = month_count = 0
+    for dnum in range(1, ndays + 1):
+        from datetime import date as _date
+        day = _date(year, month, dnum)
+        s = day_summary(positions, day)
+        best = s["pairs"][0] if s["pairs"] else None
+        days.append({
+            "date": day.isoformat(), "day": dnum, "pnl": s["total"],
+            "wins": s["wins"], "losses": s["losses"], "count": s["count"],
+            "cost": s["cost"], "claim": s["claim"],
+            "best_pair": ({"name": best["name"], "pnl": best["pnl"]}
+                          if best else None),
+        })
+        month_total += s["total"]
+        month_wins += s["wins"]; month_losses += s["losses"]
+        month_count += s["count"]
+    # Monday-first offset for grid layout.
+    from datetime import date as _date
+    first_weekday = _date(year, month, 1).weekday()  # Mon=0
+    return {"year": year, "month": month, "days": days,
+            "first_weekday": first_weekday, "total": month_total,
+            "wins": month_wins, "losses": month_losses,
+            "count": month_count}

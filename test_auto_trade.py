@@ -26,7 +26,8 @@ def make_trader(**kw):
     fd, path = tempfile.mkstemp(suffix=".json")
     os.close(fd)
     os.unlink(path)
-    return AutoTrader(state_file=path, notify=lambda t: None, **kw)
+    kw.setdefault("notify", lambda t: None)
+    return AutoTrader(state_file=path, **kw)
 
 
 class BandTest(unittest.TestCase):
@@ -184,7 +185,10 @@ class ApiTest(unittest.TestCase):
                        "Asia/Dhaka", "BTC1H", "ETH3",
                        "botCardBtn", "botCardRanges", "botCardModes",
                        "botSendBtn", "botDlBtn", "botShareBtn",
-                       "Bot Trade Card", "/api/auto/card"):
+                       "Bot Trade Card", "/api/auto/card", "homeExtraStats",
+                       "calGrid", "calPrev", "calNext", "setDaily",
+                       "setPaperNotify", "/api/stats", "/api/calendar",
+                       "/api/settings", "Win streak", "Calendar"):
             self.assertIn(needle, html)
 
     def test_profit_series_and_card_png_demo(self):
@@ -265,7 +269,15 @@ class ApiAuthTest(unittest.TestCase):
                                ("/api/auto/card?range=1d&mode=live", None),
                                ("/api/auto/card/send",
                                 {"range": "1d", "mode": "live"}),
-                               ("/api/profit", None)):
+                               ("/api/profit", None),
+                               ("/api/stats", None),
+                               ("/api/calendar", None),
+                               ("/api/card/date?date=2026-12-17", None),
+                               ("/api/card/date/send",
+                                {"date": "2026-12-17"}),
+                               ("/api/settings", None),
+                               ("/api/settings",
+                                {"settings": {"daily_report": False}})):
                 data = json.dumps(body).encode() if body is not None else None
                 r = urllib.request.Request(
                     "http://127.0.0.1:18098" + path, data=data,
@@ -597,6 +609,189 @@ class CalendarRangeTest(unittest.TestCase):
             self.assertGreater(draw.textlength("+4.26", font=font), 300)
         finally:
             pnl_card._FONT_DIRS, pnl_card._FONT_CACHE = saved_dirs, saved_cache
+
+
+
+class StatsCalendarTest(unittest.TestCase):
+    def _pos(self):
+        from datetime import datetime
+        from decimal import Decimal
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("Asia/Dhaka")
+        def ms(y, mo, d, h=12):
+            return int(datetime(y, mo, d, h, tzinfo=tz).timestamp() * 1000)
+        rows = [  # (title, pnl, settled)
+            ("BTC Up or Down 15m", "5", ms(2026, 12, 15)),
+            ("BTC Up or Down 15m", "3", ms(2026, 12, 15, 13)),
+            ("ETH Up or Down 15m", "-2", ms(2026, 12, 16)),
+            ("ETH Up or Down 15m", "4", ms(2026, 12, 17)),
+            ("BTC Up or Down 15m", "6", ms(2026, 12, 17, 14)),
+            ("BTC Up or Down 15m", "1", ms(2026, 12, 17, 15)),
+        ]
+        return [{"title": t, "market_title": "", "pnl": Decimal(v),
+                 "cost": Decimal("10"), "claim": Decimal("10") + Decimal(v),
+                 "settled_ms": m} for t, v, m in rows]
+
+    def test_streak_best_worst_top_pair(self):
+        from pnl import compute_stats
+        st = compute_stats(self._pos(), "all")
+        self.assertEqual(st["current_streak"], 3)
+        self.assertEqual(st["best_streak"], 3)
+        self.assertEqual(st["best_day"]["date"], "2026-12-17")
+        self.assertEqual(float(st["best_day"]["pnl"]), 11.0)
+        self.assertEqual(st["worst_day"]["date"], "2026-12-16")
+        self.assertEqual(float(st["worst_day"]["pnl"]), -2.0)
+        self.assertEqual(st["top_pair_all"]["name"], "BTC 15m Up/Down")
+        self.assertEqual(float(st["top_pair_all"]["pnl"]), 15.0)
+
+    def test_calendar_grouping_and_day_summary(self):
+        from datetime import date
+        from pnl import calendar_month, day_summary
+        cal = calendar_month(self._pos(), 2026, 12)
+        self.assertEqual(len(cal["days"]), 31)
+        self.assertEqual(float(cal["total"]), 17.0)
+        d17 = [d for d in cal["days"] if d["date"] == "2026-12-17"][0]
+        self.assertEqual(float(d17["pnl"]), 11.0)
+        self.assertEqual((d17["wins"], d17["losses"], d17["count"]), (3, 0, 3))
+        self.assertEqual(d17["best_pair"]["name"], "BTC 15m Up/Down")
+        s = day_summary(self._pos(), date(2026, 12, 17))
+        self.assertEqual(float(s["total"]), 11.0)
+        self.assertEqual(s["count"], 3)
+        from pnl_card import _date_range
+        self.assertEqual(_date_range(s), "December 17, 2026")
+
+
+class DailyReportTest(unittest.TestCase):
+    def test_due_logic(self):
+        os.environ.setdefault("TELEGRAM_BOT_TOKEN", "")
+        import bot as botmod
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("Asia/Dhaka")
+        # Just after midnight: report yesterday.
+        now = datetime(2026, 12, 18, 0, 1, tzinfo=tz)
+        self.assertEqual(str(botmod.daily_report_due(now, "")),
+                         "2026-12-17")
+        # Already sent: no duplicate.
+        self.assertIsNone(botmod.daily_report_due(now, "2026-12-17"))
+        # Missed, startup before noon: send.
+        now = datetime(2026, 12, 18, 9, 0, tzinfo=tz)
+        self.assertEqual(str(botmod.daily_report_due(now, "2026-12-16")),
+                         "2026-12-17")
+        # Missed, afternoon: skip stale report.
+        now = datetime(2026, 12, 18, 13, 0, tzinfo=tz)
+        self.assertIsNone(botmod.daily_report_due(now, "2026-12-16"))
+        # Disabled: never.
+        now = datetime(2026, 12, 18, 0, 1, tzinfo=tz)
+        self.assertIsNone(botmod.daily_report_due(now, "", enabled=False))
+
+    def test_summary_text_and_bot_day(self):
+        import bot as botmod
+        from datetime import date
+        from pnl import day_summary
+        pos = StatsCalendarTest()._pos()
+        text = botmod.daily_summary_text(
+            day_summary(pos, date(2026, 12, 17)), date(2026, 12, 17))
+        self.assertIn("Daily Report", text)
+        self.assertIn("+$11.00", text)
+        self.assertIn("3W/0L", text)
+        self.assertIn("Best pair", text)
+
+
+class NotificationTest(unittest.TestCase):
+    def test_paper_off_by_default_live_always(self):
+        msgs = []
+        t = make_trader(notify=msgs.append)
+        self.assertTrue(t.settings["daily_report"])
+        self.assertFalse(t.settings["paper_notifications"])
+        t._notify_safe("paper entry", mode="paper")
+        self.assertEqual(msgs, [])
+        t._notify_safe("live entry", mode="live")
+        self.assertEqual(msgs, ["live entry"])
+        t.set_settings({"paper_notifications": True})
+        t._notify_safe("paper entry", mode="paper")
+        self.assertEqual(msgs[-1], "paper entry")
+        # Persisted across restart; trading mode still stopped.
+        t2 = AutoTrader(state_file=t.state_file, notify=lambda x: None)
+        self.assertTrue(t2.settings["paper_notifications"])
+        self.assertEqual(t2.mode, "stopped")
+
+    def test_notify_failure_never_breaks(self):
+        def boom(_):
+            raise RuntimeError("telegram down")
+        t = make_trader(notify=boom)
+        t._notify_safe("live entry", mode="live")  # must not raise
+        t.set_settings({"paper_notifications": True})
+        t._notify_safe("paper entry", mode="paper")
+
+    def test_paper_round_no_notification_by_default(self):
+        msgs = []
+        t = make_trader(notify=msgs.append)
+        PaperSimTest().drive(t, ["green", "green", "red"])
+        self.assertEqual(len(t.rounds), 1)
+        self.assertEqual(msgs, [])  # paper entry+result muted
+        msgs2 = []
+        t2 = make_trader(notify=msgs2.append)
+        t2.set_settings({"paper_notifications": True})
+        PaperSimTest().drive(t2, ["green", "green", "red"])
+        self.assertTrue(any("Paper trade" in m for m in msgs2), msgs2)
+        self.assertTrue(any("Paper result" in m for m in msgs2), msgs2)
+
+
+class StatsCalendarApiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.auto = make_trader(demo=True)
+        os.environ["PORT"] = "18097"
+        cls.srv = webapp.start_webapp_thread(
+            mock_positions, demo=True, token="", allowed_id="",
+            auto=cls.auto)
+        cls.base = "http://127.0.0.1:18097"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def req(self, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        r = urllib.request.Request(
+            self.base + path, data=data,
+            headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(r, timeout=5) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    def test_stats_calendar_settings_date_card(self):
+        code, body = self.req("/api/stats?range=7d")
+        self.assertEqual(code, 200)
+        st = json.loads(body)
+        for k in ("current_streak", "best_streak", "best_day",
+                  "worst_day", "top_pair_all", "top_pair_range"):
+            self.assertIn(k, st)
+        code, body = self.req("/api/calendar")
+        self.assertEqual(code, 200)
+        cal = json.loads(body)
+        self.assertGreaterEqual(len(cal["days"]), 28)
+        self.assertAlmostEqual(
+            sum(d["pnl"] for d in cal["days"]), cal["total"], places=2)
+        code, body = self.req("/api/calendar?month=2026-12")
+        self.assertEqual(json.loads(body)["month"], 12)
+        code, body = self.req("/api/settings")
+        self.assertTrue(json.loads(body)["settings"]["daily_report"])
+        code, body = self.req(
+            "/api/settings", {"settings": {"daily_report": False,
+                                           "paper_notifications": True}})
+        s = json.loads(body)["settings"]
+        self.assertFalse(s["daily_report"])
+        self.assertTrue(s["paper_notifications"])
+        code, png = self.req("/api/card/date?date=2026-12-17")
+        self.assertEqual(code, 200)
+        self.assertTrue(png.startswith(b"\x89PNG"))
+        code, body = self.req("/api/card/date/send",
+                              {"date": "2026-12-17"})
+        self.assertTrue(json.loads(body)["ok"])
 
 
 if __name__ == "__main__":

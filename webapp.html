@@ -189,6 +189,37 @@ color:transparent!important;min-height:64px}
 background:linear-gradient(100deg,transparent 25%,rgba(128,128,128,.22) 50%,transparent 75%);
 animation:shimmer 1.15s infinite;transform:translateX(-100%)}
 @keyframes shimmer{to{transform:translateX(100%)}}
+
+/* calendar */
+.cal-head{display:flex;align-items:center;justify-content:space-between;margin:4px 0 12px}
+.cal-head .cal-title{font-size:19px;font-weight:800}
+.cal-nav{width:42px;height:42px;border-radius:14px;border:1px solid var(--border);
+background:var(--panel);color:var(--text);font-size:20px;cursor:pointer;
+transition:transform .16s var(--spring)}
+.cal-nav:active{transform:scale(.88)}
+.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+.cal-wd{text-align:center;color:var(--gray);font-size:11px;font-weight:750;
+text-transform:uppercase;letter-spacing:.8px;padding:4px 0}
+.cal-cell{border:1px solid var(--border);background:var(--panel);color:var(--text);
+border-radius:13px;min-height:58px;padding:6px 3px;cursor:pointer;text-align:center;
+transition:transform .16s var(--spring),border-color .25s;font-family:inherit}
+.cal-cell:active{transform:scale(.9)}
+.cal-cell .d{font-size:13px;font-weight:750}
+.cal-cell .a{font-size:10.5px;font-weight:800;margin-top:3px;
+font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden}
+.cal-cell.empty{visibility:hidden}
+.cal-cell.today{border-color:var(--gold);box-shadow:0 0 0 1px var(--gold) inset}
+.cal-cell.sel{border-color:var(--text);transform:scale(1.05)}
+.cal-cell.pos{background:rgba(14,203,129,var(--i,.14))}
+.cal-cell.neg{background:rgba(246,70,93,var(--i,.14))}
+.cal-cell.pos .a{color:var(--green)}.cal-cell.neg .a{color:var(--red)}
+@keyframes calIn{from{opacity:0;transform:translateY(14px) scale(.85)}to{opacity:1;transform:none}}
+@keyframes calSlideL{from{opacity:0;transform:translateX(36px)}to{opacity:1;transform:none}}
+@keyframes calSlideR{from{opacity:0;transform:translateX(-36px)}to{opacity:1;transform:none}}
+#calDetail{margin-top:14px}
+#calCardWrap{display:none;margin-top:14px}
+#calCardWrap.show{display:block;animation:cardIn .65s var(--spring) both}
+#calCardImg{width:100%;border-radius:19px;display:block;box-shadow:0 26px 56px rgba(0,0,0,.55)}
 nav.bottom{position:fixed;left:50%;transform:translateX(-50%);bottom:0;z-index:40;
 width:100%;max-width:560px;display:flex;padding:10px 14px calc(10px + env(safe-area-inset-bottom));
 background:var(--nav);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
@@ -254,6 +285,7 @@ transition-duration:.01ms!important}}
 <button data-range="1d">1D</button><button data-range="7d" class="active">7D</button>
 <button data-range="30d">30D</button><button data-range="all">All</button></nav>
 <div class="grid" id="homeStats"></div>
+<div><h2>Stats · after fees</h2><div class="grid" id="homeExtraStats"></div></div>
 <div><h2>Quick actions</h2>
 <div class="btn-row">
 <button class="big-btn" style="margin-top:0" data-goto="card">📸 PnL Card</button>
@@ -270,6 +302,16 @@ transition-duration:.01ms!important}}
 <button data-range="30d">30D</button><button data-range="all">All</button></nav>
 <div class="grid" id="pnlStats"></div>
 <div><h2>Pairs</h2><div id="pairs"></div></div>
+<div><h2>Calendar · PnL by day</h2>
+<div class="cal-head"><button class="cal-nav" id="calPrev" aria-label="Previous month">‹</button>
+<div class="cal-title" id="calTitle">Loading…</div>
+<button class="cal-nav" id="calNext" aria-label="Next month">›</button></div>
+<div class="sub" id="calSub" style="margin-bottom:10px"></div>
+<div class="cal-grid" id="calGrid"></div>
+<div id="calDetail"></div>
+<div id="calCardWrap"><img id="calCardImg" alt="PnL card for selected date">
+<button class="big-btn" id="calSendBtn">✈️ Send to chat</button></div>
+</div>
 </div></section>
 
 <section class="view" id="view-bot"><div class="stagger">
@@ -334,6 +376,13 @@ this bot placed; Prediction PnL is account-wide. The two are never added togethe
 <button class="switch-row" id="setTheme"><span>🌙 Dark mode</span>
 <span class="switch on" id="setThemeSwitch"></span></button>
 <button class="switch-row" id="setRefresh"><span>↻ Refresh data now</span><span>›</span></button>
+<button class="switch-row" id="setDaily"><span>📅 Daily report · midnight</span>
+<span class="switch on" id="setDailySwitch"></span></button>
+<button class="switch-row" id="setPaperNotify"><span>📄 Paper trade notifications</span>
+<span class="switch" id="setPaperNotifySwitch"></span></button>
+<p class="note">🔴 Live trade notifications are always on — entry and result
+message for every live trade. Daily report sends yesterday's PnL card +
+summary at 12:00 AM Dhaka.</p>
 </div>
 <div class="hero"><div class="lb">About</div>
 <div class="meta" style="margin-top:10px">
@@ -474,6 +523,7 @@ async function load(force) {
     [renderHome, renderPnl].forEach(fn => {
       try { fn(); } catch (e) { console.error(fn.name, e); }
     });
+    loadStats(); loadCalendar();
   } catch (e) {
     toast(e.message, "error");
     $("homeSub").textContent = "Could not load — tap refresh ↻";
@@ -920,6 +970,184 @@ $("btnLive").onclick = () => {
 };
 setInterval(() => { if (view === "bot") loadBot(); }, 15000);
 
+
+/* ---------- Stats + Calendar + Settings ---------- */
+let statsData = null;
+async function loadStats() {
+  try {
+    statsData = await (await api("/api/stats?range=" + range)).json();
+    renderStats();
+  } catch (e) { console.error("stats", e); }
+}
+function fmtDate(iso) {
+  if (!iso) return "—";
+  return new Date(iso + "T12:00:00").toLocaleDateString("en-US",
+    {month: "short", day: "numeric", year: "numeric"});
+}
+function renderStats() {
+  const st = statsData; if (!st) return;
+  const bd = st.best_day, wd = st.worst_day, tp = st.top_pair_all;
+  $("homeExtraStats").innerHTML =
+    statCard("🔥 Win streak", st.current_streak + " wins",
+             "best " + st.best_streak + " in a row",
+             st.current_streak > 0 ? "green" : "")
+    + statCard("🏆 Best day", bd ? money(bd.pnl) : "—",
+               bd ? fmtDate(bd.date) : "", "green")
+    + statCard("📉 Worst day", wd ? money(wd.pnl) : "—",
+               wd ? fmtDate(wd.date) : "", "red")
+    + statCard("⭐ Most profitable pair", tp ? money(tp.pnl) : "—",
+               tp ? tp.name.replace(" Up/Down", "") + " · all time" : "",
+               tp && tp.pnl >= 0 ? "green" : "red");
+}
+let calMonth = null, calData = null, calSel = null, calDir = 0;
+function dhakaMonth() {
+  const parts = new Intl.DateTimeFormat("en-CA",
+    {timeZone: TZ, year: "numeric", month: "2-digit"}).format(new Date());
+  return parts.slice(0, 7);  // YYYY-MM in Dhaka
+}
+function shiftMonth(ym, delta) {
+  let [y, m] = ym.split("-").map(Number);
+  m += delta;
+  if (m < 1) { m = 12; y--; } if (m > 12) { m = 1; y++; }
+  return y + "-" + String(m).padStart(2, "0");
+}
+async function loadCalendar() {
+  if (!calMonth) calMonth = dhakaMonth();
+  try {
+    calData = await (await api("/api/calendar?month=" + calMonth)).json();
+    renderCalendar();
+  } catch (e) { console.error("calendar", e); }
+}
+function renderCalendar() {
+  const c = calData; if (!c) return;
+  const title = new Date(c.year, c.month - 1, 1).toLocaleDateString("en-US",
+    {month: "long", year: "numeric"});
+  $("calTitle").textContent = title;
+  $("calSub").innerHTML = "Month total <b class='"
+    + (c.total >= 0 ? "green" : "red") + "'>" + money(c.total)
+    + "</b> · " + c.count + " settled · " + c.wins + "W/" + c.losses
+    + "L · tap a day";
+  const maxAbs = Math.max(1, ...c.days.map(d => Math.abs(d.pnl)));
+  const todayIso = new Intl.DateTimeFormat("en-CA",
+    {timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit"})
+    .format(new Date());
+  let html = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]
+    .map(w => '<div class="cal-wd">' + w + "</div>").join("");
+  for (let i = 0; i < c.first_weekday; i++)
+    html += '<div class="cal-cell empty"></div>';
+  c.days.forEach((d, i) => {
+    const cls = d.count === 0 ? "" : d.pnl > 0 ? "pos" : d.pnl < 0 ? "neg" : "";
+    const inten = d.count ? (0.10 + Math.abs(d.pnl) / maxAbs * 0.30).toFixed(2) : 0;
+    const anim = reduced ? "" : "animation:calIn .45s var(--spring) both "
+      + (i * 0.018) + "s;";
+    html += '<button class="cal-cell ' + cls
+      + (d.date === todayIso ? " today" : "")
+      + (calSel === d.date ? " sel" : "") + '" data-date="' + d.date
+      + '" style="--i:' + inten + ";" + anim + '">'
+      + '<div class="d">' + d.day + "</div>"
+      + (d.count ? '<div class="a">' + money(d.pnl) + "</div>" : "")
+      + "</button>";
+  });
+  const grid = $("calGrid");
+  grid.innerHTML = html;
+  if (!reduced && calDir) {
+    grid.style.animation = "none"; void grid.offsetWidth;
+    grid.style.animation = (calDir > 0 ? "calSlideL" : "calSlideR")
+      + " .42s var(--ease) both";
+  }
+  grid.querySelectorAll(".cal-cell[data-date]").forEach(b =>
+    b.onclick = () => { haptic("light"); selectCalDay(b.dataset.date); });
+}
+function selectCalDay(iso) {
+  calSel = iso;
+  renderCalendar();
+  const d = (calData.days || []).find(x => x.date === iso);
+  if (!d) return;
+  $("calCardWrap").classList.remove("show");
+  $("calDetail").innerHTML =
+    '<div class="hero" style="animation:cardIn .5s var(--spring) both">'
+    + '<div class="lb">' + fmtDate(d.date) + " · after fees</div>"
+    + '<div class="total ' + (d.pnl >= 0 ? "green" : "red")
+    + '" style="font-size:40px;margin-top:8px">' + money(d.pnl)
+    + " <small>USDT</small></div>"
+    + '<div class="meta">' + d.count + " settled · " + d.wins + "W/"
+    + d.losses + "L · Cost $" + d.cost.toFixed(2) + " · Claim $"
+    + d.claim.toFixed(2)
+    + (d.best_pair ? "<br>Best pair: <b>"
+       + d.best_pair.name.replace(" Up/Down", "") + "</b> "
+       + money(d.best_pair.pnl) : "")
+    + "</div>"
+    + '<button class="big-btn" id="calCardBtn">📸 Card for this date</button>'
+    + "</div>";
+  $("calCardBtn").onclick = async () => {
+    const btn = $("calCardBtn");
+    btn.disabled = true; btn.textContent = "⏳ Generating…"; haptic("medium");
+    try {
+      const r = await api("/api/card/date?date=" + iso);
+      const b = await r.blob();
+      if (!b.size) throw new Error("Card image was empty — try again.");
+      const img = $("calCardImg");
+      await new Promise((res, rej) => {
+        img.onload = res;
+        img.onerror = () => rej(new Error("Card preview failed to load."));
+        img.src = URL.createObjectURL(b);
+      });
+      const w = $("calCardWrap");
+      w.classList.remove("show"); void w.offsetWidth; w.classList.add("show");
+      toast("Card ready 📸", "ok");
+    } catch (e) { toast(e.message, "error"); }
+    finally { btn.disabled = false; btn.textContent = "📸 Card for this date"; }
+  };
+}
+$("calPrev").onclick = () => {
+  calDir = -1; calMonth = shiftMonth(calMonth || dhakaMonth(), -1);
+  calSel = null; $("calDetail").innerHTML = ""; haptic("light"); loadCalendar();
+};
+$("calNext").onclick = () => {
+  calDir = 1; calMonth = shiftMonth(calMonth || dhakaMonth(), 1);
+  calSel = null; $("calDetail").innerHTML = ""; haptic("light"); loadCalendar();
+};
+$("calSendBtn").onclick = async () => {
+  if (!calSel) return;
+  const btn = $("calSendBtn");
+  btn.disabled = true; btn.textContent = "✈️ Sending…"; haptic("medium");
+  try {
+    await api("/api/card/date/send",
+      {method: "POST", body: JSON.stringify({date: calSel})});
+    toast("Photo sent to your bot chat ✈️", "ok");
+  } catch (e) { toast(e.message, "error"); }
+  finally { btn.disabled = false; btn.textContent = "✈️ Send to chat"; }
+};
+let appSettings = {daily_report: true, paper_notifications: false};
+function renderSettings() {
+  $("setDailySwitch").className = "switch"
+    + (appSettings.daily_report ? " on" : "");
+  $("setPaperNotifySwitch").className = "switch"
+    + (appSettings.paper_notifications ? " on" : "");
+}
+async function loadSettings() {
+  try {
+    const d = await (await api("/api/settings")).json();
+    appSettings = d.settings || appSettings;
+    renderSettings();
+  } catch (e) { console.error("settings", e); }
+}
+async function toggleSetting(key, label) {
+  haptic("light");
+  const next = Object.assign({}, appSettings);
+  next[key] = !next[key];
+  try {
+    const d = await (await api("/api/settings",
+      {method: "POST", body: JSON.stringify({settings: next})})).json();
+    appSettings = d.settings || next;
+    renderSettings();
+    toast(label + (appSettings[key] ? " ON" : " OFF"), "ok");
+  } catch (e) { toast(e.message, "error"); }
+}
+$("setDaily").onclick = () => toggleSetting("daily_report", "Daily report");
+$("setPaperNotify").onclick = () =>
+  toggleSetting("paper_notifications", "Paper notifications");
+
 /* ---------- theme + refresh ---------- */
 let theme = null;
 try { theme = localStorage.getItem("pnlbot-theme"); } catch(e) {}
@@ -954,6 +1182,7 @@ applyTheme();
 syncSegs();
 load();
 loadBot();
+loadSettings();
 </script>
 </body>
 </html>

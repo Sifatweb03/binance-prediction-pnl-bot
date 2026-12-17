@@ -143,6 +143,22 @@ payout band 15m-এ 1.85x–3.00x, 1h-এ 1.85x–2.80x।
 - Optional: `PAPER_USE_QUOTES=1` দিলে paper entry-তে আসল Binance
   quote-এর payout ব্যবহার হবে (order যাবে না, শুধু quote পড়বে)।
 
+- **📅 Daily report:** প্রতিদিন রাত **১২:০০ (Dhaka)**-তে bot নিজে থেকে
+  গত দিনের PnL card + summary (total after fees, W-L, win rate, best
+  pair, Bot Trade result থাকলে সেটাও) পাঠিয়ে দেবে। Settings tab বা
+  `/dailyreport on|off` দিয়ে on/off। Bot midnight-এ বন্ধ থাকলে
+  দুপুর ১২টার আগে চালু হলেই missed report যাবে, পরে হলে skip।
+- **🔴 Live trade notification:** live trade নিলেই সাথে সাথে message
+  (pair, Up/Down, step, $, payout, সময়), result হলেও message
+  (WIN/LOSS/STOP, round profit/loss)। Live notification সবসময় on।
+  Paper notification default **off** — Settings বা `/papernotify on`
+  দিয়ে চালু করা যাবে।
+- **🔥 Stats (Home):** win streak (current + best), best day / worst
+  day, সবচেয়ে লাভের pair — সব after fees, Dhaka calendar day অনুযায়ী।
+- **🗓 Calendar (PnL tab):** মাসের প্রতিদিনের PnL রঙ দিয়ে (সবুজ/লাল),
+  দিনে tap করলে detail + ওই তারিখের card generate/send। আগের/পরের
+  মাসে যাওয়া যাবে।
+
 ## Demo mode (key ছাড়া test)
 
 Railway Variables-এ `DEMO_MODE=1` বসালে sample data দিয়ে bot চলবে,

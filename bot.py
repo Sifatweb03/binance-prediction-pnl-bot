@@ -16,13 +16,17 @@ Auto Trade (Bot PnL, separate ledger) is PAPER by default; live
 starts with /autolive + one inline confirmation.
 """
 import os
+import threading
 import time
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import requests
 
 from binance_client import BinanceError, BinancePredictionClient
 from mock_data import mock_positions
-from pnl import RANGE_LABELS, aggregate, available_pairs, money
+from pnl import (DHAKA, RANGE_LABELS, aggregate, available_pairs,
+                 day_summary, money)
 from pnl_card import render_bot_card, render_card
 from auto_trade import AutoTrader
 
@@ -56,8 +60,13 @@ def tg(method, **kwargs):
 
 
 def _notify(text):
-    if ALLOWED_ID:
-        tg("sendMessage", json={"chat_id": int(ALLOWED_ID), "text": text})
+    # Notification failure must never break trading/bot loops.
+    try:
+        if ALLOWED_ID:
+            tg("sendMessage", json={"chat_id": int(ALLOWED_ID),
+                                    "text": text})
+    except Exception as e:
+        print("notify failed:", type(e).__name__, e)
 
 
 AUTO = AutoTrader(notify=_notify, demo=DEMO,
@@ -164,6 +173,87 @@ def send_bot_card(chat_id, range_key="1d", mode=None):
        files={"photo": ("bot-trade-card.png", png, "image/png")})
 
 
+# ---------- daily midnight report (Dhaka) ----------
+def daily_report_due(now_dhaka, last_sent, enabled=True):
+    """Date to report now, or None. Pure function, unit-tested.
+
+    At/after midnight the report is for yesterday (the day that just
+    ended). Fires once per date: last_sent is the last reported date
+    (YYYY-MM-DD). If the bot was down at midnight, a missed report is
+    sent on startup only before 12:00 noon; after noon it is skipped
+    (no stale surprise report in the afternoon).
+    """
+    if not enabled:
+        return None
+    yesterday = now_dhaka.date() - timedelta(days=1)
+    if last_sent and last_sent >= yesterday.isoformat():
+        return None
+    if now_dhaka.hour >= 12:
+        return None  # missed window; skip today, next midnight fresh
+    return yesterday
+
+
+def daily_summary_text(summary, day):
+    decided = summary["wins"] + summary["losses"]
+    win_rate = (summary["wins"] / decided * 100) if decided else 0.0
+    lines = [f"<b>📅 Daily Report — {day.strftime('%B')} {day.day}, "
+             f"{day.year}</b>",
+             f"<b>Prediction PnL: {money(summary['total'])}</b> "
+             f"(after fees · {summary['count']} settled · "
+             f"{summary['wins']}W/{summary['losses']}L · "
+             f"{win_rate:.1f}% win rate)"]
+    if summary["pairs"]:
+        best = summary["pairs"][0]
+        lines.append(f"Best pair: <b>{best['name']}</b> {money(best['pnl'])}")
+    for mode in ("live", "paper"):
+        r = AUTO.bot_day_result(day, mode)
+        if r["rounds"]:
+            lines.append(
+                f"🤖 Bot Trade ({mode}): <b>{money(r['pnl'])}</b> · "
+                f"{r['rounds']} rounds · {r['wins']}W/{r['losses']}L")
+    lines.append("<i>Bot PnL is separate from Prediction PnL.</i>")
+    return "\n".join(lines)
+
+
+def send_daily_report(day):
+    """Card photo + summary for one Dhaka date. Raises on API failure
+    so the scheduler can retry once."""
+    _cache["at"] = 0  # fresh settled history for the finished day
+    summary = day_summary(positions(), day)
+    png = render_card(summary, demo=DEMO)
+    tg("sendPhoto", data={"chat_id": int(ALLOWED_ID)},
+       files={"photo": ("daily-pnl-card.png", png, "image/png")})
+    tg("sendMessage", json={"chat_id": int(ALLOWED_ID),
+                            "text": daily_summary_text(summary, day),
+                            "parse_mode": "HTML"})
+
+
+def _daily_report_loop():
+    while True:
+        try:
+            now = datetime.now(DHAKA)
+            day = daily_report_due(
+                now, AUTO.daily_report_last_sent,
+                enabled=AUTO.settings.get("daily_report", True))
+            if day is not None and ALLOWED_ID and not DEMO:
+                try:
+                    send_daily_report(day)
+                except Exception as e:
+                    print("daily report failed, retrying once:", e)
+                    time.sleep(60)
+                    try:
+                        send_daily_report(day)
+                    except Exception as e2:
+                        print("daily report retry failed:", e2)
+                        _notify(f"⚠️ Daily report for {day.isoformat()} "
+                                f"failed: {type(e2).__name__}: {e2}")
+                AUTO.mark_daily_report_sent(day.isoformat())
+        except Exception as e:  # scheduler must never crash the bot
+            print("daily scheduler error:", type(e).__name__, e)
+        time.sleep(30)
+
+
+
 def allowed(user_id):
     return bool(ALLOWED_ID) and str(user_id) == ALLOWED_ID
 
@@ -235,12 +325,29 @@ def handle_message(msg):
                     "Tap 📊 Open App for the Mini App "
                     "(PnL + Bot Trade tabs).\n"
                     "/profit PnL here · /autostatus bot status"
-                    " · /botcard bot result card",
+                    " · /botcard bot result card"
+                    " · /dailyreport midnight report",
             "reply_markup": {"inline_keyboard": rows}})
     elif text.startswith(("/profit", "/pnl")):
         tg("sendMessage", json={"chat_id": chat_id,
                                 "text": "⏳ Loading Binance history..."})
         send_report(chat_id)
+    elif text.startswith("/dailyreport"):
+        parts = text.split()[1:]
+        if parts and parts[0] in ("on", "off"):
+            AUTO.set_settings({"daily_report": parts[0] == "on"})
+        on = AUTO.settings.get("daily_report", True)
+        tg("sendMessage", json={"chat_id": chat_id, "text":
+            f"📅 Daily report (midnight Dhaka) is {'ON' if on else 'OFF'}."
+            " /dailyreport on|off"})
+    elif text.startswith("/papernotify"):
+        parts = text.split()[1:]
+        if parts and parts[0] in ("on", "off"):
+            AUTO.set_settings({"paper_notifications": parts[0] == "on"})
+        on = AUTO.settings.get("paper_notifications", False)
+        tg("sendMessage", json={"chat_id": chat_id, "text":
+            f"📄 Paper trade notifications {'ON' if on else 'OFF'} "
+            "(live notifications always on). /papernotify on|off"})
     elif text.startswith("/autostart"):
         AUTO.start_paper()
         tg("sendMessage", json={"chat_id": chat_id, "parse_mode": "HTML",
@@ -332,6 +439,8 @@ def main():
     else:
         print("WEBAPP_URL not set — Mini App button hidden, "
               "buttons-only mode.")
+    threading.Thread(target=_daily_report_loop, daemon=True).start()
+    print("Daily midnight report scheduler started (Asia/Dhaka).")
     offset = None
     while True:
         try:

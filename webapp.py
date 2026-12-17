@@ -15,7 +15,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlparse, parse_qs
 
-from pnl import RANGE_LABELS, aggregate, available_pairs
+from pnl import (RANGE_LABELS, aggregate, available_pairs,
+                 calendar_month, compute_stats, day_summary)
 from pnl_card import render_bot_card, render_card
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -85,6 +86,40 @@ def _summary_json(summary, pairs_all, breakdown=None):
                        "count": p["count"]}
                       for p in (breakdown or summary["pairs"])],
     }
+
+
+def _dec(v):
+    return None if v is None else round(float(v), 2)
+
+
+def _stats_json(st):
+    def day(d):
+        return None if not d else {"date": d["date"], "pnl": _dec(d["pnl"])}
+    def pair(p):
+        return None if not p else {"name": p["name"], "pnl": _dec(p["pnl"]),
+                                   "count": p["count"]}
+    return {"current_streak": st["current_streak"],
+            "best_streak": st["best_streak"],
+            "best_day": day(st["best_day"]),
+            "worst_day": day(st["worst_day"]),
+            "top_pair_all": pair(st["top_pair_all"]),
+            "top_pair_range": pair(st["top_pair_range"]),
+            "range": st["range"], "trading_days": st["trading_days"]}
+
+
+def _calendar_json(cal):
+    return {"year": cal["year"], "month": cal["month"],
+            "first_weekday": cal["first_weekday"],
+            "total": _dec(cal["total"]), "wins": cal["wins"],
+            "losses": cal["losses"], "count": cal["count"],
+            "days": [{"date": d["date"], "day": d["day"],
+                      "pnl": _dec(d["pnl"]), "wins": d["wins"],
+                      "losses": d["losses"], "count": d["count"],
+                      "cost": _dec(d["cost"]), "claim": _dec(d["claim"]),
+                      "best_pair": (None if not d["best_pair"] else
+                                    {"name": d["best_pair"]["name"],
+                                     "pnl": _dec(d["best_pair"]["pnl"])})}
+                     for d in cal["days"]]}
 
 
 def make_handler(get_positions, demo, token, allowed_id, auto=None):
@@ -210,6 +245,65 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None):
                             "application/json")
                         return
                     self._send_png(png)
+                elif url.path == "/api/stats":
+                    if not self._authed():
+                        self._send(403, b'{"error":"unauthorized"}',
+                                   "application/json")
+                        return
+                    rng = (qs.get("range") or ["all"])[0]
+                    if rng not in RANGE_LABELS:
+                        rng = "all"
+                    st = compute_stats(get_positions(), rng)
+                    self._send(200, json.dumps(_stats_json(st)).encode(),
+                               "application/json")
+                elif url.path == "/api/calendar":
+                    if not self._authed():
+                        self._send(403, b'{"error":"unauthorized"}',
+                                   "application/json")
+                        return
+                    from datetime import datetime
+                    from pnl import DHAKA
+                    now = datetime.now(DHAKA)
+                    raw = (qs.get("month") or [""])[0]
+                    try:
+                        y, m = (int(x) for x in raw.split("-"))
+                        if not (2000 <= y <= 2100 and 1 <= m <= 12):
+                            raise ValueError
+                    except (ValueError, AttributeError):
+                        y, m = now.year, now.month
+                    cal = calendar_month(get_positions(), y, m)
+                    self._send(200,
+                               json.dumps(_calendar_json(cal)).encode(),
+                               "application/json")
+                elif url.path == "/api/card/date":
+                    if not self._authed():
+                        self._send(403, b'{"error":"unauthorized"}',
+                                   "application/json")
+                        return
+                    try:
+                        from datetime import date as _date
+                        day = _date.fromisoformat(
+                            (qs.get("date") or [""])[0])
+                        png = render_card(
+                            day_summary(get_positions(), day), demo=demo)
+                    except Exception as e:
+                        self._send(502, json.dumps(
+                            {"error": f"Card failed: {e}"}).encode(),
+                            "application/json")
+                        return
+                    self._send_png(png)
+                elif url.path == "/api/settings":
+                    if not self._authed():
+                        self._send(403, b'{"error":"unauthorized"}',
+                                   "application/json")
+                        return
+                    if auto is None:
+                        self._send(503, b'{"error":"auto trade unavailable"}',
+                                   "application/json")
+                        return
+                    self._send(200, json.dumps(
+                        {"settings": auto.settings}).encode(),
+                        "application/json")
                 elif url.path == "/api/auto/status":
                     if not self._authed():
                         self._send(403, b'{"error":"unauthorized"}',
@@ -275,6 +369,41 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None):
                             "application/json")
                         return
                     self._send_photo(png, "bot-trade-card.png")
+                    return
+                if url.path == "/api/card/date/send":
+                    if not self._authed():
+                        self._send(403, b'{"error":"unauthorized"}',
+                                   "application/json")
+                        return
+                    length = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(length) or b"{}")
+                    try:
+                        from datetime import date as _date
+                        day = _date.fromisoformat(body.get("date") or "")
+                        png = render_card(
+                            day_summary(get_positions(), day), demo=demo)
+                    except Exception as e:
+                        self._send(502, json.dumps(
+                            {"error": f"Card failed: {e}"}).encode(),
+                            "application/json")
+                        return
+                    self._send_photo(png, "pnl-card-date.png")
+                    return
+                if url.path == "/api/settings":
+                    if not self._authed():
+                        self._send(403, b'{"error":"unauthorized"}',
+                                   "application/json")
+                        return
+                    if auto is None:
+                        self._send(503, b'{"error":"auto trade unavailable"}',
+                                   "application/json")
+                        return
+                    length = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(length) or b"{}")
+                    status = auto.set_settings(body.get("settings") or {})
+                    self._send(200, json.dumps(
+                        {"settings": status["settings"]}).encode(),
+                        "application/json")
                     return
                 if not url.path.startswith("/api/auto/"):
                     self._send(404, b"not found", "text/plain")
