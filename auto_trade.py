@@ -49,12 +49,15 @@ Strategy (exact, from his bot v4.18.6):
   Step1 unfilled -> round ends unfilled (no step2, nothing to recover).
   Step2 unfilled -> round books -$1.
 
-Feed: Binance public spot 1m klines (BTCUSDT/ETHUSDT), grouped into
-5m/15m/60m buckets; NVDA 15m candles from Yahoo Finance chart API
-(Binance spot has no NVDA; US market hours only, naturally). Candle
-colour = bucket close (last 1m close) vs bucket OPEN (first 1m open,
-r[1]) — actual candle colour. (First-1m-close proxy caused a false
-BTC5M7 signal 2026-12-17 23:25 Dhaka: two red candles counted green.)
+Feed: Binance public spot klines at the NATIVE interval (5m/15m/1h,
+~13 rows per fetch — the old 1m grouping asked for 780 rows on 1H and
+hit HTTP 500s, 2026-12-18); NVDA 15m candles from Yahoo Finance chart
+API (Binance spot has no NVDA; US market hours only, naturally).
+Candle colour = close (r[4]) vs OPEN (r[1]) — actual candle colour.
+(First-1m-close proxy caused a false BTC5M7 signal 2026-12-17 23:25
+Dhaka: two red candles counted green.) Feed fetches retry with
+backoff on 5xx/429, fall back to data-api.binance.vision, and serve
+last-good candles briefly instead of erroring every tick.
 Startup/start/pair-ON sync: history replay only syncs run/cooldown
 state, never fires a signal; only a candle closing AFTER sync can
 signal (advance may use the synced verified run + current candle).
@@ -429,68 +432,189 @@ def parse_klines_current(rows, tf_sec, now_ms):
             "close_px": mins[-1][2]}
 
 
+NATIVE_INTERVALS = {300: "5m", 900: "15m", 3600: "1h"}
+FEED_HOSTS = ("https://api.binance.com",
+              "https://data-api.binance.vision")
+# Serve last-good closed candles this long while the feed is down
+# (duplicate/out-of-order guards make stale closed candles safe: no
+# new signal can fire from them). Current candle: same bucket only.
+STALE_CLOSED_SEC = 900
+STALE_CURRENT_SEC = 60
+# After a failed fetch, wait this long before hitting the feed again
+# for the same key (stale cache is served meanwhile).
+FEED_FAIL_COOLDOWN_SEC = 20
+
+
+def parse_native_candles(rows, tf_sec, now_ms):
+    """Closed candles from native-interval kline rows. Pure/tested.
+
+    Each row IS one candle: open r[1], close r[4]. Still-open last
+    row dropped; rows not aligned to the timeframe dropped.
+    """
+    tf_ms = tf_sec * 1000
+    out = []
+    for r in rows or []:
+        try:
+            start = int(r[0])
+            open_px, close_px = float(r[1]), float(r[4])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if start % tf_ms or start + tf_ms > now_ms:
+            continue
+        out.append({"start_ms": start, "open_px": open_px,
+                    "close_px": close_px,
+                    "colour": candle_colour(open_px, close_px)})
+    dedup = {c["start_ms"]: c for c in out}
+    return [dedup[k] for k in sorted(dedup)]
+
+
+def parse_native_current(rows, tf_sec, now_ms):
+    """Still-open candle from native-interval rows, or None."""
+    bucket = now_ms - (now_ms % (tf_sec * 1000))
+    for r in rows or []:
+        try:
+            if int(r[0]) == bucket:
+                return {"start_ms": bucket, "open_px": float(r[1]),
+                        "close_px": float(r[4])}
+        except (TypeError, ValueError, IndexError):
+            continue
+    return None
+
+
+class FeedError(Exception):
+    """Concise feed failure (no URL dump for the app toast)."""
+
+
 class BinanceFeed:
-    """Closed candles: Binance public 1m spot klines grouped into
-    buckets; NVDA from Yahoo Finance 15m bars (no Binance spot NVDA).
+    """Closed candles: Binance public spot klines at the native
+    interval (5m/15m/1h); NVDA from Yahoo Finance 15m bars.
+
+    Resilience (2026-12-18 feed 500): small native-interval requests,
+    retry with backoff on 5xx/429/connection errors, fallback host
+    data-api.binance.vision, last-good cache served briefly on
+    failure, and a per-key failure cooldown so a down feed is not
+    hammered (or toasted) every tick.
     """
 
-    def __init__(self, session=None):
+    def __init__(self, session=None, sleep_fn=None, now_fn=None):
         self.session = session or requests.Session()
-        self._cache = {}  # (symbol, tf_sec) -> (fetched_at, candles)
+        self._sleep = sleep_fn or time.sleep
+        self._now = now_fn or time.time
+        self._cache = {}   # key -> (fetched_at, value)
+        self._failed = {}  # key -> (failed_at, FeedError)
+
+    # -- low-level fetch with retry + host fallback --
+    def _get_json(self, urls_params, headers=None):
+        """GET JSON trying each (url, params); retry 5xx/429/conn.
+
+        Two attempts per URL with backoff (0.5s, then next URL);
+        Retry-After honoured up to 5s. Raises FeedError (concise).
+        """
+        last = None
+        for url, params in urls_params:
+            for attempt in range(2):
+                try:
+                    resp = self.session.get(
+                        url, params=params, headers=headers,
+                        timeout=15)
+                except requests.RequestException as e:
+                    last = FeedError(
+                        f"feed unreachable ({type(e).__name__})")
+                    if attempt == 0:
+                        self._sleep(0.5)
+                        continue
+                    break
+                if resp.status_code == 200:
+                    try:
+                        return resp.json()
+                    except ValueError:
+                        last = FeedError("feed returned bad JSON")
+                        break
+                last = FeedError(f"feed HTTP {resp.status_code}")
+                if resp.status_code in (429, 500, 502, 503, 504) \
+                        and attempt == 0:
+                    delay = 0.5
+                    if resp.status_code == 429:
+                        try:
+                            delay = min(5.0, max(0.5, float(
+                                resp.headers.get("Retry-After", 0.5))))
+                        except (TypeError, ValueError):
+                            delay = 1.0
+                    self._sleep(delay)
+                    continue
+                break  # other statuses: try next host, no retry
+        raise last or FeedError("feed unavailable")
+
+    def _klines(self, symbol, tf_sec, limit):
+        interval = NATIVE_INTERVALS[tf_sec]
+        params = {"symbol": symbol, "interval": interval,
+                  "limit": limit}
+        return self._get_json(
+            [(f"{h}/api/v3/klines", params) for h in FEED_HOSTS])
+
+    def _yahoo(self, range_):
+        return self._get_json(
+            [("https://query1.finance.yahoo.com/v8/finance/chart/NVDA",
+              {"interval": "15m", "range": range_})],
+            headers={"User-Agent": "Mozilla/5.0"})
+
+    def _cached_or_fetch(self, key, fresh_sec, stale_sec, fetch,
+                         stale_ok=None):
+        """Fresh cache -> fetch -> stale cache on failure -> raise."""
+        now = self._now()
+        hit = self._cache.get(key)
+        if hit and now - hit[0] < fresh_sec:
+            return hit[1]
+        failed = self._failed.get(key)
+        if failed and now - failed[0] < FEED_FAIL_COOLDOWN_SEC:
+            if hit and now - hit[0] < stale_sec \
+                    and (stale_ok is None or stale_ok(hit[1])):
+                return hit[1]
+            raise failed[1]
+        try:
+            out = fetch()
+        except FeedError as e:
+            self._failed[key] = (now, e)
+            if hit and now - hit[0] < stale_sec \
+                    and (stale_ok is None or stale_ok(hit[1])):
+                return hit[1]  # last-good, briefly
+            raise
+        self._failed.pop(key, None)
+        self._cache[key] = (self._now(), out)
+        return out
 
     def closed_candles(self, symbol, tf_sec, limit_buckets=12):
-        # Several pairs share symbol+timeframe; cache briefly so a tick
-        # does not refetch identical klines per pair.
-        hit = self._cache.get((symbol, tf_sec))
-        if hit and time.time() - hit[0] < 15:
-            return hit[1]
-        if symbol == "NVDA":
-            resp = self.session.get(
-                "https://query1.finance.yahoo.com/v8/finance/chart/NVDA",
-                params={"interval": "15m", "range": "5d"},
-                headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
-            resp.raise_for_status()
-            out = parse_yahoo_candles(resp.json(), tf_sec)[-limit_buckets:]
-            self._cache[(symbol, tf_sec)] = (time.time(), out)
-            return out
-        minutes = tf_sec // 60
-        resp = self.session.get(
-            "https://api.binance.com/api/v3/klines",
-            params={"symbol": symbol, "interval": "1m",
-                    "limit": minutes * (limit_buckets + 1)},
-            timeout=15)
-        resp.raise_for_status()
-        out = parse_klines_candles(
-            resp.json(), tf_sec, int(time.time() * 1000))
-        self._cache[(symbol, tf_sec)] = (time.time(), out)
-        return out
+        # Several pairs share symbol+timeframe; cache briefly so a
+        # tick does not refetch identical klines per pair.
+        def fetch():
+            now_ms = int(self._now() * 1000)
+            if symbol == "NVDA":
+                return parse_yahoo_candles(
+                    self._yahoo("5d"), tf_sec, now_ms)[-limit_buckets:]
+            rows = self._klines(symbol, tf_sec, limit_buckets + 1)
+            return parse_native_candles(
+                rows, tf_sec, now_ms)[-limit_buckets:]
+        return self._cached_or_fetch(
+            (symbol, tf_sec), fresh_sec=15,
+            stale_sec=STALE_CLOSED_SEC, fetch=fetch)
 
     def current_candle(self, symbol, tf_sec):
         """Still-open candle {start_ms, open_px, close_px=latest}."""
-        hit = self._cache.get(("current", symbol, tf_sec))
-        if hit and time.time() - hit[0] < 5:
-            return hit[1]
-        now_ms = int(time.time() * 1000)
-        bucket = now_ms - (now_ms % (tf_sec * 1000))
-        out = None
-        if symbol == "NVDA":
-            resp = self.session.get(
-                "https://query1.finance.yahoo.com/v8/finance/chart/NVDA",
-                params={"interval": "15m", "range": "1d"},
-                headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
-            resp.raise_for_status()
-            out = parse_yahoo_current(resp.json(), tf_sec, now_ms)
-        else:
-            minutes = tf_sec // 60
-            resp = self.session.get(
-                "https://api.binance.com/api/v3/klines",
-                params={"symbol": symbol, "interval": "1m",
-                        "limit": minutes + 1},
-                timeout=15)
-            resp.raise_for_status()
-            out = parse_klines_current(resp.json(), tf_sec, now_ms)
-        self._cache[("current", symbol, tf_sec)] = (time.time(), out)
-        return out
+        bucket = int(self._now() * 1000)
+        bucket -= bucket % (tf_sec * 1000)
+
+        def fetch():
+            now_ms = int(self._now() * 1000)
+            if symbol == "NVDA":
+                return parse_yahoo_current(
+                    self._yahoo("1d"), tf_sec, now_ms)
+            rows = self._klines(symbol, tf_sec, 2)
+            return parse_native_current(rows, tf_sec, now_ms)
+        return self._cached_or_fetch(
+            ("current", symbol, tf_sec), fresh_sec=5,
+            stale_sec=STALE_CURRENT_SEC, fetch=fetch,
+            stale_ok=lambda v: bool(v)
+            and v.get("start_ms") == bucket)
 
 
 def simulated_payout(round_id, pair_key=None):
@@ -776,6 +900,17 @@ class AutoTrader:
             self._client_cache = self.live_client_factory()
         return self._client_cache
 
+    def _set_error(self, msg):
+        # Dedupe: identical repeated errors keep the first one, so
+        # status/toast do not spam the same failure every tick.
+        if msg != self.last_error:
+            self.last_error = msg
+
+    def _clear_feed_error(self, pair):
+        if self.last_error.startswith((f"feed {pair}:",
+                                       f"feed current {pair}:")):
+            self.last_error = ""
+
     def _candles_for(self, pair, cfg, now_ms):
         """Spot/Yahoo candles, overridden by Binance Past Markets.
 
@@ -792,7 +927,7 @@ class AutoTrader:
         try:
             past = self._client().past_candles(cfg, now_ms)
         except Exception as e:
-            self.last_error = f"past markets {pair}: {e}"
+            self._set_error(f"past markets {pair}: {e}")
             return candles
         if not past:
             return candles
@@ -818,8 +953,9 @@ class AutoTrader:
                 else:
                     try:
                         candles = self._candles_for(pair, cfg, now_ms)
+                        self._clear_feed_error(pair)
                     except Exception as e:
-                        self.last_error = f"feed {pair}: {e}"
+                        self._set_error(f"feed {pair}: {e}")
                         continue
                 if pair in self._needs_sync and candles \
                         and pair not in self.active:
@@ -869,7 +1005,7 @@ class AutoTrader:
         try:
             return self.feed.current_candle(cfg["symbol"], cfg["tf_sec"])
         except Exception as e:
-            self.last_error = f"feed current {pair}: {e}"
+            self._set_error(f"feed current {pair}: {e}")
             return None
 
     def _try_advance(self, pair, now_ms, current):

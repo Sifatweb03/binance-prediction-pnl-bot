@@ -1182,7 +1182,11 @@ function renderBot(st) {
         + '<span class="amt ' + (r.pnl >= 0 ? "green" : "red") + '">'
         + money(r.pnl) + "</span></div>").join("")
     : '<p class="note">No bot rounds yet. Start Paper to begin.</p>';
-  if (st.last_error) toast("⚠️ " + st.last_error, "error");
+  if (st.last_error && st.last_error !== window._lastErrToast) {
+    window._lastErrToast = st.last_error;
+    toast("⚠️ " + st.last_error, "error");
+  }
+  if (!st.last_error) window._lastErrToast = "";
 }
 async function botAction(path, body, okMsg, soundName) {
   haptic("medium");

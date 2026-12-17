@@ -1984,3 +1984,129 @@ class EnglishOnlyAppTest(unittest.TestCase):
                 text = f.read()
             self.assertEqual(re.findall(r"[\u0980-\u09FF]", text), [],
                              name)
+
+
+class FeedResilienceTest(unittest.TestCase):
+    """2026-12-18 feed ETH1H HTTP 500 (1m limit=780): native
+    interval, retry/backoff, fallback host, stale last-good."""
+
+    class Resp:
+        def __init__(self, status, payload=None, headers=None):
+            self.status_code = status
+            self._payload = payload
+            self.headers = headers or {}
+
+        def json(self):
+            return self._payload
+
+    def _feed(self, responses, clock):
+        from auto_trade import BinanceFeed
+        calls = []
+
+        class Session:
+            def get(self, url, params=None, headers=None, timeout=None):
+                calls.append((url, dict(params or {})))
+                r = responses.pop(0)
+                if isinstance(r, Exception):
+                    raise r
+                return r
+
+        sleeps = []
+        feed = BinanceFeed(session=Session(),
+                           sleep_fn=sleeps.append,
+                           now_fn=lambda: clock[0])
+        return feed, calls, sleeps, self.Resp
+
+    def _rows(self, base, tf_ms, n, colour="green"):
+        rows = []
+        for i in range(n):
+            o, c = (100.0, 101.0) if colour == "green" else (101.0, 100.0)
+            rows.append([base + i * tf_ms, str(o), "0", "0", str(c)])
+        return rows
+
+    def test_native_interval_small_request(self):
+        base = 1_700_000_100_000 - (1_700_000_100_000 % 3_600_000)
+        clock = [base / 1000 + 13 * 3600 + 60]
+        rows = self._rows(base, 3_600_000, 14)  # 13 closed + current
+        Resp = self.Resp
+        feed, calls, sleeps, _ = self._feed([Resp(200, rows)], clock)
+        out = feed.closed_candles("ETHUSDT", 3600)
+        self.assertEqual(len(out), 12)
+        self.assertEqual(calls[0][1]["interval"], "1h")
+        self.assertEqual(calls[0][1]["limit"], 13)  # not 780
+        self.assertEqual(out[-1]["colour"], "green")
+
+    def test_500_retry_then_success_same_host(self):
+        base = 1_700_000_100_000 - (1_700_000_100_000 % 300_000)
+        clock = [base / 1000 + 13 * 300 + 10]
+        rows = self._rows(base, 300_000, 14, "red")
+        Resp = self.Resp
+        feed, calls, sleeps, _ = self._feed(
+            [Resp(500), Resp(200, rows)], clock)
+        out = feed.closed_candles("BTCUSDT", 300)
+        self.assertEqual(out[-1]["colour"], "red")
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all("api.binance.com" in u for u, _ in calls))
+        self.assertEqual(sleeps, [0.5])
+
+    def test_500s_fall_back_to_vision_host(self):
+        base = 1_700_000_100_000 - (1_700_000_100_000 % 900_000)
+        clock = [base / 1000 + 13 * 900 + 10]
+        rows = self._rows(base, 900_000, 14)
+        Resp = self.Resp
+        feed, calls, sleeps, _ = self._feed(
+            [Resp(500), Resp(503), Resp(200, rows)], clock)
+        out = feed.closed_candles("ETHUSDT", 900)
+        self.assertEqual(len(out), 12)
+        self.assertIn("data-api.binance.vision", calls[2][0])
+        self.assertEqual(calls[2][1]["interval"], "15m")
+
+    def test_429_retry_after_honoured(self):
+        base = 1_700_000_100_000 - (1_700_000_100_000 % 300_000)
+        clock = [base / 1000 + 13 * 300 + 10]
+        rows = self._rows(base, 300_000, 14)
+        Resp = self.Resp
+        feed, calls, sleeps, _ = self._feed(
+            [Resp(429, headers={"Retry-After": "2"}),
+             Resp(200, rows)], clock)
+        feed.closed_candles("BTCUSDT", 300)
+        self.assertEqual(sleeps, [2.0])
+
+    def test_stale_last_good_served_on_outage(self):
+        from auto_trade import FeedError
+        base = 1_700_000_100_000 - (1_700_000_100_000 % 3_600_000)
+        clock = [base / 1000 + 13 * 3600 + 60]
+        rows = self._rows(base, 3_600_000, 14)
+        Resp = self.Resp
+        feed, calls, sleeps, _ = self._feed(
+            [Resp(200, rows)] + [Resp(500)] * 12, clock)
+        good = feed.closed_candles("ETHUSDT", 3600)
+        clock[0] += 120  # past fresh cache, feed now down
+        stale = feed.closed_candles("ETHUSDT", 3600)
+        self.assertEqual(stale, good)
+        # Failure cooldown: immediate re-call does not refetch.
+        n_calls = len(calls)
+        self.assertEqual(feed.closed_candles("ETHUSDT", 3600), good)
+        self.assertEqual(len(calls), n_calls)
+        # Long outage: stale expires -> concise error, no URL.
+        clock[0] += 3600
+        with self.assertRaises(FeedError) as ctx:
+            feed.closed_candles("ETHUSDT", 3600)
+        self.assertNotIn("http", str(ctx.exception))
+
+    def test_current_candle_native_and_stale_bucket_guard(self):
+        from auto_trade import FeedError
+        base = 1_700_000_100_000 - (1_700_000_100_000 % 900_000)
+        clock = [(base + 14 * 900_000 + 60_000) / 1000]
+        rows = self._rows(base, 900_000, 15)
+        Resp = self.Resp
+        feed, calls, sleeps, _ = self._feed(
+            [Resp(200, rows)] + [Resp(500)] * 12, clock)
+        cur = feed.current_candle("ETHUSDT", 900)
+        self.assertEqual(cur["start_ms"], base + 14 * 900_000)
+        self.assertEqual(calls[0][1]["limit"], 2)
+        clock[0] += 30  # same bucket, feed down -> stale current
+        self.assertEqual(feed.current_candle("ETHUSDT", 900), cur)
+        clock[0] += 900  # next bucket: stale must not be served
+        with self.assertRaises(FeedError):
+            feed.current_candle("ETHUSDT", 900)

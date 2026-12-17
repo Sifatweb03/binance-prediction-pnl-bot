@@ -138,6 +138,11 @@ note থাকে, round চলতে থাকে।
 spot/Yahoo fallback — status-এ `feed_source` দেখায় কোনটা চলছে।
 Restart/Start/pair ON-এর পর history শুধু sync হয়, পুরনো candle
 দিয়ে signal fire হয় না — নতুন candle close হলেই কেবল signal।
+**Feed resilience (2026-12-18):** candle native interval-এ আসে
+(5m/15m/1h, মাত্র ~13 row — আগের 1m grouping-এ 1H-তে 780 row চেয়ে
+HTTP 500 হচ্ছিল)। 5xx/429-এ backoff সহ retry, তারপর fallback host
+`data-api.binance.vision`; feed down থাকলে last-good candle কিছুক্ষণ
+serve হয়, error toast একবারই দেখায় (spam না)।
 **Quote sanity:** payout 10x-এর বেশি / 1x-এর কম হলে বা averagePrice-এর সাথে না মিললে quote বাতিল (ভুল/expired market ধরে নিয়ে) — পরের candidate / fresh re-search হয়, order হয় না; UNFILLED reason-এ market title + window + quote detail থাকে। Market window candle-এর সাথে exact মিলতে হয়।
 
 - App-এর **🤖 Bot Trade** tab থেকে **▶ Start Paper / ⏹ Stop**, pair
