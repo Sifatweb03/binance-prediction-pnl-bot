@@ -13,6 +13,8 @@ Per-pair breakdown lives in the Telegram text message, not on the card.
 import io
 import os
 import re
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import qrcode
 from PIL import Image, ImageDraw, ImageFont
@@ -30,7 +32,7 @@ GRAY = (146, 154, 165)       # secondary gray (USDT / labels)
 PILL_BORDER = (52, 56, 62)
 QR_URL = "https://www.binance.com"
 
-_RANGE_TITLE = {"1d": "Last 24 Hours", "7d": "Last 7 Days",
+_RANGE_TITLE = {"1d": "Today", "7d": "Last 7 Days",
                 "30d": "Last 30 Days", "all": "All Time"}
 _ASSET_FULL = {"BTC": "Bitcoin", "ETH": "Ethereum", "SOL": "Solana",
                "BNB": "BNB", "XRP": "XRP", "DOGE": "Dogecoin",
@@ -97,6 +99,10 @@ def _watermark(draw):
 
 def _title(summary):
     rng = _RANGE_TITLE.get(summary.get("range", "7d"), "Last 7 Days")
+    if summary.get("range") == "1d" and summary.get("period_start_ms"):
+        day = datetime.fromtimestamp(
+            summary["period_start_ms"] / 1000, ZoneInfo("Asia/Dhaka"))
+        rng = f"Today, {day.strftime('%B')} {day.day}"
     pair = summary.get("pair")
     if not pair:
         return f"Prediction PnL - {rng}"

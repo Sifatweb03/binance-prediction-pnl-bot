@@ -223,5 +223,34 @@ class ApiAuthTest(unittest.TestCase):
             srv.shutdown()
 
 
+class CalendarRangeTest(unittest.TestCase):
+    def test_1d_is_dhaka_calendar_day(self):
+        from datetime import datetime
+        from decimal import Decimal
+        from zoneinfo import ZoneInfo
+        from pnl import aggregate
+        dhaka = ZoneInfo("Asia/Dhaka")
+
+        def ms(y, mo, d, h, mi):
+            return int(datetime(y, mo, d, h, mi, tzinfo=dhaka)
+                       .timestamp() * 1000)
+
+        def pos(settled, pnl):
+            return {"title": "Bitcoin Up or Down", "market_title": "",
+                    "settled_ms": settled, "pnl": Decimal(pnl),
+                    "cost": Decimal(1), "claim": Decimal(1)}
+
+        now = ms(2026, 12, 17, 13, 30)          # today 13:30 Dhaka
+        positions = [pos(ms(2026, 12, 16, 23, 0), "5"),   # yesterday 23:00
+                     pos(ms(2026, 12, 17, 0, 30), "3")]   # today 00:30
+        day = aggregate(positions, "1d", now_ms=now)
+        week = aggregate(positions, "7d", now_ms=now)
+        self.assertEqual(day["total"], Decimal("3"))
+        self.assertEqual(day["count"], 1)
+        self.assertEqual(week["total"], Decimal("8"))
+        self.assertEqual(week["count"], 2)
+        self.assertEqual(day["period_start_ms"], ms(2026, 12, 17, 0, 0))
+
+
 if __name__ == "__main__":
     unittest.main()

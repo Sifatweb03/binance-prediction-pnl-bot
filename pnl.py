@@ -2,11 +2,26 @@
 import re
 import time
 from collections import defaultdict
+from datetime import datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
+DHAKA = ZoneInfo("Asia/Dhaka")
+# Calendar days in Dhaka time, including today:
+# 1d = today 00:00 -> now, 7d = (today-6) 00:00 -> now, etc.
 RANGES = {"1d": 1, "7d": 7, "30d": 30, "all": None}
-RANGE_LABELS = {"1d": "Last 24 hours", "7d": "Last 7 days",
+RANGE_LABELS = {"1d": "Today", "7d": "Last 7 days",
                 "30d": "Last 30 days", "all": "All time"}
+
+
+def range_cutoff_ms(range_key, now_ms):
+    days = RANGES[range_key]
+    if days is None:
+        return 0
+    now_dhaka = datetime.fromtimestamp(now_ms / 1000, DHAKA)
+    start = (now_dhaka.replace(hour=0, minute=0, second=0, microsecond=0)
+             - timedelta(days=days - 1))
+    return int(start.timestamp() * 1000)
 
 # Known up/down assets get a clean pair name, e.g. "BTC 15m Up/Down".
 _ASSETS = ["BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "NVDA", "AAPL",
@@ -44,7 +59,7 @@ def aggregate(positions, range_key, now_ms=None, pair=None):
     """
     now_ms = now_ms or int(time.time() * 1000)
     days = RANGES[range_key]
-    cutoff = 0 if days is None else now_ms - days * 86400_000
+    cutoff = range_cutoff_ms(range_key, now_ms)
     pairs = defaultdict(lambda: {"pnl": Decimal(0), "cost": Decimal(0),
                                   "claim": Decimal(0),
                                   "wins": 0, "losses": 0, "count": 0})
