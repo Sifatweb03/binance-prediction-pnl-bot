@@ -534,12 +534,16 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
                     status = auto.stop()
                 elif url.path == "/api/auto/pairs":
                     status = auto.set_pairs(body.get("pairs_on") or {})
+                elif url.path == "/api/auto/stakes":
+                    status = auto.set_stakes(body.get("pair"),
+                                             body.get("step1"),
+                                             body.get("step2"))
                 else:
                     self._send(404, b"not found", "text/plain")
                     return
                 self._send(200, json.dumps(status).encode(),
                            "application/json")
-            except RuntimeError as e:
+            except (RuntimeError, ValueError) as e:
                 self._send(400, json.dumps({"error": str(e)}).encode(),
                            "application/json")
             except Exception as e:

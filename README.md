@@ -105,13 +105,24 @@ initData যাচাই করে তোমার user id মিললেই da
 
 তোমার আগের bot-এর একই rules। **ON:** **BTC15 (15m, N=2), ETH5 (15m,
 N=5), ETH1H (1h, N=2)**। **OFF** (app থেকে on করা যাবে): **BTC (5m,
-N=4), ETH (15m, N=2), ETH3 (15m, N=3), BTC1H (1h, N=2)** — পরপর Nটা
-একই রঙের candle হলে উল্টো দিকে trade,
-stake **$1, loss হলে $2, তারপর stop** (round-এ সর্বোচ্চ $3 loss),
-payout band 15m-এ 1.85x–3.00x, 1h-এ 1.85x–2.80x।
+N=4), ETH (15m, N=2), ETH3 (15m, N=3), BTC1H (1h, N=2), ETH 5m N=7,
+BTC 5m N=7, NVDA 15m N=5, BTC 1H N=6, ETH 1H N=6** — পরপর Nটা
+একই রঙের candle হলে উল্টো দিকে trade।
+**Stake edit:** প্রতিটা pair-এর step1/step2 stake Bot tab থেকে বদলানো
+যায় (default $1/$2; step1 $0.50–$5, step2 $0.50–$10, step2 >= step1;
+max round loss = step1+step2 pair-এর নিচেই দেখায়)।
+Payout band: **5m-এ 1.70x–2.80x, priority 1.90x+** (প্রথম ২ মিনিট
+শুধু 1.90x বা বেশি, তারপর ৪ মিনিট পর্যন্ত 1.70x থেকে), 15m-এ
+1.85x–3.00x, 1h-এ 1.85x–2.80x। NVDA candle Yahoo Finance থেকে আসে
+(US market খোলা থাকলেই), live market না মিললে skip + reason।
 
 - App-এর **🤖 Bot Trade** tab থেকে **▶ Start Paper / ⏹ Stop**, pair
-  on/off, Bot PnL (today/7d/30d/all, pair অনুযায়ী), recent rounds।
+  on/off (timeframe অনুযায়ী group করা), প্রতিটা pair-এর stake edit,
+  Bot PnL (today/yesterday/7d/30d/all, pair অনুযায়ী), recent rounds।
+- **Yesterday PnL:** Home-এ Yesterday PnL stat card + 1D-এর পাশে
+  **Yday** button (Home/PnL দুটোতেই) — গতকাল রাত ১২টা থেকে রাত
+  ১১:৫৯ (Dhaka) পুরো দিনের after-fee PnL, W-L সহ। Bot-এর /profit
+  keyboard-এও Yesterday button আছে।
 - Bot command: `/autostart` (paper), `/autostop`, `/autostatus`
   (Bot PnL), `/profit` (Prediction PnL — আলাদা হিসাব)।
 - **📸 Bot Trade Card:** Bot tab-এ Live/Paper + 1D/7D/30D/All বেছে

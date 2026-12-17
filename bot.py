@@ -78,8 +78,8 @@ def keyboard(chat_id):
     def rbtn(label, key):
         mark = "• " if key == st["range"] else ""
         return {"text": f"{mark}{label}", "callback_data": f"range:{key}"}
-    rows = [[rbtn("1D", "1d"), rbtn("7D", "7d"),
-             rbtn("30D", "30d"), rbtn("All", "all")]]
+    rows = [[rbtn("1D", "1d"), rbtn("Yesterday", "yesterday"),
+             rbtn("7D", "7d"), rbtn("30D", "30d"), rbtn("All", "all")]]
     pair_btns = [{"text": ("• " if st["pair"] is None else "") + "All Pairs",
                   "callback_data": "pair:all"}]
     for i, name in enumerate(st["pairs"]):

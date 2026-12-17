@@ -170,6 +170,22 @@ background:var(--panel);border:1px solid var(--border);border-radius:17px;color:
 padding:16px 18px;margin-bottom:9px;font-size:16px;font-weight:700;cursor:pointer;
 transition:transform .16s var(--spring),opacity .3s}
 .switch-row:active{transform:scale(.975)}
+.pair-group{color:var(--gray);font-size:12.5px;font-weight:800;letter-spacing:.08em;
+text-transform:uppercase;margin:16px 2px 8px}
+.pair-card{background:var(--panel);border:1px solid var(--border);border-radius:17px;
+padding:13px 16px;margin-bottom:9px;transition:opacity .3s}
+.pair-card.off{opacity:.72}
+.pair-card .top{display:flex;align-items:center;justify-content:space-between;
+font-size:16px;font-weight:700;cursor:pointer}
+.stake-row{display:flex;align-items:center;gap:8px;margin-top:11px;flex-wrap:wrap}
+.stake-row label{color:var(--gray);font-size:12.5px;font-weight:700}
+.stake-row input{width:64px;background:var(--panel2);border:1px solid var(--border);
+color:var(--text);border-radius:10px;padding:8px 9px;font-size:15px;font-weight:700;
+font-variant-numeric:tabular-nums}
+.stake-row .maxloss{color:var(--gray);font-size:12.5px;margin-left:auto}
+.stake-save{background:var(--gold);color:#000;border:0;border-radius:10px;
+padding:9px 14px;font-size:13.5px;font-weight:800;cursor:pointer}
+.stake-save:active{transform:scale(.93)}
 .switch-row.off{opacity:.62}
 .switch{width:52px;height:30px;border-radius:999px;background:rgba(128,128,128,.35);
 position:relative;transition:background .32s;flex:none}
@@ -301,7 +317,7 @@ transition-duration:.01ms!important}}
 <div class="meta" id="homeMeta"></div>
 </div>
 <nav class="seg" id="homeRanges"><span class="thumb"></span>
-<button data-range="1d" class="active">1D</button><button data-range="7d">7D</button>
+<button data-range="1d" class="active">1D</button><button data-range="yesterday">Yday</button><button data-range="7d">7D</button>
 <button data-range="30d">30D</button><button data-range="all">All</button></nav>
 <div class="grid" id="homeStats" style="margin-top:18px"></div>
 <div><h2>Stats · after fees</h2><div class="grid" id="homeExtraStats"></div></div>
@@ -323,7 +339,7 @@ transition-duration:.01ms!important}}
 <section class="view" id="view-pnl"><div class="stagger">
 <div><h1>PnL Breakdown</h1><div class="sub" id="pnlSub">Per-pair profit · tap a pair for detail</div></div>
 <nav class="seg" id="pnlRanges"><span class="thumb"></span>
-<button data-range="1d" class="active">1D</button><button data-range="7d">7D</button>
+<button data-range="1d" class="active">1D</button><button data-range="yesterday">Yday</button><button data-range="7d">7D</button>
 <button data-range="30d">30D</button><button data-range="all">All</button></nav>
 <div class="grid" id="pnlStats"></div>
 <div><h2>Profit by pair</h2><div id="pairs"></div></div>
@@ -389,7 +405,8 @@ the bot. Paper rounds are never added to Prediction PnL.</p></div>
 <div><h2>Bot PnL by pair</h2><div id="botPairPnl"></div></div>
 <div><h2>Recent rounds</h2><div id="botRounds"></div></div>
 <p class="note">Paper is the default. Live starts here with one confirmation —
-real money. Stakes $1/$2, max $3 loss per round. Bot PnL counts only trades
+real money. Stakes are editable per pair (default $1/$2); max loss per
+round = step1 + step2, shown on each pair. Bot PnL counts only trades
 this bot placed; Prediction PnL is account-wide. The two are never added together.</p>
 </div></section>
 
@@ -438,7 +455,9 @@ summary at 12:00 AM Dhaka.</p>
 Prediction PnL: settled-history realized profit, Dhaka calendar days
 (1D = today 12:00 AM – 11:59 PM).<br>
 Bot Trade: BTC15 N=2 · ETH5 N=5 · ETH1H N=2 on; BTC 5m N=4 · ETH N=2 ·
-ETH3 N=3 · BTC1H N=2 off (toggle in Bot tab). $1/$2 stakes.
+ETH3 N=3 · BTC1H N=2 · ETH 5m N=7 · BTC 5m N=7 · NVDA 15m N=5 ·
+BTC 1H N=6 · ETH 1H N=6 off (toggle in Bot tab). Stakes editable per
+pair (default $1/$2). 5m band 1.70–2.80x, priority 1.90x+.
 Bot Trade Card in the Bot tab (or /botcard) shows the bot-ledger result,
 live/paper separate.<br>
 Only you can open this app — Telegram login is verified on every request.
@@ -573,6 +592,7 @@ document.addEventListener("pointerdown", e => {
   playSound("tap");
 }, {passive: true});
 let view = "home", range = "1d", cardRange = "7d";
+let yesterdayData = null;
 let botCardRange = "1d", botCardMode = "live", botCardModeTouched = false;
 let histRange = "1d", histFilter = "all", histOffset = 0;
 let histTotal = 0;
@@ -683,7 +703,10 @@ async function load(force) {
   try {
     const main = fetchProfit(range, force);
     const today = range === "1d" ? main : fetchProfit("1d", force);
-    [data, todayData] = await Promise.all([main, today]);
+    const yday = range === "yesterday" ? main
+      : fetchProfit("yesterday", force);
+    [data, todayData, yesterdayData] = await Promise.all(
+      [main, today, yday]);
     // Each render guarded: one view failing must not blank the others.
     [renderHome, renderPnl].forEach(fn => {
       try { fn(); } catch (e) { console.error(fn.name, e); }
@@ -722,6 +745,11 @@ function renderHome() {
   $("homeStats").innerHTML =
     statCard("Today PnL", money(todayData.total), todayData.count + " settled",
              todayData.total >= 0 ? "green" : "red")
+    + statCard("Yesterday PnL",
+               yesterdayData ? money(yesterdayData.total) : "—",
+               yesterdayData ? yesterdayData.count + " settled · "
+                 + yesterdayData.wins + "W/" + yesterdayData.losses + "L" : "",
+               yesterdayData && yesterdayData.total >= 0 ? "green" : "red")
     + statCard("Win rate", d.win_rate.toFixed(1) + "%", d.wins + "W / " + d.losses + "L")
     + statCard("Trades", d.count, d.label)
     + statCard("Best pair", best ? money(best.pnl) : "—",
@@ -1032,8 +1060,15 @@ function hideBotCard() { botCardUI.hide(); }
 const BOT_PAIRS = {
   BTC15: "BTC15 · 15m N=2", ETH5: "ETH5 · 15m N=5", ETH1H: "ETH1H · 1h N=2",
   BTC: "BTC · 5m N=4", ETH: "ETH · 15m N=2", ETH3: "ETH3 · 15m N=3",
-  BTC1H: "BTC1H · 1h N=2"
+  BTC1H: "BTC1H · 1h N=2",
+  ETH5M7: "ETH 5m N=7", BTC5M7: "BTC 5m N=7", NVDA15: "NVDA 15m N=5",
+  BTC1H6: "BTC 1H N=6", ETH1H6: "ETH 1H N=6"
 };
+const BOT_PAIR_GROUPS = [
+  ["5m · band 1.70–2.80x · priority 1.90x+", ["BTC", "BTC5M7", "ETH5M7"]],
+  ["15m · band 1.85–3.00x", ["BTC15", "ETH5", "ETH", "ETH3", "NVDA15"]],
+  ["1H · band 1.85–2.80x", ["ETH1H", "BTC1H", "BTC1H6", "ETH1H6"]]
+];
 async function botApi(path, body) {
   const r = await api(path, body
     ? {method: "POST", body: JSON.stringify(body)} : {});
@@ -1077,32 +1112,62 @@ function renderBot(st) {
     + " rounds<br>Paper balance <b>$" + st.paper_balance.toFixed(2)
     + "</b> · separate from Prediction PnL";
   $("botGrid").innerHTML = [["Today", bp.windows.today],
+      ["Yesterday", bp.windows.yesterday || 0],
       ["7 days", bp.windows["7d"]], ["30 days", bp.windows["30d"]],
       ["All time", bp.windows.all]].map(([lb, v]) =>
     statCard("Bot PnL · " + lb, money(v), "", v >= 0 ? "green" : "red")).join("");
   $("btnLive").textContent = st.live_available ? "🔴 Live" : "🔒 Live";
   const box = $("botPairs");
   box.innerHTML = "";
-  Object.keys(BOT_PAIRS).forEach((k, i) => {
-    if (!(k in st.pairs_on)) return;
-    const on = !!st.pairs_on[k];
-    const b = document.createElement("button");
-    b.className = "switch-row" + (on ? "" : " off");
-    if (!reduced) b.style.animation = "rise .5s var(--ease) both " + (i * 0.05) + "s";
-    b.innerHTML = "<span>" + BOT_PAIRS[k]
-      + ' <span class="ct" style="color:var(--gray);font-size:12px">'
-      + (on ? "ON" : "OFF") + '</span></span><span class="switch'
-      + (on ? " on" : "") + '"></span>';
-    b.onclick = async () => {
-      haptic("light");
-      const next = Object.assign({}, botState.pairs_on);
-      next[k] = !next[k];
-      try {
-        renderBot(await botApi("/api/auto/pairs", {pairs_on: next}));
-        toast(k + (next[k] ? " ON" : " OFF"), "ok");
-      } catch (e) { toast(e.message, "error"); }
-    };
-    box.appendChild(b);
+  BOT_PAIR_GROUPS.forEach(([groupLabel, keys]) => {
+    const head = document.createElement("div");
+    head.className = "pair-group";
+    head.textContent = groupLabel;
+    box.appendChild(head);
+    keys.forEach(k => {
+      if (!(k in st.pairs_on)) return;
+      const on = !!st.pairs_on[k];
+      const stakes = (st.pair_stakes && st.pair_stakes[k])
+        || {step1: 1, step2: 2, max_loss: 3};
+      const card = document.createElement("div");
+      card.className = "pair-card" + (on ? "" : " off");
+      card.innerHTML = '<div class="top"><span>' + BOT_PAIRS[k]
+        + ' <span class="ct" style="color:var(--gray);font-size:12px">'
+        + (on ? "ON" : "OFF") + '</span></span><span class="switch'
+        + (on ? " on" : "") + '"></span></div>'
+        + '<div class="stake-row"><label>Step 1 $</label>'
+        + '<input type="number" inputmode="decimal" min="0.5" max="5" '
+        + 'step="0.5" value="' + stakes.step1 + '" data-stake1="' + k + '">'
+        + '<label>Step 2 $</label>'
+        + '<input type="number" inputmode="decimal" min="0.5" max="10" '
+        + 'step="0.5" value="' + stakes.step2 + '" data-stake2="' + k + '">'
+        + '<button class="stake-save" data-stakesave="' + k + '">Save</button>'
+        + '<span class="maxloss">max loss $'
+        + Number(stakes.max_loss).toFixed(2) + '</span></div>';
+      card.querySelector(".top").onclick = async () => {
+        haptic("light");
+        const next = Object.assign({}, botState.pairs_on);
+        next[k] = !next[k];
+        try {
+          renderBot(await botApi("/api/auto/pairs", {pairs_on: next}));
+          toast(k + (next[k] ? " ON" : " OFF"), "ok");
+        } catch (e) { toast(e.message, "error"); }
+      };
+      card.querySelector("[data-stakesave]").onclick = async () => {
+        haptic("light");
+        const s1 = parseFloat(
+          card.querySelector("[data-stake1]").value);
+        const s2 = parseFloat(
+          card.querySelector("[data-stake2]").value);
+        try {
+          renderBot(await botApi("/api/auto/stakes",
+            {pair: k, step1: s1, step2: s2}));
+          toast(BOT_PAIRS[k] + " stakes $" + s1 + "/$" + s2
+            + " · max loss $" + (s1 + s2).toFixed(2), "ok");
+        } catch (e) { toast(e.message, "error"); }
+      };
+      box.appendChild(card);
+    });
   });
   $("botPairPnl").innerHTML = Object.keys(BOT_PAIRS)
     .filter(k => bp.per_pair[k])
@@ -1139,8 +1204,8 @@ $("btnPaper").onclick = () =>
 $("btnStop").onclick = () =>
   botAction("/api/auto/stop", {}, "Auto trade stopped ⏹", "botStop");
 $("btnLive").onclick = () => {
-  const msg = "Start LIVE auto trade? Real money. $1/$2 stakes, "
-    + "max $3 loss per round.";
+  const msg = "Start LIVE auto trade? Real money. Per-pair stakes "
+    + "as set in the Bot tab (default $1/$2).";
   const go = () => botAction("/api/auto/start",
     {mode: "live", confirm: true}, "LIVE auto trade started 🔴",
     "liveAlert");

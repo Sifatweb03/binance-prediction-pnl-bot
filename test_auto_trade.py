@@ -321,7 +321,8 @@ class PairSetTest(unittest.TestCase):
         self.assertEqual(
             {k: v for k, v in t.pairs_on.items() if v},
             {"BTC15": True, "ETH5": True, "ETH1H": True})
-        for k in ("BTC", "ETH", "ETH3", "BTC1H"):
+        for k in ("BTC", "ETH", "ETH3", "BTC1H", "ETH5M7", "BTC5M7",
+                  "NVDA15", "BTC1H6", "ETH1H6"):
             self.assertFalse(t.pairs_on[k], k)
 
     def test_pair_configs(self):
@@ -331,9 +332,16 @@ class PairSetTest(unittest.TestCase):
         self.assertEqual((PAIRS["ETH3"]["tf_sec"], PAIRS["ETH3"]["n"]), (900, 3))
         self.assertEqual((PAIRS["BTC1H"]["tf_sec"], PAIRS["BTC1H"]["n"]),
                          (3600, 2))
-        # 5m/15m band rules, 1h band rules
+        # 5m band 1.70-2.80 priority 1.90+ (Sifat 2026-12-17),
+        # 1h band rules unchanged
         self.assertTrue(entry_allowed("BTC", 100, 1.95))
-        self.assertFalse(entry_allowed("BTC", 10, 1.95))
+        self.assertTrue(entry_allowed("BTC", 10, 1.95))   # >=1.90 early
+        self.assertFalse(entry_allowed("BTC", 10, 1.80))  # early <1.90
+        self.assertTrue(entry_allowed("BTC", 150, 1.80))  # after 2 min
+        self.assertTrue(entry_allowed("BTC", 150, 1.70))
+        self.assertFalse(entry_allowed("BTC", 150, 1.69))  # below band
+        self.assertFalse(entry_allowed("BTC", 150, 2.81))  # above band
+        self.assertFalse(entry_allowed("BTC", 241, 1.95))  # window over
         self.assertFalse(entry_allowed("BTC1H", 200, 2.90))
         self.assertTrue(entry_allowed("BTC1H", 200, 2.80))
 
@@ -348,9 +356,13 @@ class PairSetTest(unittest.TestCase):
         self.assertTrue(t.pairs_on["BTC15"])
         self.assertFalse(t.pairs_on["ETH5"])       # preserved
         self.assertTrue(t.pairs_on["ETH1H"])
-        for k in ("BTC", "ETH", "ETH3", "BTC1H"):  # new pairs default OFF
+        for k in ("BTC", "ETH", "ETH3", "BTC1H", "ETH5M7", "BTC5M7",
+                  "NVDA15", "BTC1H6", "ETH1H6"):  # new pairs default OFF
             self.assertFalse(t.pairs_on[k], k)
         self.assertEqual(t.paper_balance, 61.5)
+        # Stakes migrate to $1/$2 defaults for every pair.
+        for k in t.pair_stakes:
+            self.assertEqual(t.pair_stakes[k], {1: 1.0, 2: 2.0}, k)
 
     def test_toggle_off_pair_and_persist(self):
         t = make_trader()
@@ -899,6 +911,176 @@ class StatsCalendarApiTest(unittest.TestCase):
         code, body = self.req("/api/card/date/send",
                               {"date": "2026-12-17"})
         self.assertTrue(json.loads(body)["ok"])
+
+
+
+
+class StakeEditTest(unittest.TestCase):
+    """Per-pair editable stakes (Sifat 2026-12-17)."""
+
+    def test_validate_and_caps(self):
+        from auto_trade import validate_stakes
+        self.assertEqual(validate_stakes(1, 2), (1.0, 2.0))
+        self.assertEqual(validate_stakes(0.5, 10), (0.5, 10.0))
+        self.assertEqual(validate_stakes(5, 5), (5.0, 5.0))
+        for bad in [(0.4, 2), (5.5, 6), (1, 10.5), (2, 1), ("x", 2),
+                    (None, 2)]:
+            with self.assertRaises(ValueError, msg=str(bad)):
+                validate_stakes(*bad)
+
+    def test_set_stakes_persist_and_status(self):
+        t = make_trader()
+        st = t.set_stakes("ETH5M7", 1.5, 3)
+        self.assertEqual(st["pair_stakes"]["ETH5M7"],
+                         {"step1": 1.5, "step2": 3.0, "max_loss": 4.5})
+        # Other pairs untouched.
+        self.assertEqual(st["pair_stakes"]["BTC15"]["step1"], 1.0)
+        t2 = AutoTrader(state_file=t.state_file, notify=lambda x: None)
+        self.assertEqual(t2.pair_stakes["ETH5M7"], {1: 1.5, 2: 3.0})
+        with self.assertRaises(ValueError):
+            t.set_stakes("NOPE", 1, 2)
+        with self.assertRaises(ValueError):
+            t.set_stakes("BTC15", 3, 2)  # step2 < step1
+
+    def test_paper_round_uses_pair_stakes(self):
+        t = make_trader()
+        t.set_stakes("BTC15", 2, 4)
+        t.start_paper()
+        base = 1_700_000_100_000 - (1_700_000_100_000 % TF)
+        # 2 green -> DOWN signal; entry candle green (loss step1),
+        # next green again (loss step2) -> STOP at edited stakes.
+        seq = ["green", "green", "green", "green"]
+        candles = []
+        for i, colour in enumerate(seq):
+            candles.append(candle(base + i * TF, colour))
+            now = base + (i + 1) * TF + 120_000
+            t.tick(now, candles_by_pair={"BTC15": list(candles)})
+        self.assertEqual(len(t.rounds), 1)
+        r = t.rounds[0]
+        self.assertEqual(r["result"], "STOP")
+        self.assertEqual([f["stake"] for f in r["fills"]], [2.0, 4.0])
+        self.assertEqual(r["pnl"], -6.0)
+
+
+class NewPairsTest(unittest.TestCase):
+    """ETH/BTC 5m N=7, NVDA 15m N=5, BTC/ETH 1H N=6 (default OFF)."""
+
+    def test_configs_distinct_keys(self):
+        from auto_trade import PAIRS, pair_label
+        expect = {"ETH5M7": (300, 7, "ETH 5m N=7"),
+                  "BTC5M7": (300, 7, "BTC 5m N=7"),
+                  "NVDA15": (900, 5, "NVDA 15m N=5"),
+                  "BTC1H6": (3600, 6, "BTC 1H N=6"),
+                  "ETH1H6": (3600, 6, "ETH 1H N=6")}
+        for k, (tf, n, label) in expect.items():
+            self.assertEqual((PAIRS[k]["tf_sec"], PAIRS[k]["n"]), (tf, n), k)
+            self.assertFalse(PAIRS[k]["default_on"], k)
+            self.assertEqual(pair_label(k), label)
+        # Existing pairs unchanged and distinct from the new ones.
+        self.assertEqual(PAIRS["BTC"]["n"], 4)
+        self.assertEqual(PAIRS["ETH1H"]["n"], 2)
+        self.assertEqual(PAIRS["BTC1H"]["n"], 2)
+        # 5m band on all 5m pairs, 15m band on NVDA, 1h on 1H6.
+        self.assertEqual(PAIRS["ETH5M7"]["band"], (1.70, 2.80))
+        self.assertEqual(PAIRS["BTC"]["band"], (1.70, 2.80))
+        self.assertEqual(PAIRS["NVDA15"]["band"], (1.85, 3.00))
+        self.assertEqual(PAIRS["BTC1H6"]["band"], (1.85, 2.80))
+
+    def test_5m_priority_reason(self):
+        r = entry_block_reason("ETH5M7", 30, 1.80)
+        self.assertIn("1.90x early rule", r)
+        self.assertIn("below 1.70x band",
+                      entry_block_reason("BTC5M7", 150, 1.60))
+        self.assertEqual(entry_block_reason("BTC5M7", 150, 1.75), "")
+
+    def test_nvda_yahoo_parse_mocked(self):
+        from auto_trade import parse_yahoo_candles
+        base = 1_700_000_100  # epoch sec, 15m aligned-ish
+        base -= base % 900
+        payload = {"chart": {"result": [{
+            "timestamp": [base, base + 900, base + 1800, base + 2700],
+            "indicators": {"quote": [{
+                "open": [100.0, 101.0, None, 102.0],
+                "close": [101.0, 100.5, 101.0, 103.0]}]}}]}}
+        now_ms = (base + 2700) * 1000  # last bar still open
+        out = parse_yahoo_candles(payload, 900, now_ms=now_ms)
+        self.assertEqual(len(out), 2)  # None bar + open bar dropped
+        self.assertEqual(out[0]["colour"], "green")
+        self.assertEqual(out[1]["colour"], "red")
+        self.assertEqual(parse_yahoo_candles({}, 900), [])
+        self.assertEqual(parse_yahoo_candles(None, 900), [])
+
+
+class YesterdayTest(unittest.TestCase):
+    """Yesterday PnL: full Dhaka calendar day before today."""
+
+    def _positions(self):
+        from datetime import datetime, timedelta
+        from decimal import Decimal
+        from zoneinfo import ZoneInfo
+        dhaka = ZoneInfo("Asia/Dhaka")
+        now = datetime(2026, 12, 17, 13, 30, tzinfo=dhaka)
+        def ms(dt):
+            return int(dt.timestamp() * 1000)
+        def pos(pnl, dt):
+            return {"title": "Bitcoin Up or Down - December 16, "
+                    "2:00PM-2:15PM", "market_title": "", "outcome": "Up",
+                    "pnl": Decimal(pnl), "cost": Decimal("10"),
+                    "claim": Decimal("10") + Decimal(pnl),
+                    "settled_ms": ms(dt)}
+        today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        rows = [
+            pos("5", today - timedelta(hours=1)),      # yesterday 23:00
+            pos("-2", today - timedelta(days=1)),      # yesterday 00:00
+            pos("7", today + timedelta(hours=1)),      # today
+            pos("9", today - timedelta(days=1, seconds=1)),  # day before
+        ]
+        return rows, ms(now)
+
+    def test_yesterday_aggregate_bounds(self):
+        from decimal import Decimal
+        from pnl import aggregate
+        rows, now_ms = self._positions()
+        y = aggregate(rows, "yesterday", now_ms=now_ms)
+        self.assertEqual(y["label"], "Yesterday")
+        self.assertEqual(y["total"], Decimal("3"))   # 5 - 2 only
+        self.assertEqual((y["wins"], y["losses"], y["count"]), (1, 1, 2))
+        self.assertTrue(all(b["kind"] == "hour" for b in y["buckets"]))
+        self.assertEqual(y["buckets"][-1]["v"], Decimal("3"))
+        t = aggregate(rows, "1d", now_ms=now_ms)
+        self.assertEqual(t["total"], Decimal("7"))
+
+    def test_yesterday_history_and_bot_windows(self):
+        from pnl import history_rows
+        rows, now_ms = self._positions()
+        h = history_rows(rows, [], range_key="yesterday", now_ms=now_ms)
+        self.assertEqual(h["total"], 2)
+        t = make_trader()
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        dhaka = ZoneInfo("Asia/Dhaka")
+        today = datetime.now(dhaka).replace(
+            hour=0, minute=0, second=0, microsecond=0)
+        t.rounds = [
+            {"id": "a", "pair": "BTC15", "direction": "DOWN",
+             "mode": "paper", "result": "WIN", "pnl": 0.92,
+             "fills": [{"step": 1, "stake": 1.0, "payout": 1.92}],
+             "started_ms": 0,
+             "finished_ms": int((today - timedelta(hours=2))
+                                .timestamp() * 1000)},
+            {"id": "b", "pair": "BTC15", "direction": "DOWN",
+             "mode": "paper", "result": "WIN", "pnl": 0.92,
+             "fills": [{"step": 1, "stake": 1.0, "payout": 1.92}],
+             "started_ms": 0,
+             "finished_ms": int((today + timedelta(hours=1))
+                                .timestamp() * 1000)},
+        ]
+        bp = t.bot_pnl("paper")
+        self.assertEqual(bp["windows"]["yesterday"], 0.92)
+        self.assertEqual(bp["windows"]["today"], 0.92)
+        card = t.bot_card_summary("yesterday", mode="paper")
+        self.assertEqual(card["count"], 1)
+        self.assertEqual(card["label"], "Yesterday")
 
 
 if __name__ == "__main__":

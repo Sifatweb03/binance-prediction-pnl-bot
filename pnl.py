@@ -9,19 +9,33 @@ from zoneinfo import ZoneInfo
 DHAKA = ZoneInfo("Asia/Dhaka")
 # Calendar days in Dhaka time, including today:
 # 1d = today 00:00 -> now, 7d = (today-6) 00:00 -> now, etc.
-RANGES = {"1d": 1, "7d": 7, "30d": 30, "all": None}
-RANGE_LABELS = {"1d": "Today", "7d": "Last 7 days",
-                "30d": "Last 30 days", "all": "All time"}
+RANGES = {"1d": 1, "yesterday": 1, "7d": 7, "30d": 30, "all": None}
+RANGE_LABELS = {"1d": "Today", "yesterday": "Yesterday",
+                "7d": "Last 7 days", "30d": "Last 30 days",
+                "all": "All time"}
+
+
+def range_bounds_ms(range_key, now_ms):
+    """(start_ms, end_ms_exclusive or None) for a Dhaka calendar range.
+
+    1d = today 00:00 -> now; yesterday = yesterday 00:00 -> today
+    00:00 (the full past day, nothing from today); 7d/30d include
+    today; all = everything.
+    """
+    days = RANGES[range_key]
+    if days is None:
+        return 0, None
+    now_dhaka = datetime.fromtimestamp(now_ms / 1000, DHAKA)
+    today = now_dhaka.replace(hour=0, minute=0, second=0, microsecond=0)
+    if range_key == "yesterday":
+        start = today - timedelta(days=1)
+        return int(start.timestamp() * 1000), int(today.timestamp() * 1000)
+    start = today - timedelta(days=days - 1)
+    return int(start.timestamp() * 1000), None
 
 
 def range_cutoff_ms(range_key, now_ms):
-    days = RANGES[range_key]
-    if days is None:
-        return 0
-    now_dhaka = datetime.fromtimestamp(now_ms / 1000, DHAKA)
-    start = (now_dhaka.replace(hour=0, minute=0, second=0, microsecond=0)
-             - timedelta(days=days - 1))
-    return int(start.timestamp() * 1000)
+    return range_bounds_ms(range_key, now_ms)[0]
 
 # Clean pair names, one line per pair: "BTC 15m", "ETH 1H", "NVDA 15m".
 # Binance titles look like "Bitcoin Up or Down - December 13,
@@ -167,7 +181,7 @@ def _bucket_starts(range_key, period_start_ms, now_ms, in_range):
     start = start.replace(hour=0, minute=0, second=0, microsecond=0)
     now = datetime.fromtimestamp(now_ms / 1000, DHAKA)
     starts = []
-    if range_key == "1d":
+    if range_key in ("1d", "yesterday"):
         cur = start
         while cur <= now:
             starts.append(cur)
@@ -263,14 +277,17 @@ def aggregate(positions, range_key, now_ms=None, pair=None):
     """
     now_ms = now_ms or int(time.time() * 1000)
     days = RANGES[range_key]
-    cutoff = range_cutoff_ms(range_key, now_ms)
+    cutoff, end_excl = range_bounds_ms(range_key, now_ms)
+    # Yesterday is a finished day: chart/period end at 23:59:59.999.
+    period_end = end_excl - 1 if end_excl else now_ms
     pairs = defaultdict(lambda: {"pnl": Decimal(0), "cost": Decimal(0),
                                   "claim": Decimal(0),
                                   "wins": 0, "losses": 0, "count": 0})
     total = cost = claim = Decimal(0)
     wins = losses = count = 0
     for p in positions:
-        if p["settled_ms"] and p["settled_ms"] < cutoff:
+        if p["settled_ms"] and (p["settled_ms"] < cutoff or
+                                (end_excl and p["settled_ms"] >= end_excl)):
             continue
         name = pair_name(p["title"], p.get("market_title", ""))
         if pair is not None and name != pair:
@@ -288,10 +305,11 @@ def aggregate(positions, range_key, now_ms=None, pair=None):
     pair_rows.sort(key=lambda r: r["pnl"], reverse=True)
     # Cumulative PnL time series for the card chart + period bounds.
     in_range = [p for p in positions
-                if not (p["settled_ms"] and p["settled_ms"] < cutoff)
+                if not (p["settled_ms"] and (p["settled_ms"] < cutoff or
+                        (end_excl and p["settled_ms"] >= end_excl)))
                 and (pair is None or pair_name(
                     p["title"], p.get("market_title", "")) == pair)]
-    in_range.sort(key=lambda p: p["settled_ms"] or now_ms)
+    in_range.sort(key=lambda p: p["settled_ms"] or period_end)
     period_start = cutoff if days is not None else (
         min((p["settled_ms"] for p in in_range if p["settled_ms"]),
             default=now_ms))
@@ -299,17 +317,17 @@ def aggregate(positions, range_key, now_ms=None, pair=None):
     running = Decimal(0)
     for p in in_range:
         running += p["pnl"]
-        series.append((p["settled_ms"] or now_ms, running))
-    if series[-1][0] < now_ms:
-        series.append((now_ms, running))
+        series.append((p["settled_ms"] or period_end, running))
+    if series[-1][0] < period_end:
+        series.append((period_end, running))
     return {"range": range_key, "label": RANGE_LABELS[range_key],
             "pair": pair,
             "total": total, "cost": cost, "claim": claim,
             "wins": wins, "losses": losses,
             "count": count, "pairs": pair_rows, "series": series,
             "buckets": chart_buckets(in_range, range_key,
-                                     period_start, now_ms),
-            "period_start_ms": period_start, "period_end_ms": now_ms}
+                                     period_start, period_end),
+            "period_start_ms": period_start, "period_end_ms": period_end}
 
 
 def money(value):
@@ -453,10 +471,14 @@ BOT_PAIR_DISPLAY = {
     "BTC15": "BTC 15m", "ETH5": "ETH 15m", "ETH1H": "ETH 1H",
     "BTC": "BTC 5m", "ETH": "ETH 15m", "ETH3": "ETH 15m",
     "BTC1H": "BTC 1H",
+    "ETH5M7": "ETH 5m", "BTC5M7": "BTC 5m", "NVDA15": "NVDA 15m",
+    "BTC1H6": "BTC 1H", "ETH1H6": "ETH 1H",
 }
 _BOT_TF_MS = {"BTC15": 900_000, "ETH5": 900_000, "ETH1H": 3_600_000,
               "BTC": 300_000, "ETH": 900_000, "ETH3": 900_000,
-              "BTC1H": 3_600_000}
+              "BTC1H": 3_600_000,
+              "ETH5M7": 300_000, "BTC5M7": 300_000, "NVDA15": 900_000,
+              "BTC1H6": 3_600_000, "ETH1H6": 3_600_000}
 
 
 def _outcome_label(raw):
@@ -538,12 +560,13 @@ def history_rows(positions, bot_rounds, range_key="1d", filter_key="all",
         range_key = "1d"
     if filter_key not in ("all", "bot", "mine"):
         filter_key = "all"
-    cutoff = range_cutoff_ms(range_key, now_ms)
+    cutoff, end_excl = range_bounds_ms(range_key, now_ms)
     matched = match_bot_positions(positions, bot_rounds)
     rows = []
     for i, p in enumerate(positions):
         settled = p.get("settled_ms") or 0
-        if settled and settled < cutoff:
+        if settled and (settled < cutoff
+                        or (end_excl and settled >= end_excl)):
             continue
         name = pair_name(p["title"], p.get("market_title", ""))
         if pair and name != pair:
@@ -566,7 +589,7 @@ def history_rows(positions, bot_rounds, range_key="1d", filter_key="all",
             if rnd.get("mode") != "paper":
                 continue
             finished = rnd.get("finished_ms") or 0
-            if finished < cutoff:
+            if finished < cutoff or (end_excl and finished >= end_excl):
                 continue
             name = BOT_PAIR_DISPLAY.get(rnd.get("pair"), rnd.get("pair"))
             if pair and name != pair:

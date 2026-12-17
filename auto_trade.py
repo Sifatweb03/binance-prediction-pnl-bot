@@ -9,20 +9,28 @@ Strategy (exact, from his bot v4.18.6):
 - Pairs ON: BTC15 (15m, N=2), ETH5 (15m, N=5), ETH1H (60m, N=2).
 - Pairs OFF (Sifat added back 2026-12-17, default OFF, toggle in app):
   BTC (5m, N=4), ETH (15m, N=2), ETH3 (15m, N=3), BTC1H (60m, N=2).
+- Pairs OFF added 2026-12-17 evening (backtested, default OFF):
+  ETH 5m N=7, BTC 5m N=7, NVDA 15m N=5 (Yahoo feed, US hours),
+  BTC 1H N=6, ETH 1H N=6. Existing pairs remain distinct.
 - N consecutive same-colour closed candles -> trade OPPOSITE next candle.
 - Cooldown: no re-entry in the same run; ends only when a closed candle
   of the opposite colour breaks the run.
-- Stakes: step1 $1, loss -> step2 $2, then stop. Max $3 loss/round.
-  Hard cap $2 per order in code, whatever config says.
-- Payout bands: 15m 1.85x-3.00x, entry retry first 5 min every 10s,
-  first 1.5 min only if payout >= 2.00x; 1h 1.85x-2.80x, retry first
-  10 min every 10s, first 3 min only if >= 2.00x. Same step1+2.
+- Stakes: per-pair editable step1/step2 (default $1/$2, max round
+  loss = step1+step2 shown in app). Validation: $0.50-$5 step1,
+  $0.50-$10 step2, step2 >= step1. Hard caps in code whatever
+  config says. Loss -> step2, then stop.
+- Payout bands: 5m 1.70x-2.80x, priority 1.90x+ (first 2 min only
+  >= 1.90x, then >= 1.70x until 4 min); 15m 1.85x-3.00x, retry
+  first 5 min every 10s, first 1.5 min only >= 2.00x; 1h
+  1.85x-2.80x, retry first 10 min, first 3 min only >= 2.00x.
+  Same step1+2.
 - Return-based PnL: win credits stake x (payout - 1) per filled step.
   Step1 unfilled -> round ends unfilled (no step2, nothing to recover).
   Step2 unfilled -> round books -$1.
 
 Feed: Binance public spot 1m klines (BTCUSDT/ETHUSDT), grouped into
-15m/60m buckets. Candle colour = last 1m close of bucket vs first 1m
+5m/15m/60m buckets; NVDA 15m candles from Yahoo Finance chart API
+(Binance spot has no NVDA; US market hours only, naturally). Candle colour = last 1m close of bucket vs first 1m
 close of bucket (approximation of his bot's 60s-TWAP open/close).
 LIMIT: Binance Prediction resolves on Predict.fun/Chainlink, not on
 this feed. Near-flat candles can disagree (his bot has confirmed false
@@ -43,13 +51,18 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
-HARD_STAKE_CAP = 2.0
-STEP_STAKES = {1: 1.0, 2: 2.0}
+MIN_STAKE = 0.5
+STEP_STAKE_CAPS = {1: 5.0, 2: 10.0}  # hard caps, whatever config says
+DEFAULT_STAKES = {1: 1.0, 2: 2.0}
 PAPER_START_BALANCE = 50.0
 DHAKA = timezone(timedelta(hours=6))
 
-_BAND_15M = {"band": (1.85, 3.00), "retry_sec": 300, "early_sec": 90}
-_BAND_1H = {"band": (1.85, 2.80), "retry_sec": 600, "early_sec": 180}
+_BAND_5M = {"band": (1.70, 2.80), "retry_sec": 240, "early_sec": 120,
+            "early_min_payout": 1.90}
+_BAND_15M = {"band": (1.85, 3.00), "retry_sec": 300, "early_sec": 90,
+             "early_min_payout": 2.00}
+_BAND_1H = {"band": (1.85, 2.80), "retry_sec": 600, "early_sec": 180,
+            "early_min_payout": 2.00}
 PAIRS = {
     # ON by default (Sifat's current set).
     "BTC15": {"asset": "BTC", "symbol": "BTCUSDT", "tf_sec": 900, "n": 2,
@@ -62,10 +75,10 @@ PAIRS = {
               "default_on": True, "title_names": ("ethereum", "eth"),
               **_BAND_1H},
     # OFF by default (added back 2026-12-17; toggle in app to enable).
-    # 5m uses the 15m band rules, per Sifat's spec.
+    # 5m band: 1.70x-2.80x, priority 1.90x+ (Sifat 2026-12-17).
     "BTC": {"asset": "BTC", "symbol": "BTCUSDT", "tf_sec": 300, "n": 4,
             "default_on": False, "title_names": ("bitcoin", "btc"),
-            **_BAND_15M},
+            **_BAND_5M},
     "ETH": {"asset": "ETH", "symbol": "ETHUSDT", "tf_sec": 900, "n": 2,
             "default_on": False, "title_names": ("ethereum", "eth"),
             **_BAND_15M},
@@ -75,7 +88,45 @@ PAIRS = {
     "BTC1H": {"asset": "BTC", "symbol": "BTCUSDT", "tf_sec": 3600, "n": 2,
               "default_on": False, "title_names": ("bitcoin", "btc"),
               **_BAND_1H},
+    # OFF by default (added 2026-12-17 evening after backtests).
+    "ETH5M7": {"asset": "ETH", "symbol": "ETHUSDT", "tf_sec": 300, "n": 7,
+               "default_on": False, "label": "ETH 5m N=7",
+               "title_names": ("ethereum", "eth"), **_BAND_5M},
+    "BTC5M7": {"asset": "BTC", "symbol": "BTCUSDT", "tf_sec": 300, "n": 7,
+               "default_on": False, "label": "BTC 5m N=7",
+               "title_names": ("bitcoin", "btc"), **_BAND_5M},
+    "NVDA15": {"asset": "NVDA", "symbol": "NVDA", "tf_sec": 900, "n": 5,
+               "default_on": False, "label": "NVDA 15m N=5",
+               "title_names": ("nvidia", "nvda"), **_BAND_15M},
+    "BTC1H6": {"asset": "BTC", "symbol": "BTCUSDT", "tf_sec": 3600, "n": 6,
+               "default_on": False, "label": "BTC 1H N=6",
+               "title_names": ("bitcoin", "btc"), **_BAND_1H},
+    "ETH1H6": {"asset": "ETH", "symbol": "ETHUSDT", "tf_sec": 3600, "n": 6,
+               "default_on": False, "label": "ETH 1H N=6",
+               "title_names": ("ethereum", "eth"), **_BAND_1H},
 }
+
+
+def pair_label(pair_key):
+    cfg = PAIRS[pair_key]
+    return cfg.get("label") or f"{pair_key}"
+
+
+def validate_stakes(step1, step2):
+    """Per-pair stake validation. Returns (s1, s2) floats or raises."""
+    try:
+        s1, s2 = float(step1), float(step2)
+    except (TypeError, ValueError):
+        raise ValueError("Stakes must be numbers.")
+    if not (MIN_STAKE <= s1 <= STEP_STAKE_CAPS[1]):
+        raise ValueError(
+            f"Step 1 stake must be ${MIN_STAKE:g}-${STEP_STAKE_CAPS[1]:g}.")
+    if not (MIN_STAKE <= s2 <= STEP_STAKE_CAPS[2]):
+        raise ValueError(
+            f"Step 2 stake must be ${MIN_STAKE:g}-${STEP_STAKE_CAPS[2]:g}.")
+    if s2 < s1:
+        raise ValueError("Step 2 stake must be >= step 1 stake.")
+    return round(s1, 2), round(s2, 2)
 
 
 def entry_allowed(pair_key, elapsed_sec, payout):
@@ -86,7 +137,8 @@ def entry_allowed(pair_key, elapsed_sec, payout):
         return False
     if elapsed_sec > cfg["retry_sec"]:
         return False
-    if elapsed_sec < cfg["early_sec"] and payout < 2.00:
+    if elapsed_sec < cfg["early_sec"] and \
+            payout < cfg.get("early_min_payout", 2.00):
         return False
     return True
 
@@ -104,9 +156,10 @@ def entry_block_reason(pair_key, elapsed_sec, payout):
         return f"payout {payout:.2f}x below {lo:.2f}x band"
     if payout > hi:
         return f"payout {payout:.2f}x above {hi:.2f}x band max"
-    if elapsed_sec < cfg["early_sec"] and payout < 2.00:
+    early_min = cfg.get("early_min_payout", 2.00)
+    if elapsed_sec < cfg["early_sec"] and payout < early_min:
         mins = cfg["early_sec"] / 60
-        return (f"payout {payout:.2f}x below 2.00x early rule "
+        return (f"payout {payout:.2f}x below {early_min:.2f}x early rule "
                 f"(first {mins:g} min)")
     if elapsed_sec > cfg["retry_sec"]:
         return "entry window passed"
@@ -181,8 +234,40 @@ class PairMachine:
             self.run_count = max(self.run_count, self.n)
 
 
+def parse_yahoo_candles(payload, tf_sec=900, now_ms=None):
+    """Closed candles from a Yahoo Finance chart payload (NVDA).
+
+    Pure function, unit-tested with a mocked payload. Bars with
+    missing open/close or still-open bars are dropped, never guessed.
+    """
+    now_ms = now_ms or int(time.time() * 1000)
+    try:
+        result = payload["chart"]["result"][0]
+        stamps = result["timestamp"]
+        quote = result["indicators"]["quote"][0]
+        opens, closes = quote["open"], quote["close"]
+    except (KeyError, IndexError, TypeError):
+        return []
+    out = []
+    for t, o, c in zip(stamps, opens, closes):
+        if o is None or c is None:
+            continue
+        start_ms = int(t) * 1000
+        start_ms -= start_ms % (tf_sec * 1000)
+        if start_ms + tf_sec * 1000 > now_ms:
+            continue  # still open
+        out.append({"start_ms": start_ms, "open_px": float(o),
+                    "close_px": float(c),
+                    "colour": candle_colour(float(o), float(c))})
+    # De-duplicate by bucket, keep the last bar seen for it.
+    dedup = {c["start_ms"]: c for c in out}
+    return [dedup[k] for k in sorted(dedup)]
+
+
 class BinanceFeed:
-    """Closed 15m/60m candles from Binance public 1m spot klines."""
+    """Closed candles: Binance public 1m spot klines grouped into
+    buckets; NVDA from Yahoo Finance 15m bars (no Binance spot NVDA).
+    """
 
     def __init__(self, session=None):
         self.session = session or requests.Session()
@@ -194,6 +279,15 @@ class BinanceFeed:
         hit = self._cache.get((symbol, tf_sec))
         if hit and time.time() - hit[0] < 15:
             return hit[1]
+        if symbol == "NVDA":
+            resp = self.session.get(
+                "https://query1.finance.yahoo.com/v8/finance/chart/NVDA",
+                params={"interval": "15m", "range": "5d"},
+                headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+            resp.raise_for_status()
+            out = parse_yahoo_candles(resp.json(), tf_sec)[-limit_buckets:]
+            self._cache[(symbol, tf_sec)] = (time.time(), out)
+            return out
         minutes = tf_sec // 60
         resp = self.session.get(
             "https://api.binance.com/api/v3/klines",
@@ -222,9 +316,15 @@ class BinanceFeed:
         return out
 
 
-def simulated_payout(round_id):
-    """Deterministic simulated payout inside the band, clearly labelled."""
+def simulated_payout(round_id, pair_key=None):
+    """Deterministic simulated payout inside the band, labelled.
+
+    15m/1h: 1.85x-2.30x as before. 5m: 1.70x-2.30x so paper also
+    exercises the 1.90x priority rule (early entries sometimes wait).
+    """
     h = int(hashlib.sha256(round_id.encode()).hexdigest()[:8], 16)
+    if pair_key and PAIRS[pair_key]["tf_sec"] == 300:
+        return round(1.70 + (h % 61) / 100.0, 2)  # 1.70x - 2.30x
     return round(1.85 + (h % 46) / 100.0, 2)  # 1.85x - 2.30x
 
 
@@ -248,6 +348,9 @@ class AutoTrader:
         # existing toggles and new pairs stay OFF.
         self.pairs_on = {k: bool(cfg["default_on"])
                          for k, cfg in PAIRS.items()}
+        # Per-pair editable stakes; saved state overlays in _load_state,
+        # new pairs migrate to the $1/$2 default.
+        self.pair_stakes = {k: dict(DEFAULT_STAKES) for k in PAIRS}
         self.machines = {k: PairMachine(k) for k in PAIRS}
         self.active = {}       # pair -> round dict awaiting entry/settle
         self.entered = set()   # duplicate-entry guard keys
@@ -284,6 +387,15 @@ class AutoTrader:
             for k, v in (s.get("pairs_on") or {}).items():
                 if k in self.pairs_on:
                     self.pairs_on[k] = bool(v)
+            for k, v in (s.get("pair_stakes") or {}).items():
+                if k in self.pair_stakes and isinstance(v, dict):
+                    try:
+                        s1, s2 = validate_stakes(
+                            v.get("1", v.get("step1", 1.0)),
+                            v.get("2", v.get("step2", 2.0)))
+                        self.pair_stakes[k] = {1: s1, 2: s2}
+                    except ValueError:
+                        pass  # invalid saved stakes -> keep $1/$2
             self._merge_settings(s.get("settings") or {})
             self.daily_report_last_sent = str(
                 s.get("daily_report_last_sent") or "")
@@ -304,6 +416,9 @@ class AutoTrader:
                                sorted(self.finished_rounds)[-2000:],
                            "notified": sorted(self.notified)[-2000:],
                            "pairs_on": self.pairs_on,
+                           "pair_stakes": {
+                               k: {"1": v[1], "2": v[2]}
+                               for k, v in self.pair_stakes.items()},
                            "settings": self.settings,
                            "daily_report_last_sent":
                                self.daily_report_last_sent}, f)
@@ -333,8 +448,8 @@ class AutoTrader:
             self.mode = "live"
             self.live_errors = 0
             self._ensure_thread()
-            self._notify_safe("🔴 Auto Trade LIVE started ($1/$2 cap). "
-                        "/autostop to stop.")
+            self._notify_safe("🔴 Auto Trade LIVE started "
+                        "(per-pair stakes). /autostop to stop.")
             return self.status()
 
     def stop(self, reason=""):
@@ -358,6 +473,20 @@ class AutoTrader:
                     self.pairs_on[k] = bool(v)
             self._save_state()
             return self.status()
+
+    def set_stakes(self, pair, step1, step2):
+        """Edit one pair's stakes. Raises ValueError on bad input."""
+        with self.lock:
+            if pair not in self.pair_stakes:
+                raise ValueError(f"Unknown pair {pair}.")
+            s1, s2 = validate_stakes(step1, step2)
+            self.pair_stakes[pair] = {1: s1, 2: s2}
+            self._save_state()
+            return self.status()
+
+    def stake_for(self, pair, step):
+        stake = self.pair_stakes[pair][step]
+        return min(stake, STEP_STAKE_CAPS[step])
 
     def _merge_settings(self, new):
         for k, v in (new or {}).items():
@@ -508,7 +637,7 @@ class AutoTrader:
                 self._finish_round(pair, rnd, filled=False,
                                    last_colour=rnd["run_colour"])
             return
-        stake = min(STEP_STAKES[rnd["step"]], HARD_STAKE_CAP)
+        stake = self.stake_for(pair, rnd["step"])
         guard = f"{rnd['id']}-s{rnd['step']}"
         if guard in self.entered:
             return
@@ -542,7 +671,7 @@ class AutoTrader:
         self._notify_safe(
             f"{'🔴 LIVE trade' if rnd['mode'] == 'live' else '📄 Paper trade'}"
             f" · {pair} {rnd['direction'].title()}"
-            f" · step {rnd['step']} · ${stake:.0f}"
+            f" · step {rnd['step']} · ${stake:g}"
             f" @ {fill['payout']:.2f}x · {now_dhaka} Dhaka"
             f"{' (simulated payout)' if fill.get('simulated') else ''}",
             mode=rnd["mode"])
@@ -567,7 +696,7 @@ class AutoTrader:
             except Exception as e:
                 self.last_error = f"paper quote {pair}: {e}"
                 # fall through to simulated, labelled as such
-        payout = simulated_payout(f"{rnd['id']}-s{rnd['step']}")
+        payout = simulated_payout(f"{rnd['id']}-s{rnd['step']}", pair)
         if not entry_allowed(pair, elapsed, payout):
             rnd["last_payout"] = payout
             rnd["unfilled_reason"] = entry_block_reason(
@@ -579,7 +708,7 @@ class AutoTrader:
     def _live_entry(self, pair, rnd, stake, elapsed):
         if self.demo:
             raise RuntimeError("demo mode; refusing live order")
-        if stake > HARD_STAKE_CAP:
+        if stake > STEP_STAKE_CAPS[rnd["step"]]:
             raise RuntimeError("stake above hard cap; refusing")
         if not self.live_client_factory:
             raise RuntimeError("live client not configured")
@@ -643,7 +772,7 @@ class AutoTrader:
         if result is None:
             result = "UNFILLED" if not filled else "DONE"
             if not filled and rnd["step"] == 2 and rnd["fills"]:
-                result = "STEP2_UNFILLED"  # pnl already carries -$1
+                result = "STEP2_UNFILLED"  # pnl already carries step1 loss
         reason = ""
         if result in ("UNFILLED", "STEP2_UNFILLED"):
             reason = (rnd.get("unfilled_reason")
@@ -682,16 +811,20 @@ class AutoTrader:
     def bot_pnl(self, mode=None):
         # Dhaka calendar days, same as Prediction PnL ranges:
         # today = today 00:00, 7d = (today-6) 00:00, 30d = (today-29).
-        from pnl import range_cutoff_ms
+        from pnl import range_bounds_ms, range_cutoff_ms
         now_ms = int(time.time() * 1000)
-        windows = {"today": range_cutoff_ms("1d", now_ms),
-                   "7d": range_cutoff_ms("7d", now_ms),
-                   "30d": range_cutoff_ms("30d", now_ms),
-                   "all": 0}
+        y_start, y_end = range_bounds_ms("yesterday", now_ms)
+        windows = {"today": (range_cutoff_ms("1d", now_ms), None),
+                   "yesterday": (y_start, y_end),
+                   "7d": (range_cutoff_ms("7d", now_ms), None),
+                   "30d": (range_cutoff_ms("30d", now_ms), None),
+                   "all": (0, None)}
         out = {}
-        for name, cutoff in windows.items():
+        for name, (cutoff, end_excl) in windows.items():
             rows = [r for r in self.rounds
                     if r["finished_ms"] >= cutoff
+                    and (end_excl is None
+                         or r["finished_ms"] < end_excl)
                     and (mode is None or r["mode"] == mode)]
             out[name] = round(sum(r["pnl"] for r in rows), 2)
         per_pair = {}
@@ -725,18 +858,20 @@ class AutoTrader:
         period bounds for the date-range title, and the mode used.
         """
         from decimal import Decimal
-        from pnl import RANGE_LABELS, range_cutoff_ms
+        from pnl import RANGE_LABELS, range_bounds_ms
         if range_key not in RANGE_LABELS:
             range_key = "1d"
         if mode not in ("live", "paper"):
             mode = ("live" if any(r["mode"] == "live" for r in self.rounds)
                     else "paper")
         now_ms = now_ms or int(time.time() * 1000)
-        cutoff = range_cutoff_ms(range_key, now_ms)
+        cutoff, end_excl = range_bounds_ms(range_key, now_ms)
         with self.lock:
             rows = [r for r in self.rounds
                     if r["mode"] == mode
-                    and r.get("finished_ms", 0) >= cutoff]
+                    and r.get("finished_ms", 0) >= cutoff
+                    and (end_excl is None
+                         or r.get("finished_ms", 0) < end_excl)]
         total = Decimal(0)
         staked = Decimal(0)
         wins = losses = count = 0
@@ -764,7 +899,7 @@ class AutoTrader:
                 "mode": mode, "total": total, "cost": staked,
                 "claim": staked + total, "wins": wins, "losses": losses,
                 "count": count, "period_start_ms": period_start,
-                "period_end_ms": now_ms}
+                "period_end_ms": (end_excl - 1 if end_excl else now_ms)}
 
     def status(self):
         with self.lock:
@@ -775,6 +910,18 @@ class AutoTrader:
                                  "live": "Live Running"}[self.mode],
                 "live_available": self.live_available(),
                 "pairs_on": dict(self.pairs_on),
+                "pair_stakes": {
+                    k: {"step1": v[1], "step2": v[2],
+                        "max_loss": round(v[1] + v[2], 2)}
+                    for k, v in self.pair_stakes.items()},
+                "pairs_meta": {
+                    k: {"label": pair_label(k), "asset": c["asset"],
+                        "tf_sec": c["tf_sec"], "n": c["n"],
+                        "band": list(c["band"]),
+                        "early_min_payout": c.get("early_min_payout", 2.0),
+                        "retry_sec": c["retry_sec"],
+                        "early_sec": c["early_sec"]}
+                    for k, c in PAIRS.items()},
                 "paper_balance": round(self.paper_balance, 2),
                 "bot_pnl_paper": self.bot_pnl("paper"),
                 "bot_pnl_live": self.bot_pnl("live"),
