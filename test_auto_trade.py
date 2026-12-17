@@ -2410,3 +2410,136 @@ class HealthzTest(unittest.TestCase):
                     "stake", "token", "secret", "api_key", "user_id",
                     "chat_id", "allowed"):
             self.assertNotIn(bad, raw.lower(), bad)
+
+
+class AdvanceNextCandleMatchingTest(unittest.TestCase):
+    """2026-12-18 00:59 ETH: certainty 1.0096 but next-candle
+    (01:00-01:15 Dhaka) market window 0 of 4 open ETH markets."""
+
+    # 01:15 Dhaka Dec 18 = 19:15 UTC Dec 17 = 2:15PM ET Dec 17.
+    END = 1797534900000
+
+    def _topic(self, title, token="eth15", **market_kw):
+        m = {"title": title, "tradingStatus": "OPEN",
+             "outcomes": [{"name": "Up", "tokenId": token},
+                          {"name": "Down", "tokenId": token + "-d"}]}
+        m.update(market_kw)
+        return {"marketTopicTitle": title, "markets": [m]}
+
+    def test_title_variants_match_next_candle(self):
+        from binance_client import find_market_candidates
+        from auto_trade import PAIRS
+        titles = [
+            "Ethereum Up or Down - December 17, 2:00PM-2:15PM ET",
+            # Bare title, no suffix: ET interpretation must match.
+            "Ethereum Up or Down - December 17, 2:00PM-2:15PM",
+            "Ethereum Up or Down - December 17, 19:00-19:15 UTC",
+            "Ethereum Up or Down - December 18, 1:00AM-1:15AM UTC+6",
+            # Bare Dhaka-local title.
+            "Ethereum Up or Down - December 18, 1:00AM-1:15AM",
+            "ETH Up or Down 15m - 2026-12-17 19:00-19:15 UTC",
+            "Ethereum Up or Down - 18 December 2026, "
+            "1:00AM-1:15AM Dhaka",
+            "Ethereum Up or Down - Dec 17, 2026 2:00-2:15PM ET",
+        ]
+        for title in titles:
+            cands, dbg = find_market_candidates(
+                [self._topic(title)], PAIRS["ETH"], "DOWN", self.END)
+            self.assertEqual(len(cands), 1, (title, dbg))
+            self.assertEqual(cands[0][2], "eth15-d")
+
+    def test_midnight_rollover_and_iso_fields(self):
+        from binance_client import find_market_candidates, \
+            parse_title_windows
+        from auto_trade import PAIRS
+        # Dec 17 11:45PM-12:00AM ET ends Dec 18 05:00 UTC.
+        end = 1797570000000
+        self.assertEqual(
+            parse_title_windows(
+                "Ethereum Up or Down - December 17, "
+                "11:45PM-12:00AM ET", end),
+            [(end - 900_000, end)])
+        # ISO string epoch fields (no title window needed).
+        topic = self._topic(
+            "Ethereum Up or Down",
+            startTime="2026-12-18T01:00:00+06:00",
+            endTime="2026-12-18T01:15:00+06:00")
+        cands, dbg = find_market_candidates(
+            [topic], PAIRS["ETH"], "DOWN", self.END)
+        self.assertEqual(len(cands), 1, dbg)
+
+    def test_no_match_reason_lists_open_titles(self):
+        from binance_client import BinancePredictionClient
+        c = BinancePredictionClient.__new__(BinancePredictionClient)
+        topics = [self._topic(
+            "Ethereum Up or Down - December 17, 1:45PM-2:00PM ET",
+            "eth-prev")]
+        c._market_topics = lambda asset: topics
+        c._wallet_info = lambda: {"walletAddress": "0xabc",
+                                  "walletId": "1"}
+        q = c.quote_for("ETH", "DOWN", 1, self.END,
+                        now_ms=self.END - 60_000)
+        self.assertIsNone(q)
+        self.assertIn("window 0", c.last_market_reason)
+        self.assertIn("titles:", c.last_market_reason)
+        self.assertIn("1:45PM-2:00PM", c.last_market_reason)
+
+    def test_fresh_retry_finds_late_listed_market(self):
+        from binance_client import BinancePredictionClient
+        c = BinancePredictionClient.__new__(BinancePredictionClient)
+        seq = [[self._topic(
+                    "Ethereum Up or Down - December 17, "
+                    "1:45PM-2:00PM ET", "eth-prev")],
+               [self._topic(
+                    "Ethereum Up or Down - December 17, "
+                    "2:00PM-2:15PM ET", "eth-next")]]
+        calls = []
+
+        def topics(asset):
+            calls.append(asset)
+            return seq[min(len(calls) - 1, 1)]
+        c._market_topics = topics
+        c._topics_cache = {"ETH": (0, seq[0])}
+        c._wallet_info = lambda: {"walletAddress": "0xabc",
+                                  "walletId": "1"}
+        wei = 10 ** 18
+        c._signed_request = lambda m, p, params=None: {
+            "quoteId": "q1", "amountIn": str(wei),
+            "amountOut": str(int(2.04 * wei)), "feeAmount": "0",
+            "averagePrice": 1 / 2.04}
+        q = c.quote_for("ETH", "DOWN", 1, self.END,
+                        now_ms=self.END - 960_000, fresh_retry=True)
+        self.assertIsNotNone(q)
+        self.assertEqual(q["token_id"], "eth-next-d")
+        self.assertEqual(len(calls), 2)  # fresh re-search happened
+        self.assertNotIn("ETH", c._topics_cache)
+
+    def test_advance_retries_until_market_lists(self):
+        # Certainty proven tick 1, next-candle quote missing;
+        # tick 2 (5s later, still before candle start) it lists.
+        os.environ["PAPER_USE_QUOTES"] = "1"
+        try:
+            client = _AdvanceQuoteClient(same_payout=1.0096,
+                                         next_payout=None)
+            t = make_trader(live_client_factory=lambda: client)
+            helper = AdvanceEntryTest()
+            entry = helper.find_entry("BTC15", TF, lambda p: True)
+            closed = helper.drive_advance(t, entry)
+            self.assertNotIn("BTC15", t.active)
+            self.assertEqual(t.last_advance["decision"],
+                             "entry_skipped")
+            client.next_payout = 2.10
+            current = {"start_ms": entry - TF, "open_px": 100.0,
+                       "close_px": 100.3}
+            t.tick(entry - 25_000,
+                   candles_by_pair={"BTC15": closed},
+                   current_by_pair={"BTC15": current})
+            self.assertIn("BTC15", t.active)
+            self.assertTrue(t.active["BTC15"].get("advance"))
+            self.assertEqual(t.last_advance["decision"], "fired")
+            # Certainty quoted once, entry retried.
+            certainty_calls = [c for c in client.calls if c[3]]
+            self.assertEqual(len(certainty_calls), 1)
+            t.stop()
+        finally:
+            os.environ.pop("PAPER_USE_QUOTES", None)

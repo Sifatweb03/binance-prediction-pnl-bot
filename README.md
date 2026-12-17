@@ -276,3 +276,11 @@ Binance key লাগবে না। Card-এর look দেখার জন্
   `POST .../trade/place-order-bundle` (MARKET=FOK, LIMIT=GTC,
   SAS authorization লাগে), `GET .../order/history`
 - Security type: `PREDICTION_TRADE`
+- Advance next-candle matching (2026-12-18): title windows parse
+  ET/UTC/UTC+6/Dhaka, 24h times, bare titles (UTC+ET+Dhaka
+  variants, exact-window match decides), midnight rollover and
+  ISO epoch fields. Advance/early entry does one fresh market
+  re-search if the next-candle market lists late, and advance
+  retries every tick (~5s) until candle start with certainty
+  cached; no-match reasons in /healthz list sanitized open
+  candidate titles.

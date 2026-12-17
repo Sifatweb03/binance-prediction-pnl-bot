@@ -745,6 +745,10 @@ class AutoTrader:
         # /healthz diagnosis without Telegram (no stakes/secrets).
         self.last_advance = None
         self.advance_by_pair = {}
+        # Advance retry: certainty result cached per current candle
+        # so tick retries (every ~5s until candle start) re-try the
+        # next-candle market search without re-quoting certainty.
+        self._advance_certainty = {}
         self._client_cache = None
         # User settings (persisted): daily midnight report ON by
         # default; paper trade notifications OFF (spam), live trade
@@ -1113,7 +1117,7 @@ class AutoTrader:
                 if certainty and certainty.get("price") else None),
             "source": (certainty or {}).get("source"),
             "decision": decision,
-            "reason": str(reason)[:180],
+            "reason": str(reason)[:320],
         }
         self.last_advance = entry
         self.advance_by_pair[pair] = entry
@@ -1160,6 +1164,16 @@ class AutoTrader:
         # $0.01 quotes, then reads the market outcome price.
         client = self._client()
         end_ms = current["start_ms"] + cfg["tf_sec"] * 1000
+        cached = self._advance_certainty.get(pair)
+        if cached and cached[0] == end_ms and cached[1]:
+            # Certainty already proven for this candle; a previous
+            # tick skipped only because the next-candle market was
+            # not listed/matched yet. Retry entry (fresh market
+            # search in _live_entry) every tick until candle start,
+            # then normal entry takes over.
+            certainty = cached[1]
+            return self._advance_entry(pair, cfg, current, now_ms,
+                                       direction, same_dir, certainty)
         try:
             if hasattr(client, "certainty_payout"):
                 certainty = client.certainty_payout(
@@ -1194,6 +1208,16 @@ class AutoTrader:
                 certainty=certainty,
                 reason=f"same-direction payout {same_payout:.4f}x")
             return  # >1.01x: not ~99% certain, no advance
+        self._advance_certainty[pair] = (end_ms, certainty)
+        return self._advance_entry(pair, cfg, current, now_ms,
+                                   direction, same_dir, certainty)
+
+    def _advance_entry(self, pair, cfg, current, now_ms, direction,
+                       same_dir, certainty):
+        """Place advance step 1 for next candle; on market-not-found
+        the round is NOT committed and _try_advance retries on the
+        next tick (~5s) until the candle starts."""
+        same_payout = certainty["payout"]
         entry_start = current["start_ms"] + cfg["tf_sec"] * 1000
         rnd = {"id": f"{pair}-{entry_start}", "pair": pair,
                "direction": direction,
@@ -1412,7 +1436,16 @@ class AutoTrader:
             raise RuntimeError("live client not configured")
         client = self._client()
         end_ms = rnd["candle_start_ms"] + PAIRS[pair]["tf_sec"] * 1000
-        q = client.quote_for(pair, rnd["direction"], stake, end_ms)
+        # Advance / first seconds of a candle: next-candle market
+        # may list late, so quote_for does one fresh re-search
+        # (bypassing topics cache) if the first search finds none.
+        fresh = bool(rnd.get("advance")) or elapsed < 30
+        try:
+            q = client.quote_for(pair, rnd["direction"], stake,
+                                 end_ms, fresh_retry=fresh)
+        except TypeError:
+            q = client.quote_for(pair, rnd["direction"], stake,
+                                 end_ms)
         if q is None:
             # market not found/ambiguous: skip, never guess.
             # This is an error (not a normal band UNFILLED), so it

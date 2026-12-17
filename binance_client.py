@@ -268,14 +268,14 @@ def _topics_from(data):
 
 def _market_topics(self, asset=None):
     """Topics from keyword search + category lists, deduped, cached
-    20s per asset (entry retries every 10s; do not hammer the API).
+    8s per asset (entry retries every 10s; do not hammer the API).
     Any single source failing is ignored if another succeeds."""
     cache = getattr(self, "_topics_cache", None)
     if cache is None:
         cache = self._topics_cache = {}
     now = time.time()
     hit = cache.get(asset)
-    if hit and now - hit[0] < 20:
+    if hit and now - hit[0] < 8:
         return hit[1]
     topics, seen, errors = [], set(), []
 
@@ -346,6 +346,16 @@ def _title_of(topic, market):
 
 
 def _epoch_ms(v):
+    if isinstance(v, str) and ("T" in v or "-" in v[4:]):
+        # ISO datetime field, e.g. "2026-12-18T01:15:00+06:00" / Z.
+        try:
+            from datetime import datetime, timezone
+            dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return int(dt.timestamp() * 1000)
+        except ValueError:
+            return None
     try:
         v = int(float(v))
     except (TypeError, ValueError):
@@ -370,86 +380,202 @@ _MONTHS = {m: i + 1 for i, m in enumerate(
 _MONTHS.update({m[:3]: n for m, n in list(_MONTHS.items())})
 
 
-def parse_title_window(title, candle_end_ms):
-    """(start_ms, end_ms) from a market title, or (None, None).
+def _title_date(t):
+    """(month, day, year|None, end_index) from a market title.
 
-    Handles "December 17, 12:00PM-12:15PM ET", "2:00AM-2:15AM"
-    (UTC), and hourly "December 17, 4PM ET" (= hour ending 4PM ET).
+    Handles "December 18", "Dec 18, 2026", "18 December 2026",
+    "2026-12-18" and US "12/18/2026". None if no date present.
+    """
+    months = ("january|february|march|april|may|june|july|august|"
+              "september|october|november|december|jan|feb|mar|apr|"
+              "jun|jul|aug|sep|sept|oct|nov|dec")
+    m = _re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", t)
+    if m:
+        return int(m.group(2)), int(m.group(3)), int(m.group(1)), m.end()
+    m = _re.search(rf"({months})\s+(\d{{1,2}})(?!\d)(?:st|nd|rd|th)?"
+                   r"(?:\s*,?\s*(\d{4}))?", t)
+    if m:
+        name = m.group(1)
+        return (_MONTHS.get(name, _MONTHS.get(name[:3])),
+                int(m.group(2)),
+                int(m.group(3)) if m.group(3) else None, m.end())
+    m = _re.search(rf"(?<!\d)(\d{{1,2}})(?:st|nd|rd|th)?\s+({months})"
+                   r"(?:\s*,?\s*(\d{4}))?", t)
+    if m:
+        name = m.group(2)
+        return (_MONTHS.get(name, _MONTHS.get(name[:3])),
+                int(m.group(1)),
+                int(m.group(3)) if m.group(3) else None, m.end())
+    m = _re.search(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b", t)
+    if m and int(m.group(1)) <= 12 and int(m.group(2)) <= 31:
+        year = int(m.group(3)) if m.group(3) else None
+        if year is not None and year < 100:
+            year += 2000
+        return int(m.group(1)), int(m.group(2)), year, m.end()
+    return None
+
+
+def _title_tz(rest):
+    """Timezone(s) named in a title; list because a bare title with
+    no marker is ambiguous (Binance settled titles seen without a
+    suffix) — matcher tries UTC, ET and Dhaka (+6), exact-window
+    rule decides.
+    """
+    from datetime import timezone, timedelta
+    m = _re.search(r"\b(?:utc|gmt)\s*([+-])\s*(\d{1,2})"
+                   r"(?::?(\d{2}))?\b", rest)
+    if m:
+        sign = 1 if m.group(1) == "+" else -1
+        return [timezone(sign * timedelta(
+            hours=int(m.group(2)), minutes=int(m.group(3) or 0)))]
+    if _re.search(r"\b(et|est|edt|eastern)\b", rest):
+        try:
+            from zoneinfo import ZoneInfo
+            return [ZoneInfo("America/New_York")]
+        except Exception:
+            return [timezone(timedelta(hours=-5))]
+    if _re.search(r"\b(utc|gmt|zulu)\b", rest):
+        return [timezone.utc]
+    if "dhaka" in rest:
+        return [timezone(timedelta(hours=6))]
+    try:
+        from zoneinfo import ZoneInfo
+        return [timezone.utc, ZoneInfo("America/New_York"),
+                timezone(timedelta(hours=6))]
+    except Exception:
+        return [timezone.utc, timezone(timedelta(hours=-5)),
+                timezone(timedelta(hours=6))]
+
+
+def parse_title_windows(title, candle_end_ms):
+    """All plausible (start_ms, end_ms) windows from a market title.
+
+    Handles "December 17, 12:00PM-12:15PM ET", 24h
+    "December 18, 01:00-01:15 UTC" / "19:00-19:15", offsets
+    "UTC+6", hourly "December 17, 4PM ET" (= hour ending 4PM),
+    midnight rollover "December 17, 11:45PM-12:00AM ET" (end is
+    Dec 18 00:00), and bare titles with no timezone suffix (UTC
+    and ET variants; caller exact-matches the candle window).
     Year inferred as the one placing the window nearest the candle.
     """
+    from datetime import datetime, timezone, timedelta
     t = title.lower()
-    m = _re.search(r"(january|february|march|april|may|june|july|"
-                   r"august|september|october|november|december|"
-                   r"jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)"
-                   r"\s+(\d{1,2})(?:st|nd|rd|th)?", t)
-    if not m:
-        return None, None
-    month, day = _MONTHS[m.group(1)], int(m.group(2))
-    rest = t[m.end():]
-    tz_name = "America/New_York" if _re.search(r"\bet\b", rest) else "UTC"
-    rng = _re.search(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*[-–—]\s*"
-                     r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)", rest)
+    found = _title_date(t)
+    if not found:
+        return []
+    month, day, year, date_end = found
+    if not month:
+        return []
+    rest = t[date_end:]
+    rng = _re.search(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*[-–—~]\s*"
+                     r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", rest)
     single = None if rng else _re.search(
-        r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", rest)
+        r"(\d{1,2})(?::(\d{2}))\s*(am|pm)?\b"
+        r"|(\d{1,2})\s*(am|pm)\b", rest)
     if not rng and not single:
-        return None, None
+        return []
 
     def hm(h, mi, ap):
-        return int(h) % 12 + (12 if ap == "pm" else 0), int(mi or 0)
+        h = int(h)
+        if ap:
+            if not 1 <= h <= 12:
+                return None
+            h = h % 12 + (12 if ap == "pm" else 0)
+        elif h > 23:
+            return None
+        return h, int(mi or 0)
 
+    crosses_midnight = False
     if rng:
         ap2 = rng.group(6)
         ap1 = rng.group(3) or ap2
-        # "11:45-12:00PM" start is AM; flip if start >= end naively.
         start_hm = hm(rng.group(1), rng.group(2), ap1)
         end_hm = hm(rng.group(4), rng.group(5), ap2)
-        if not rng.group(3) and start_hm >= end_hm:
-            start_hm = hm(rng.group(1), rng.group(2),
-                          "am" if ap2 == "pm" else "pm")
+        if start_hm is None or end_hm is None:
+            return []
+        if not rng.group(3) and ap2 and start_hm >= end_hm:
+            # "11:45-12:00PM" start is AM, not a midnight crossing.
+            alt = hm(rng.group(1), rng.group(2),
+                     "am" if ap2 == "pm" else "pm")
+            if alt is not None and alt < end_hm:
+                start_hm = alt
         span_min = ((end_hm[0] * 60 + end_hm[1])
                     - (start_hm[0] * 60 + start_hm[1])) % (24 * 60)
+        crosses_midnight = end_hm <= start_hm and bool(span_min)
     else:
-        end_hm = hm(single.group(1), single.group(2), single.group(3))
+        if single.group(4) is not None:
+            end_hm = hm(single.group(4), 0, single.group(5))
+        else:
+            end_hm = hm(single.group(1), single.group(2),
+                        single.group(3))
+        if end_hm is None:
+            return []
         start_hm = ((end_hm[0] - 1) % 24, end_hm[1])
         span_min = 60
     if not span_min:
-        return None, None
-    from datetime import datetime, timezone
-    try:
-        from zoneinfo import ZoneInfo
-        tz = ZoneInfo(tz_name)
-    except Exception:
-        tz = timezone.utc
+        return []
     base_year = datetime.fromtimestamp(
         candle_end_ms / 1000, timezone.utc).year
-    best = None
-    for year in (base_year - 1, base_year, base_year + 1):
-        try:
-            end_dt = datetime(year, month, day, end_hm[0], end_hm[1],
-                              tzinfo=tz)
-        except ValueError:
-            continue
-        end_ms = int(end_dt.timestamp() * 1000)
-        if best is None or abs(end_ms - candle_end_ms) < \
-                abs(best - candle_end_ms):
-            best = end_ms
-    if best is None:
-        return None, None
-    return best - span_min * 60_000, best
+    years = (year,) if year else (base_year - 1, base_year,
+                                  base_year + 1)
+    out = []
+    for tz in _title_tz(rest):
+        best = None
+        for y in years:
+            try:
+                end_dt = datetime(y, month, day, end_hm[0],
+                                  end_hm[1], tzinfo=tz)
+            except ValueError:
+                continue
+            if crosses_midnight:
+                # Title date is the start date; end is next day.
+                end_dt += timedelta(days=1)
+            end_ms = int(end_dt.timestamp() * 1000)
+            if best is None or abs(end_ms - candle_end_ms) < \
+                    abs(best - candle_end_ms):
+                best = end_ms
+        if best is not None:
+            window = (best - span_min * 60_000, best)
+            if window not in out:
+                out.append(window)
+    return out
+
+
+def parse_title_window(title, candle_end_ms):
+    """First (start_ms, end_ms) title window, or (None, None)."""
+    windows = parse_title_windows(title, candle_end_ms)
+    return windows[0] if windows else (None, None)
+
+
+def _window_candidates(topic, market, title, candle_end_ms):
+    """Plausible (start, end) windows: epoch/ISO fields first,
+    else every title interpretation (bare titles: UTC + ET)."""
+    end = _field_ms(topic, market,
+                    ("endTime", "endDate", "closeTime", "expiryTime",
+                     "expirationTime", "endTimestamp", "resolveTime",
+                     "end_time", "end_date", "close_time",
+                     "expiry_time", "expiration_time", "end"))
+    start = _field_ms(topic, market,
+                      ("startTime", "startDate", "openTime",
+                       "startTimestamp", "start_time", "start_date",
+                       "open_time", "start"))
+    if end is not None or start is not None:
+        if end is None or start is None:
+            for t_start, t_end in parse_title_windows(
+                    title, candle_end_ms):
+                end = end if end is not None else t_end
+                start = start if start is not None else t_start
+                break
+        return [(start, end)]
+    return parse_title_windows(title, candle_end_ms)
 
 
 def _window_of(topic, market, title, candle_end_ms):
-    end = _field_ms(topic, market,
-                    ("endTime", "endDate", "closeTime", "expiryTime",
-                     "endTimestamp", "resolveTime", "end"))
-    start = _field_ms(topic, market,
-                      ("startTime", "startDate", "openTime",
-                       "startTimestamp", "start"))
-    if end is None or start is None:
-        t_start, t_end = parse_title_window(title, candle_end_ms)
-        end = end if end is not None else t_end
-        start = start if start is not None else t_start
-    return start, end
+    windows = _window_candidates(topic, market, title, candle_end_ms)
+    if not windows:
+        return None, None
+    return min(windows, key=lambda w: abs((w[1] or 0)
+                                          - candle_end_ms))
 
 
 def _duration_ok(topic, market, title, tf_sec, candle_end_ms=0):
@@ -505,20 +631,31 @@ def find_market_candidates(topics, cfg, direction, candle_end_ms):
                        for name in cfg["title_names"]):
                 continue
             dbg["asset"] += 1
-            if len(dbg["titles"]) < 3:
-                dbg["titles"].append(title[:80])
             status = str(m.get("tradingStatus")
                          or t.get("tradingStatus") or "").upper()
             if status != "OPEN":
                 continue
             dbg["open"] += 1
-            start, end = _window_of(t, m, title, candle_end_ms)
+            if len(dbg["titles"]) < 4:
+                clean = _re.sub(r"https?://\S+", "[url]", title)
+                clean = _re.sub(r"\b[A-Za-z0-9+/=_-]{32,}\b",
+                                "[redacted]", clean)
+                dbg["titles"].append(clean[:64])
             # Exact candle window only (5m markets sit 300s apart;
             # a loose tolerance risks matching an expiring candle).
-            if end is None or abs(end - candle_end_ms) > 10_000:
-                continue
-            if start is not None and abs(
-                    start - (candle_end_ms - cfg["tf_sec"] * 1000)) > 60_000:
+            # Bare titles yield UTC + ET variants; one must match.
+            matched = False
+            for start, end in _window_candidates(
+                    t, m, title, candle_end_ms):
+                if end is None or abs(end - candle_end_ms) > 10_000:
+                    continue
+                if start is not None and abs(
+                        start - (candle_end_ms
+                                 - cfg["tf_sec"] * 1000)) > 60_000:
+                    continue
+                matched = True
+                break
+            if not matched:
                 continue
             if not _duration_ok(t, m, title, cfg["tf_sec"],
                                 candle_end_ms):
@@ -776,7 +913,8 @@ def certainty_payout(self, pair_key, direction, stake_usdt,
 
 
 def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
-              now_ms=None, allow_low_payout=False):
+              now_ms=None, allow_low_payout=False,
+              fresh_retry=False):
     """Find the exact market + quote. None = skip (never guess).
 
     Sets self.last_market_reason (short, for UNFILLED notification).
@@ -820,10 +958,16 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
             why = (f"no {cfg['asset']} market for this candle "
                    f"(seen {dbg['seen']}, asset {dbg['asset']}, "
                    f"open {dbg['open']}, window {dbg['window']})")
+            if dbg["titles"]:
+                # Sanitized open-asset titles for /healthz diagnosis
+                # (advance next-candle window parse, 2026-12-18).
+                why += " titles: " + " | ".join(dbg["titles"])
             self.last_market_reason = why
-            print(f"market mapping {pair_key} {direction}: {why}; "
-                  f"titles={dbg['titles']}")
-            if attempt == 0 and last_sanity:
+            print(f"market mapping {pair_key} {direction}: {why}")
+            if attempt == 0 and (last_sanity or fresh_retry):
+                # Next-candle market may list late (advance entry
+                # 2026-12-18 00:59 ETH: window 0 of 4 open); one
+                # fresh re-search bypassing the topics cache.
                 continue
             return None
         sane = []
