@@ -38,21 +38,56 @@ _ASSET_FULL = {"BTC": "Bitcoin", "ETH": "Ethereum", "SOL": "Solana",
                "GOOGL": "Alphabet", "SPX": "S&P 500", "GOLD": "Gold",
                "XAU": "Gold"}
 
-_FONT_DIRS = ["/usr/share/fonts/truetype/noto", "/usr/share/fonts/truetype/dejavu",
+# Bundled fonts FIRST: the Railway container has no system fonts, and
+# falling back to PIL's tiny bitmap default made all card text invisible
+# in production (2026-12-17). Noto Sans (OFL-1.1, see fonts/LICENSE.txt)
+# ships in the repo so rendering is identical everywhere.
+_BUNDLED_FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 "fonts")
+_FONT_DIRS = [_BUNDLED_FONT_DIR,
+              "/usr/share/fonts/truetype/noto", "/usr/share/fonts/truetype/dejavu",
               "/usr/share/fonts/truetype/liberation"]
 _BOLD = ["NotoSans-Bold.ttf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf"]
 _SEMI = ["NotoSans-SemiBold.ttf", "NotoSans-Bold.ttf", "DejaVuSans-Bold.ttf"]
 _MED = ["NotoSans-Medium.ttf", "NotoSans-Regular.ttf", "DejaVuSans.ttf"]
 _REG = ["NotoSans-Regular.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf"]
 
+_FONT_CACHE = {}
+
 
 def _font(names, size):
-    for d in _FONT_DIRS:
+    key = (tuple(names), size)
+    if key in _FONT_CACHE:
+        return _FONT_CACHE[key]
+    font = None
+    # 1) Embedded subset fonts (card_fonts.py) - always present in deploy.
+    try:
+        from card_fonts import font_bytes
+        for n in names:
+            data = font_bytes(n)
+            if data:
+                font = ImageFont.truetype(io.BytesIO(data), size)
+                break
+    except Exception:
+        font = None
+    # 2) Bundled/system font files.
+    for d in _FONT_DIRS if font is None else []:
         for n in names:
             path = os.path.join(d, n)
             if os.path.exists(path):
-                return ImageFont.truetype(path, size)
-    return ImageFont.load_default()
+                font = ImageFont.truetype(path, size)
+                break
+        if font is not None:
+            break
+    if font is None:
+        # Last resort only (bundled fonts missing): sized default, never
+        # the tiny unscaled bitmap font.
+        try:
+            font = ImageFont.load_default(size=size)
+        except TypeError:
+            font = ImageFont.load_default()
+    _FONT_CACHE[key] = font
+    return font
 
 
 def _fit_font(draw, text, names, size, max_w):
@@ -84,11 +119,11 @@ def _binance_mark(draw, x, y, size=56):
 
 def _watermark(draw):
     """Faint dark-gray rotated diamonds scattered like the reference."""
-    shapes = [  # (cx, cy, radius, shade)
-        (820, -60, 300, 15), (1240, 40, 260, 12), (1560, -40, 300, 13),
-        (1010, 300, 190, 10), (1420, 330, 210, 9), (620, 210, 130, 9),
-        (760, 560, 260, 9), (1130, 640, 300, 10), (1520, 700, 240, 9),
-        (420, 820, 220, 9), (900, 900, 260, 9), (1280, 920, 200, 9),
+    shapes = [  # (cx, cy, radius, shade) - keep faint, text must dominate
+        (820, -60, 300, 11), (1240, 40, 260, 9), (1560, -40, 300, 10),
+        (1010, 300, 190, 8), (1420, 330, 210, 7), (620, 210, 130, 7),
+        (760, 560, 260, 7), (1130, 640, 300, 8), (1520, 700, 240, 7),
+        (420, 820, 220, 7), (900, 900, 260, 7), (1280, 920, 200, 7),
     ]
     for cx, cy, r, shade in shapes:
         _diamond(draw, cx, cy, r, (shade, shade + 2, shade + 4))

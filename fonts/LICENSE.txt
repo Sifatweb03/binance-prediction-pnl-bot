@@ -1,0 +1,12 @@
+Noto Sans fonts in this directory are licensed under the SIL Open Font
+License, Version 1.1 (OFL-1.1).
+
+Copyright 2012 Google Inc. All Rights Reserved.
+
+This license is available with a FAQ at:
+https://openfontlicense.org
+
+The fonts may be used, studied, copied, merged, embedded, modified,
+redistributed and sold with any software, provided that any reserved
+names are not used by derivative works, the fonts and derivatives are
+not sold by themselves, and the license is included with redistribution.

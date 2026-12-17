@@ -449,6 +449,28 @@ class CalendarRangeTest(unittest.TestCase):
         self.assertNotIn("BTC", _title(pair_summary))
         self.assertTrue(render_card(pair_summary).startswith(b"\x89PNG"))
 
+    def test_card_uses_bundled_fonts_no_system_fonts(self):
+        # Railway has no system fonts; card must render big text from the
+        # bundled TTFs alone (regression: tiny invisible text 2026-12-17).
+        import pnl_card
+        from card_fonts import font_bytes
+        for name in ("NotoSans-Bold.ttf", "NotoSans-SemiBold.ttf",
+                     "NotoSans-Medium.ttf", "NotoSans-Regular.ttf"):
+            self.assertTrue(font_bytes(name), name)
+        saved_dirs, saved_cache = pnl_card._FONT_DIRS, pnl_card._FONT_CACHE
+        try:
+            pnl_card._FONT_DIRS = []  # simulate Railway: no font files at all
+            pnl_card._FONT_CACHE = {}
+            font = pnl_card._font(pnl_card._SEMI, 138)
+            self.assertEqual(font.size, 138)
+            self.assertIn("Noto Sans", font.getname()[0])
+            from PIL import Image, ImageDraw
+            draw = ImageDraw.Draw(Image.new("RGB", (1600, 920)))
+            # Big total must be hundreds of px wide, not tiny bitmap text.
+            self.assertGreater(draw.textlength("+4.26", font=font), 300)
+        finally:
+            pnl_card._FONT_DIRS, pnl_card._FONT_CACHE = saved_dirs, saved_cache
+
 
 if __name__ == "__main__":
     unittest.main()
