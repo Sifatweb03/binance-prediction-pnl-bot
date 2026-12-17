@@ -10,7 +10,6 @@ import unittest
 import urllib.request
 import urllib.error
 
-os.environ.pop("ALLOW_LIVE", None)
 from auto_trade import AutoTrader, PairMachine, entry_allowed  # noqa: E402
 import webapp  # noqa: E402
 from mock_data import mock_positions  # noqa: E402
@@ -120,32 +119,24 @@ class PaperSimTest(unittest.TestCase):
 
 
 class LiveGateTest(unittest.TestCase):
-    def test_live_locked_without_env(self):
+    def test_live_without_env_with_confirm_works(self):
+        # No ALLOW_LIVE env gate (removed 2026-12-17): confirm is enough.
+        # Mocked: start only flips mode; no real order is placed.
+        t = make_trader()
+        t.start_live(confirm=True)
+        self.assertEqual(t.mode, "live")
+        t.stop()
+
+    def test_live_without_confirm_refused(self):
         t = make_trader()
         with self.assertRaises(RuntimeError):
-            t.start_live(confirm=True)
+            t.start_live(confirm=False)
         self.assertEqual(t.mode, "stopped")
 
-    def test_live_needs_confirm_even_with_env(self):
-        os.environ["ALLOW_LIVE"] = "1"
-        try:
-            t = make_trader()
-            with self.assertRaises(RuntimeError):
-                t.start_live(confirm=False)
-            t.start_live(confirm=True)
-            self.assertEqual(t.mode, "live")
-            t.stop()
-        finally:
-            os.environ.pop("ALLOW_LIVE", None)
-
     def test_demo_never_live(self):
-        os.environ["ALLOW_LIVE"] = "1"
-        try:
-            t = make_trader(demo=True)
-            with self.assertRaises(RuntimeError):
-                t.start_live(confirm=True)
-        finally:
-            os.environ.pop("ALLOW_LIVE", None)
+        t = make_trader(demo=True)
+        with self.assertRaises(RuntimeError):
+            t.start_live(confirm=True)
 
     def test_restart_never_resumes(self):
         t = make_trader()

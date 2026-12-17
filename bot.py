@@ -12,8 +12,8 @@ Env vars (set in Railway Variables, never in chat / code):
                               Mini App button + HTTP server on PORT
 
 /profit reads settled-position history (Prediction PnL, account-wide).
-Auto Trade (Bot PnL, separate ledger) is PAPER by default; live needs
-ALLOW_LIVE=1 in Railway Variables + explicit /autolive confirmation.
+Auto Trade (Bot PnL, separate ledger) is PAPER by default; live
+starts with /autolive + one inline confirmation.
 """
 import os
 import time
@@ -208,11 +208,9 @@ def handle_message(msg):
         tg("sendMessage", json={"chat_id": chat_id, "parse_mode": "HTML",
                                 "text": auto_status_text()})
     elif text.startswith("/autolive"):
-        if not AUTO.allow_live_env():
+        if AUTO.demo:
             tg("sendMessage", json={"chat_id": chat_id, "text":
-                "🔒 Live locked. Set ALLOW_LIVE=1 in Railway Variables "
-                "first (SAS + Prediction Trading permission required). "
-                "Paper: /autostart"})
+                "Live is not available in demo mode. Paper: /autostart"})
         else:
             tg("sendMessage", json={
                 "chat_id": chat_id,

@@ -1,8 +1,9 @@
 """Auto-trade engine: Sifat's Predict.fun bot rules on Binance Prediction.
 
-Approved 2026-12-17. PAPER mode is the default. Live requires BOTH
-ALLOW_LIVE=1 in Railway Variables AND an explicit in-app/bot confirm.
-Live is never enabled by default and never resumes after a restart.
+Approved 2026-12-17. PAPER mode is the default. Live starts directly
+from the Mini App / bot with ONE explicit confirm (Sifat removed the
+Railway env gate 2026-12-17). Live is never enabled by default and
+never resumes after a restart.
 
 Strategy (exact, from his bot v4.18.6):
 - Pairs ON: BTC15 (15m, N=2), ETH5 (15m, N=5), ETH1H (60m, N=2).
@@ -237,8 +238,10 @@ class AutoTrader:
             print("auto state save failed:", e)
 
     # ---------- control ----------
-    def allow_live_env(self):
-        return os.environ.get("ALLOW_LIVE", "") == "1" and not self.demo
+    def live_available(self):
+        # No env gate (removed at Sifat's request): live is available
+        # whenever not in demo mode; one explicit confirm still required.
+        return not self.demo
 
     def start_paper(self):
         with self.lock:
@@ -249,10 +252,8 @@ class AutoTrader:
 
     def start_live(self, confirm=False):
         with self.lock:
-            if not self.allow_live_env():
-                raise RuntimeError(
-                    "Live locked: set ALLOW_LIVE=1 in Railway Variables "
-                    "first (and SAS + Prediction Trading permission).")
+            if self.demo:
+                raise RuntimeError("Live is not available in demo mode.")
             if not confirm:
                 raise RuntimeError("Live needs explicit confirmation.")
             self.mode = "live"
@@ -426,8 +427,8 @@ class AutoTrader:
                 "simulated": True, "source": "simulated"}
 
     def _live_entry(self, pair, rnd, stake, elapsed):
-        if not self.allow_live_env():
-            raise RuntimeError("ALLOW_LIVE not set; refusing live order")
+        if self.demo:
+            raise RuntimeError("demo mode; refusing live order")
         if stake > HARD_STAKE_CAP:
             raise RuntimeError("stake above hard cap; refusing")
         if not self.live_client_factory:
@@ -537,7 +538,7 @@ class AutoTrader:
                 "status_label": {"stopped": "Stopped",
                                  "paper": "Paper Running",
                                  "live": "Live Running"}[self.mode],
-                "allow_live": self.allow_live_env(),
+                "live_available": self.live_available(),
                 "pairs_on": dict(self.pairs_on),
                 "paper_balance": round(self.paper_balance, 2),
                 "bot_pnl_paper": self.bot_pnl("paper"),

@@ -257,8 +257,8 @@
   <h2 style="margin-top:22px">Recent rounds</h2>
   <div id="botRounds"></div>
   <div class="err" id="botErr"></div>
-  <p class="note">Paper is the default. Live needs ALLOW_LIVE=1 in Railway
-  Variables + confirmation here. Stakes $1/$2, max $3 loss per round.
+  <p class="note">Paper is the default. Live starts here with one
+  confirmation — real money. Stakes $1/$2, max $3 loss per round.
   Bot PnL counts only trades this bot placed; Prediction PnL (other tab)
   is account-wide. The two are never added together.</p>
 </div>
@@ -477,8 +477,8 @@ function renderBot(st) {
     '<div class="bot-stat"><div class="lb">Bot PnL · ' + lb + '</div>'
     + '<div class="vl ' + (v >= 0 ? "green" : "red") + '">' + money(v)
     + "</div></div>").join("");
-  $("btnLive").disabled = !st.allow_live;
-  $("btnLive").textContent = st.allow_live ? "🔴 Live" : "🔒 Live";
+  $("btnLive").disabled = !st.live_available;
+  $("btnLive").textContent = st.live_available ? "🔴 Live" : "🔒 Live";
   const names = {BTC15: "BTC15 · 15m N=2", ETH5: "ETH5 · 15m N=5",
                  ETH1H: "ETH1H · 1h N=2"};
   $("botPairs").innerHTML = "";

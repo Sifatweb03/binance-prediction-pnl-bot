@@ -156,8 +156,7 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None):
                 if url.path == "/api/auto/start":
                     mode = body.get("mode", "paper")
                     if mode == "live":
-                        # Two-step in app: Live switch + confirm dialog
-                        # sends confirm:true. Env ALLOW_LIVE also required.
+                        # One confirm dialog in app sends confirm:true.
                         status = auto.start_live(
                             confirm=body.get("confirm") is True)
                     else:

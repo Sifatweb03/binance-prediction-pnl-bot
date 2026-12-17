@@ -32,7 +32,7 @@ UNVERIFIED (flagged, handled defensively):
 
 Settled-history reads are read-only. Live order methods exist at the
 bottom of this file but are only reachable through auto_trade.py
-after ALLOW_LIVE=1 + explicit user confirmation.
+after explicit user confirmation in app/bot.
 """
 import hashlib
 import hmac
@@ -153,7 +153,7 @@ def normalize_position(p):
 
 
 # ---------------------------------------------------------------------------
-# Live execution (code only; gated by auto_trade ALLOW_LIVE + confirm).
+# Live execution (code only; gated by auto_trade confirm).
 #
 # Verified from Binance official connector docs (2026-12-17):
 # - GET  /sapi/v1/w3w/wallet/prediction/market/list

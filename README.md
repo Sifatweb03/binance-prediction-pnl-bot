@@ -110,11 +110,11 @@ payout band 15m-এ 1.85x–3.00x, 1h-এ 1.85x–2.80x।
   (Bot PnL), `/profit` (Prediction PnL — আলাদা হিসাব)।
 - **Paper default।** Paper balance $50 থেকে শুরু, payout simulated
   (label দেওয়া থাকে) — আসল টাকা যায় না।
-- **Live চালু করতে ৩টা লাগবে:** (১) Railway Variables-এ
-  `ALLOW_LIVE=1`, (২) Binance app-এ Prediction Account + SAS
-  authorization + API key-তে Prediction Trading permission,
-  (৩) app-এ 🔴 Live চেপে confirm, অথবা bot-এ `/autolive` দিয়ে confirm।
-  একটা না থাকলে live order যাবে না। Restart/redeploy হলে bot
+- **Live সরাসরি app/bot থেকে:** app-এ 🔴 Live চেপে একবার confirm,
+  অথবা bot-এ `/autolive` দিয়ে confirm — Railway-তে কোনো switch
+  লাগবে না। তবে Binance app-এ Prediction Account + SAS authorization
+  আর API key-তে Prediction Trading permission থাকতে হবে, নাহলে
+  order fail করবে। ⚠️ Live মানে আসল টাকা যাবে। Restart/redeploy হলে bot
   **stopped** অবস্থায় উঠবে — নিজে থেকে live resume হবে না।
 - ⚠️ **Risk:** Live মানে আসল টাকা। Edge পাতলা, losing দিন আসবেই।
   Bot-এর candle হিসাব Binance spot price দিয়ে, কিন্তু Binance
