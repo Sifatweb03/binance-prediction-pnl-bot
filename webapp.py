@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlparse, parse_qs
 
 from pnl import RANGE_LABELS, aggregate, available_pairs
-from pnl_card import render_card
+from pnl_card import render_bot_card, render_card
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -119,6 +119,41 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None):
                          else aggregate(data, rng)["pairs"])
             return summary, pairs_all, breakdown
 
+        def _bot_card_png(self, range_key, mode):
+            """Bot Trade result card PNG (bot ledger, one mode only)."""
+            if range_key not in RANGE_LABELS:
+                range_key = "1d"
+            if mode not in ("live", "paper"):
+                mode = None  # auto: live if any live round, else paper
+            summary = auto.bot_card_summary(range_key, mode=mode)
+            return render_bot_card(summary, demo=demo)
+
+        def _send_photo(self, png, filename):
+            """Deliver card as bot photo (no caption, clean photo)."""
+            if demo or not token or not allowed_id:
+                self._send(200, b'{"ok":true,"demo":true}',
+                           "application/json")
+                return
+            import requests
+            r = requests.post(
+                f"https://api.telegram.org/bot{token}/sendPhoto",
+                data={"chat_id": int(allowed_id)},
+                files={"photo": (filename, png, "image/png")},
+                timeout=30)
+            if not r.ok:
+                self._send(502, b'{"error":"Telegram send failed"}',
+                           "application/json")
+                return
+            self._send(200, b'{"ok":true}', "application/json")
+
+        def _send_png(self, png):
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(png)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(png)
+
         def do_GET(self):
             url = urlparse(self.path)
             qs = parse_qs(url.query)
@@ -154,12 +189,27 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None):
                             {"error": f"Card failed: {e}"}).encode(),
                             "application/json")
                         return
-                    self.send_response(200)
-                    self.send_header("Content-Type", "image/png")
-                    self.send_header("Content-Length", str(len(png)))
-                    self.send_header("Cache-Control", "no-store")
-                    self.end_headers()
-                    self.wfile.write(png)
+                    self._send_png(png)
+                elif url.path == "/api/auto/card":
+                    if not self._authed():
+                        self._send(403, b'{"error":"unauthorized"}',
+                                   "application/json")
+                        return
+                    if auto is None:
+                        self._send(503, b'{"error":"auto trade unavailable"}',
+                                   "application/json")
+                        return
+                    try:
+                        png = self._bot_card_png(
+                            (qs.get("range") or ["1d"])[0],
+                            (qs.get("mode") or [""])[0])
+                    except Exception as e:
+                        print("bot card error:", type(e).__name__, e)
+                        self._send(502, json.dumps(
+                            {"error": f"Bot card failed: {e}"}).encode(),
+                            "application/json")
+                        return
+                    self._send_png(png)
                 elif url.path == "/api/auto/status":
                     if not self._authed():
                         self._send(403, b'{"error":"unauthorized"}',
@@ -202,22 +252,29 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None):
                             {"error": f"Card failed: {e}"}).encode(),
                             "application/json")
                         return
-                    if demo or not token or not allowed_id:
-                        self._send(200, b'{"ok":true,"demo":true}',
+                    self._send_photo(png, "pnl-card.png")
+                    return
+                if url.path == "/api/auto/card/send":
+                    if not self._authed():
+                        self._send(403, b'{"error":"unauthorized"}',
                                    "application/json")
                         return
-                    import requests
-                    # No caption: clean card photo, no text under it.
-                    r = requests.post(
-                        f"https://api.telegram.org/bot{token}/sendPhoto",
-                        data={"chat_id": int(allowed_id)},
-                        files={"photo": ("pnl-card.png", png, "image/png")},
-                        timeout=30)
-                    if not r.ok:
-                        self._send(502, b'{"error":"Telegram send failed"}',
+                    if auto is None:
+                        self._send(503, b'{"error":"auto trade unavailable"}',
                                    "application/json")
                         return
-                    self._send(200, b'{"ok":true}', "application/json")
+                    length = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(length) or b"{}")
+                    try:
+                        png = self._bot_card_png(body.get("range") or "1d",
+                                                 body.get("mode") or "")
+                    except Exception as e:
+                        print("bot card send error:", type(e).__name__, e)
+                        self._send(502, json.dumps(
+                            {"error": f"Bot card failed: {e}"}).encode(),
+                            "application/json")
+                        return
+                    self._send_photo(png, "bot-trade-card.png")
                     return
                 if not url.path.startswith("/api/auto/"):
                     self._send(404, b"not found", "text/plain")

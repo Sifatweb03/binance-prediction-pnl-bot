@@ -532,12 +532,13 @@ class AutoTrader:
 
     # ---------- bot-only PnL (separate from Prediction PnL) ----------
     def bot_pnl(self, mode=None):
-        now = datetime.now(DHAKA)
-        start_today = int(now.replace(hour=0, minute=0, second=0,
-                                      microsecond=0).timestamp() * 1000)
-        windows = {"today": start_today,
-                   "7d": int((now - timedelta(days=7)).timestamp() * 1000),
-                   "30d": int((now - timedelta(days=30)).timestamp() * 1000),
+        # Dhaka calendar days, same as Prediction PnL ranges:
+        # today = today 00:00, 7d = (today-6) 00:00, 30d = (today-29).
+        from pnl import range_cutoff_ms
+        now_ms = int(time.time() * 1000)
+        windows = {"today": range_cutoff_ms("1d", now_ms),
+                   "7d": range_cutoff_ms("7d", now_ms),
+                   "30d": range_cutoff_ms("30d", now_ms),
                    "all": 0}
         out = {}
         for name, cutoff in windows.items():
@@ -560,6 +561,62 @@ class AutoTrader:
                 "wins": sum(1 for r in rows if r["pnl"] > 0),
                 "losses": sum(1 for r in rows if r["pnl"] < 0),
                 "rounds": len(rows)}
+
+    def bot_card_summary(self, range_key="1d", mode=None, now_ms=None):
+        """Bot Trade result-card summary from the bot ledger ONLY.
+
+        range_key: 1d/7d/30d/all, Dhaka calendar days (1d = today
+        00:00 -> now), same ranges as Prediction PnL. mode: "live" or
+        "paper"; None defaults to live if any live round exists, else
+        paper. Paper and live are NEVER mixed in one total, and this
+        never includes account-wide Prediction PnL.
+
+        Returns a pnl_card-compatible summary: total PnL, cost = total
+        staked (sum of filled step stakes), claim = total return
+        (staked + PnL), wins/losses/count over rounds that staked,
+        period bounds for the date-range title, and the mode used.
+        """
+        from decimal import Decimal
+        from pnl import RANGE_LABELS, range_cutoff_ms
+        if range_key not in RANGE_LABELS:
+            range_key = "1d"
+        if mode not in ("live", "paper"):
+            mode = ("live" if any(r["mode"] == "live" for r in self.rounds)
+                    else "paper")
+        now_ms = now_ms or int(time.time() * 1000)
+        cutoff = range_cutoff_ms(range_key, now_ms)
+        with self.lock:
+            rows = [r for r in self.rounds
+                    if r["mode"] == mode
+                    and r.get("finished_ms", 0) >= cutoff]
+        total = Decimal(0)
+        staked = Decimal(0)
+        wins = losses = count = 0
+        for r in rows:
+            round_staked = sum(
+                (Decimal(str(f.get("stake", 0)))
+                 for f in r.get("fills", [])), Decimal(0))
+            if round_staked <= 0:
+                continue  # unfilled round: nothing staked, not a result
+            pnl = Decimal(str(r["pnl"]))
+            total += pnl
+            staked += round_staked
+            count += 1
+            if pnl > 0:
+                wins += 1
+            elif pnl < 0:
+                losses += 1
+        if range_key == "all":
+            finished = [r["finished_ms"] for r in rows
+                        if r.get("finished_ms")]
+            period_start = min(finished) if finished else now_ms
+        else:
+            period_start = cutoff
+        return {"range": range_key, "label": RANGE_LABELS[range_key],
+                "mode": mode, "total": total, "cost": staked,
+                "claim": staked + total, "wins": wins, "losses": losses,
+                "count": count, "period_start_ms": period_start,
+                "period_end_ms": now_ms}
 
     def status(self):
         with self.lock:

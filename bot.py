@@ -23,7 +23,7 @@ import requests
 from binance_client import BinanceError, BinancePredictionClient
 from mock_data import mock_positions
 from pnl import RANGE_LABELS, aggregate, available_pairs, money
-from pnl_card import render_card
+from pnl_card import render_bot_card, render_card
 from auto_trade import AutoTrader
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
@@ -149,6 +149,21 @@ def send_card(chat_id):
        files={"photo": ("pnl-card.png", png, "image/png")})
 
 
+def send_bot_card(chat_id, range_key="1d", mode=None):
+    """Bot Trade result card (bot ledger only, paper/live never mixed).
+
+    mode None = live if any live round exists, else paper.
+    """
+    if range_key not in RANGE_LABELS:
+        range_key = "1d"
+    if mode not in ("live", "paper"):
+        mode = None
+    summary = AUTO.bot_card_summary(range_key, mode=mode)
+    png = render_bot_card(summary, demo=DEMO)
+    tg("sendPhoto", data={"chat_id": chat_id},
+       files={"photo": ("bot-trade-card.png", png, "image/png")})
+
+
 def allowed(user_id):
     return bool(ALLOWED_ID) and str(user_id) == ALLOWED_ID
 
@@ -177,8 +192,18 @@ def auto_status_text():
                      f" {money(r['pnl'])} ({r['mode']})")
     if st["last_error"]:
         lines.append(f"⚠️ {st['last_error']}")
-    lines.append("/autostart paper · /autostop · /autolive live (confirm)")
+    lines.append("/autostart paper · /autostop · /autolive live (confirm)"
+                 " · /botcard result card")
     return "\n".join(lines)
+
+
+def auto_keyboard():
+    rows = [[{"text": "📸 Bot Card (Today)", "callback_data": "botcard:1d"},
+             {"text": "📸 Bot Card (7D)", "callback_data": "botcard:7d"}]]
+    if WEBAPP_URL:
+        rows.append([{"text": "📊 Open App",
+                      "web_app": {"url": WEBAPP_URL}}])
+    return {"inline_keyboard": rows}
 
 
 def handle_message(msg):
@@ -209,7 +234,8 @@ def handle_message(msg):
             "text": "<b>Binance Prediction PnL</b>\n"
                     "Tap 📊 Open App for the Mini App "
                     "(PnL + Bot Trade tabs).\n"
-                    "/profit PnL here · /autostatus bot status",
+                    "/profit PnL here · /autostatus bot status"
+                    " · /botcard bot result card",
             "reply_markup": {"inline_keyboard": rows}})
     elif text.startswith(("/profit", "/pnl")):
         tg("sendMessage", json={"chat_id": chat_id,
@@ -227,7 +253,15 @@ def handle_message(msg):
                                         + auto_status_text()})
     elif text.startswith("/autostatus"):
         tg("sendMessage", json={"chat_id": chat_id, "parse_mode": "HTML",
-                                "text": auto_status_text()})
+                                "text": auto_status_text(),
+                                "reply_markup": auto_keyboard()})
+    elif text.startswith("/botcard"):
+        # /botcard [1d|7d|30d|all] [live|paper] — default today,
+        # live if any live round exists else paper.
+        parts = text.split()[1:]
+        range_key = next((p for p in parts if p in RANGE_LABELS), "1d")
+        mode = next((p for p in parts if p in ("live", "paper")), None)
+        send_bot_card(chat_id, range_key, mode)
     elif text.startswith("/autolive"):
         if AUTO.demo:
             tg("sendMessage", json={"chat_id": chat_id, "text":
@@ -244,7 +278,8 @@ def handle_message(msg):
                 ]]}})
     else:
         tg("sendMessage", json={"chat_id": chat_id, "text":
-            "/profit Prediction PnL · /autostatus Bot Trade + Bot PnL"})
+            "/profit Prediction PnL · /autostatus Bot Trade + Bot PnL"
+            " · /botcard bot result card"})
 
 
 def handle_callback(cb):
@@ -270,6 +305,9 @@ def handle_callback(cb):
         return
     if action == "card":
         send_card(chat_id)
+        return
+    if action == "botcard":
+        send_bot_card(chat_id, key if key in RANGE_LABELS else "1d")
         return
     if action == "range" and key in RANGE_LABELS:
         st["range"] = key

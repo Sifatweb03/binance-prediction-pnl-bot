@@ -9,6 +9,11 @@ Total Cost / Total Claim columns. No QR code, no footer text.
 Always ALL PAIRS combined for the selected range (1d/7d/30d/all);
 no pair name anywhere on the card, no footer text under the columns.
 Per-pair breakdown lives in the app/PnL tab, not on the card.
+
+render_bot_card() reuses the same clean style for Bot Trade results
+(bot ledger only, paper/live never mixed): title "Bot Trade PnL -
+<date range>", pill "LIVE · Won 3W-1L" / "PAPER · ...", bottom
+columns Total Staked / Total Return.
 """
 import io
 import os
@@ -148,10 +153,10 @@ def _date_range(summary):
             f"{b.strftime('%B')} {b.day}, {b.year}")
 
 
-def _title(summary):
+def _title(summary, prefix="Prediction PnL"):
     # Card is always ALL PAIRS combined; no pair name on the card.
     # Only the date range is shown: which date to which date.
-    return f"Prediction PnL - {_date_range(summary)}"
+    return f"{prefix} - {_date_range(summary)}"
 
 
 
@@ -171,10 +176,13 @@ def _arrow(draw, x, y, size, up, color):
 
 
 
-def render_card(summary, demo=False):
+def render_card(summary, demo=False, title_prefix="Prediction PnL",
+                pill_prefix=None, cost_label="Total Cost",
+                claim_label="Total Claim"):
     """summary from pnl.aggregate() all-pairs (pair name never shown).
 
     Returns PNG bytes, landscape 1600x920, Binance Prediction card style.
+    Bot Trade cards pass title_prefix/pill_prefix/labels (render_bot_card).
     """
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
@@ -197,7 +205,7 @@ def render_card(summary, demo=False):
         d.text((W - M - tw - 18, 73), tag, font=f, fill=GOLD)
 
     # --- Title ------------------------------------------------------------
-    title = _title(summary)
+    title = _title(summary, title_prefix)
     d.text((M, 158), title,
            font=_fit_font(d, title, _SEMI, 64, W - 2 * M), fill=WHITE)
 
@@ -210,6 +218,8 @@ def render_card(summary, demo=False):
     else:
         tag_text = f"Loss {wins}W-{losses}L"
         tag_bg, tag_fg = RED_DARK, RED
+    if pill_prefix:
+        tag_text = f"{pill_prefix} · {tag_text}"
     f_tag = _font(_SEMI, 36)
     tw = d.textlength(tag_text, font=f_tag)
     pill_y, pill_h = 258, 82
@@ -246,8 +256,8 @@ def render_card(summary, demo=False):
         x += 22
 
     # --- Bottom columns: Total Cost / Total Claim --------------------------
-    cols = [("Total Cost", f"${summary['cost']:,.2f}"),
-            ("Total Claim", f"${summary.get('claim', 0):,.2f}")]
+    cols = [(cost_label, f"${summary['cost']:,.2f}"),
+            (claim_label, f"${summary.get('claim', 0):,.2f}")]
     for i, (label, value) in enumerate(cols):
         cx = M + i * 520
         d.text((cx, 744), label, font=_font(_REG, 38), fill=GRAY)
@@ -264,3 +274,17 @@ def render_card(summary, demo=False):
     buf = io.BytesIO()
     out.save(buf, "PNG")
     return buf.getvalue()
+
+
+def render_bot_card(summary, demo=False):
+    """Bot Trade result card: same clean style, bot ledger only.
+
+    summary from AutoTrader.bot_card_summary() (mode paper|live, never
+    mixed). Title "Bot Trade PnL - <date range>", pill shows the mode
+    ("LIVE · Won 3W-1L") so a live result is unmistakable, bottom
+    columns Total Staked / Total Return. No pair name, no QR.
+    """
+    mode = str(summary.get("mode") or "paper").upper()
+    return render_card(summary, demo=demo, title_prefix="Bot Trade PnL",
+                       pill_prefix=mode, cost_label="Total Staked",
+                       claim_label="Total Return")

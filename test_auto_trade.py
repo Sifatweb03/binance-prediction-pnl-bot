@@ -181,7 +181,10 @@ class ApiTest(unittest.TestCase):
                        "toast", "drawChart", "@keyframes rise",
                        "chartWrap", "chartTip", "chartX", "scrubTo",
                        "pointerdown", "touch-action:pan-y",
-                       "Asia/Dhaka", "BTC1H", "ETH3"):
+                       "Asia/Dhaka", "BTC1H", "ETH3",
+                       "botCardBtn", "botCardRanges", "botCardModes",
+                       "botSendBtn", "botDlBtn", "botShareBtn",
+                       "Bot Trade Card", "/api/auto/card"):
             self.assertIn(needle, html)
 
     def test_profit_series_and_card_png_demo(self):
@@ -209,6 +212,21 @@ class ApiTest(unittest.TestCase):
         self.assertTrue(png.startswith(b"\x89PNG"))
         code, body = self.req("/api/card/send",
                               {"range": "7d", "pair": ""})
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        # Bot Trade result card (demo): PNG + send, mode/range params.
+        for path in ("/api/auto/card?range=1d&mode=live",
+                     "/api/auto/card?range=7d&mode=paper",
+                     "/api/auto/card"):
+            r = urllib.request.Request(self.base + path)
+            with urllib.request.urlopen(r, timeout=10) as resp:
+                png = resp.read()
+                self.assertEqual(resp.status, 200, path)
+                self.assertEqual(resp.headers.get_content_type(),
+                                 "image/png", path)
+            self.assertTrue(png.startswith(b"\x89PNG"), path)
+        code, body = self.req("/api/auto/card/send",
+                              {"range": "1d", "mode": "live"})
         self.assertEqual(code, 200)
         self.assertTrue(json.loads(body)["ok"])
 
@@ -244,6 +262,9 @@ class ApiAuthTest(unittest.TestCase):
                                ("/api/auto/pairs", {"pairs_on": {}}),
                                ("/api/card", None),
                                ("/api/card/send", {"range": "7d"}),
+                               ("/api/auto/card?range=1d&mode=live", None),
+                               ("/api/auto/card/send",
+                                {"range": "1d", "mode": "live"}),
                                ("/api/profit", None)):
                 data = json.dumps(body).encode() if body is not None else None
                 r = urllib.request.Request(
@@ -331,6 +352,112 @@ class PairSetTest(unittest.TestCase):
         self.assertFalse(_duration_ok({}, m, "btc up or down", 300))
         # Unknown duration: allowed, unique-candidate rule protects.
         self.assertTrue(_duration_ok({}, {}, "btc up or down", 900))
+
+
+class BotCardTest(unittest.TestCase):
+    """Bot Trade result card: bot ledger only, paper/live never mixed."""
+
+    def trader_with_rounds(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        dhaka = ZoneInfo("Asia/Dhaka")
+
+        def ms(y, mo, d, h=12, mi=0):
+            return int(datetime(y, mo, d, h, mi, tzinfo=dhaka)
+                       .timestamp() * 1000)
+        self.ms = ms
+        self.now = ms(2026, 12, 17, 13, 57)
+        t = make_trader()
+        t.rounds = [
+            # live today: step1 win +0.92 (staked 1)
+            {"id": "a", "pair": "BTC15", "direction": "DOWN", "mode": "live",
+             "result": "WIN", "pnl": 0.92,
+             "fills": [{"step": 1, "stake": 1.0, "payout": 1.92}],
+             "started_ms": ms(2026, 12, 17, 10),
+             "finished_ms": ms(2026, 12, 17, 10, 15)},
+            # live today: STOP -3 (staked 1+2)
+            {"id": "b", "pair": "ETH5", "direction": "UP", "mode": "live",
+             "result": "STOP", "pnl": -3.0,
+             "fills": [{"step": 1, "stake": 1.0, "payout": 2.0},
+                       {"step": 2, "stake": 2.0, "payout": 2.0}],
+             "started_ms": ms(2026, 12, 17, 11),
+             "finished_ms": ms(2026, 12, 17, 11, 30)},
+            # live today: step2 win +1.10 (staked 3, return 4.10)
+            {"id": "c", "pair": "ETH1H", "direction": "UP", "mode": "live",
+             "result": "WIN", "pnl": 1.10,
+             "fills": [{"step": 1, "stake": 1.0, "payout": 2.0},
+                       {"step": 2, "stake": 2.0, "payout": 2.05}],
+             "started_ms": ms(2026, 12, 17, 12),
+             "finished_ms": ms(2026, 12, 17, 13)},
+            # paper today: must never mix into the live card
+            {"id": "d", "pair": "BTC15", "direction": "UP", "mode": "paper",
+             "result": "WIN", "pnl": 5.0,
+             "fills": [{"step": 1, "stake": 1.0, "payout": 6.0}],
+             "started_ms": ms(2026, 12, 17, 12),
+             "finished_ms": ms(2026, 12, 17, 12, 15)},
+            # live yesterday 23:15: in 7d/30d/all, not in 1d (Dhaka day)
+            {"id": "e", "pair": "BTC15", "direction": "UP", "mode": "live",
+             "result": "WIN", "pnl": 0.85,
+             "fills": [{"step": 1, "stake": 1.0, "payout": 1.85}],
+             "started_ms": ms(2026, 12, 16, 23),
+             "finished_ms": ms(2026, 12, 16, 23, 15)},
+            # live today unfilled: nothing staked, not counted
+            {"id": "f", "pair": "BTC15", "direction": "UP", "mode": "live",
+             "result": "UNFILLED", "pnl": 0.0, "fills": [],
+             "started_ms": ms(2026, 12, 17, 9),
+             "finished_ms": ms(2026, 12, 17, 9, 15)},
+        ]
+        return t
+
+    def test_live_today_aggregation(self):
+        from decimal import Decimal
+        t = self.trader_with_rounds()
+        s = t.bot_card_summary("1d", now_ms=self.now)  # mode auto -> live
+        self.assertEqual(s["mode"], "live")
+        self.assertEqual(s["total"], Decimal("-0.98"))
+        self.assertEqual(s["cost"], Decimal("7.0"))    # total staked
+        self.assertEqual(s["claim"], Decimal("6.02"))  # total return
+        self.assertEqual((s["wins"], s["losses"], s["count"]), (2, 1, 3))
+        self.assertEqual(s["period_start_ms"], self.ms(2026, 12, 17, 0, 0))
+
+    def test_ranges_and_paper_separate(self):
+        from decimal import Decimal
+        t = self.trader_with_rounds()
+        week = t.bot_card_summary("7d", mode="live", now_ms=self.now)
+        self.assertEqual(week["total"], Decimal("-0.13"))
+        self.assertEqual(week["count"], 4)
+        self.assertEqual(week["period_start_ms"], self.ms(2026, 12, 11, 0, 0))
+        month = t.bot_card_summary("30d", mode="live", now_ms=self.now)
+        self.assertEqual(month["total"], Decimal("-0.13"))
+        self.assertEqual(month["period_start_ms"],
+                         self.ms(2026, 11, 18, 0, 0))
+        allr = t.bot_card_summary("all", mode="live", now_ms=self.now)
+        self.assertEqual(allr["total"], Decimal("-0.13"))
+        self.assertEqual(allr["period_start_ms"],
+                         self.ms(2026, 12, 16, 23, 15))
+        paper = t.bot_card_summary("1d", mode="paper", now_ms=self.now)
+        self.assertEqual(paper["mode"], "paper")
+        self.assertEqual(paper["total"], Decimal("5.0"))
+        self.assertEqual(paper["count"], 1)
+
+    def test_default_paper_when_no_live_rounds(self):
+        t = make_trader()
+        self.assertEqual(t.bot_card_summary("1d")["mode"], "paper")
+        self.assertEqual(t.bot_card_summary("1d")["count"], 0)
+
+    def test_bot_card_title_and_png(self):
+        from pnl_card import _title, render_bot_card
+        t = self.trader_with_rounds()
+        s = t.bot_card_summary("1d", now_ms=self.now)
+        self.assertEqual(_title(s, "Bot Trade PnL"),
+                         "Bot Trade PnL - December 17, 2026")
+        s7 = t.bot_card_summary("7d", mode="paper", now_ms=self.now)
+        self.assertEqual(_title(s7, "Bot Trade PnL"),
+                         "Bot Trade PnL - December 11 - 17, 2026")
+        for summary in (s, s7):
+            png = render_bot_card(summary)
+            self.assertTrue(png.startswith(b"\x89PNG"))
+            self.assertGreater(len(png), 20000)  # real card, big text
 
 
 class CalendarRangeTest(unittest.TestCase):

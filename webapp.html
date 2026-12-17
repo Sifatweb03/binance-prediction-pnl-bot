@@ -146,10 +146,10 @@ transition:all .28s var(--spring)}
 .chip:active{transform:scale(.92)}
 .chip.active{background:var(--gold);color:#000;border-color:var(--gold);
 box-shadow:0 8px 22px rgba(240,185,11,.3);transform:translateY(-1px)}
-#cardWrap{display:none;margin-top:18px}
-#cardWrap.show{display:block;animation:cardIn .65s var(--spring) both}
+#cardWrap,#botCardWrap{display:none;margin-top:18px}
+#cardWrap.show,#botCardWrap.show{display:block;animation:cardIn .65s var(--spring) both}
 @keyframes cardIn{from{opacity:0;transform:translateY(34px) scale(.92) rotate(-1.2deg)}to{opacity:1;transform:none}}
-#cardImg{width:100%;border-radius:19px;display:block;box-shadow:0 26px 56px rgba(0,0,0,.55)}
+#cardImg,#botCardImg{width:100%;border-radius:19px;display:block;box-shadow:0 26px 56px rgba(0,0,0,.55)}
 .status-pill{display:inline-flex;align-items:center;gap:8px;padding:8px 16px;
 border-radius:999px;font-weight:800;font-size:14px}
 .status-pill i{width:9px;height:9px;border-radius:50%;background:currentColor}
@@ -285,6 +285,23 @@ transition-duration:.01ms!important}}
 <button class="btn-stop" id="btnStop">⏹ Stop</button>
 <button class="btn-live" id="btnLive">🔴 Live</button>
 </div>
+<div><h2>Bot Trade Card</h2>
+<div class="sub" style="margin-bottom:10px">Result card · bot ledger only · paper/live never mixed</div>
+<nav class="seg" id="botCardModes" style="margin-top:0"><span class="thumb"></span>
+<button data-mode="live" class="active">🔴 Live</button><button data-mode="paper">📄 Paper</button></nav>
+<nav class="seg" id="botCardRanges"><span class="thumb"></span>
+<button data-range="1d" class="active">1D</button><button data-range="7d">7D</button>
+<button data-range="30d">30D</button><button data-range="all">All</button></nav>
+<button class="big-btn" id="botCardBtn">📸 Generate Bot Card</button>
+<div id="botCardWrap">
+<img id="botCardImg" alt="Bot Trade PnL card">
+<div class="btn-row">
+<button class="big-btn" id="botSendBtn">✈️ Send to chat</button>
+<button class="ghost-btn" id="botDlBtn">⬇ Download</button>
+</div>
+<button class="ghost-btn" id="botShareBtn">↗ Share…</button>
+</div>
+</div>
 <div><h2>Pairs — tap to on/off</h2><div id="botPairs"></div></div>
 <div><h2>Bot PnL by pair</h2><div id="botPairPnl"></div></div>
 <div><h2>Recent rounds</h2><div id="botRounds"></div></div>
@@ -324,7 +341,9 @@ this bot placed; Prediction PnL is account-wide. The two are never added togethe
 Prediction PnL: settled-history realized profit, Dhaka calendar days
 (1D = today 12:00 AM – 11:59 PM).<br>
 Bot Trade: BTC15 N=2 · ETH5 N=5 · ETH1H N=2 on; BTC 5m N=4 · ETH N=2 ·
-ETH3 N=3 · BTC1H N=2 off (toggle in Bot tab). $1/$2 stakes.<br>
+ETH3 N=3 · BTC1H N=2 off (toggle in Bot tab). $1/$2 stakes.
+Bot Trade Card in the Bot tab (or /botcard) shows the bot-ledger result,
+live/paper separate.<br>
 Only you can open this app — Telegram login is verified on every request.
 </div></div>
 </div></section>
@@ -351,8 +370,9 @@ const headers = () => initData ? {"X-Telegram-Init-Data": initData} : {};
 const haptic = s => { try { tg && tg.HapticFeedback.impactOccurred(s || "light"); } catch(e) {} };
 const notify = t => { try { tg && tg.HapticFeedback.notificationOccurred(t); } catch(e) {} };
 let view = "home", range = "7d", cardRange = "7d";
+let botCardRange = "1d", botCardMode = "live", botCardModeTouched = false;
 let data = null, todayData = null, botState = null;
-let shownTotal = 0, shownRoi = 0, cardBlob = null, cardUrl = null;
+let shownTotal = 0, shownRoi = 0;
 const cache = {};
 let toastTimer = null;
 function toast(msg, kind) {
@@ -398,25 +418,34 @@ function moveThumb(seg) {
 }
 function moveAllThumbs() { document.querySelectorAll(".seg").forEach(moveThumb); }
 addEventListener("resize", moveAllThumbs);
-function bindSeg(id, get, set) {
+function bindSeg(id, get, set, attr) {
+  attr = attr || "range";
   const seg = $(id);
   seg.querySelectorAll("button").forEach(b => b.onclick = () => {
-    if (get() === b.dataset.range) return;
-    set(b.dataset.range); haptic("light"); syncSegs();
+    if (get() === b.dataset[attr]) return;
+    set(b.dataset[attr]); haptic("light"); syncSegs();
   });
 }
 function syncSegs() {
-  [["homeRanges", range], ["pnlRanges", range], ["cardRanges", cardRange]]
-  .forEach(([id, val]) => {
+  [["homeRanges", range, "range"], ["pnlRanges", range, "range"],
+   ["cardRanges", cardRange, "range"],
+   ["botCardRanges", botCardRange, "range"],
+   ["botCardModes", botCardMode, "mode"]]
+  .forEach(([id, val, attr]) => {
     const seg = $(id);
     seg.querySelectorAll("button").forEach(x =>
-      x.classList.toggle("active", x.dataset.range === val));
+      x.classList.toggle("active", x.dataset[attr] === val));
     moveThumb(seg);
   });
 }
 bindSeg("homeRanges", () => range, v => { range = v; load(); });
 bindSeg("pnlRanges", () => range, v => { range = v; load(); });
 bindSeg("cardRanges", () => cardRange, v => { cardRange = v; hideCard(); });
+bindSeg("botCardRanges", () => botCardRange,
+        v => { botCardRange = v; hideBotCard(); });
+bindSeg("botCardModes", () => botCardMode,
+        v => { botCardMode = v; botCardModeTouched = true; hideBotCard(); },
+        "mode");
 async function api(path, opts) {
   const r = await fetch(path, Object.assign(
     {headers: Object.assign({"Content-Type": "application/json"}, headers())}, opts));
@@ -702,65 +731,87 @@ function closeSheet() {
   $("sheetBack").classList.remove("show");
 }
 $("sheetBack").onclick = closeSheet;
-/* ---------- Card ---------- */
-function hideCard() { $("cardWrap").classList.remove("show"); }
-function cardQs() {
-  return "?range=" + cardRange;  // card always all pairs
+/* ---------- Cards (Prediction + Bot Trade, same flow) ---------- */
+function setupCard(cfg) {
+  let blob = null, url = null;
+  const hide = () => $(cfg.wrap).classList.remove("show");
+  $(cfg.btn).onclick = async () => {
+    const btn = $(cfg.btn);
+    btn.disabled = true; btn.textContent = "⏳ Generating…"; haptic("medium");
+    try {
+      const r = await api(cfg.url());
+      const b = await r.blob();
+      if (!b.size) throw new Error("Card image was empty — try again.");
+      blob = b;
+      if (url) URL.revokeObjectURL(url);
+      url = URL.createObjectURL(b);
+      const img = $(cfg.img);
+      await new Promise((res, rej) => {
+        img.onload = res;
+        img.onerror = () => rej(new Error("Card preview failed to load."));
+        img.src = url;
+      });
+      const w = $(cfg.wrap);
+      w.classList.remove("show"); void w.offsetWidth; w.classList.add("show");
+      setTimeout(() => { try { w.scrollIntoView(
+        {behavior: reduced ? "auto" : "smooth", block: "center"}); }
+        catch(e) {} }, 80);
+      toast("Card ready 📸", "ok");
+    } catch (e) {
+      toast(e.message, "error");
+    } finally {
+      btn.disabled = false; btn.textContent = cfg.btnLabel;
+    }
+  };
+  $(cfg.send).onclick = async () => {
+    const btn = $(cfg.send);
+    btn.disabled = true; btn.textContent = "✈️ Sending…"; haptic("medium");
+    try {
+      await api(cfg.sendUrl, {method: "POST",
+        body: JSON.stringify(cfg.sendBody())});
+      toast("Photo sent to your bot chat ✈️", "ok");
+    } catch (e) { toast(e.message, "error"); }
+    finally { btn.disabled = false; btn.textContent = "✈️ Send to chat"; }
+  };
+  $(cfg.dl).onclick = () => {
+    if (!url) { toast("Generate the card first.", "error"); return; }
+    const a = document.createElement("a");
+    a.href = url; a.download = cfg.filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    toast("If download did not start, use Send to chat.", "");
+  };
+  $(cfg.share).onclick = async () => {
+    if (!blob) { toast("Generate the card first.", "error"); return; }
+    const file = new File([blob], cfg.filename, {type: "image/png"});
+    if (navigator.canShare && navigator.canShare({files: [file]})) {
+      try { await navigator.share({files: [file], title: cfg.title}); }
+      catch (e) { /* user cancelled */ }
+    } else {
+      toast("Share not available here — use Send to chat.", "");
+    }
+  };
+  return {hide};
 }
-$("cardBtn").onclick = async () => {
-  const btn = $("cardBtn");
-  btn.disabled = true; btn.textContent = "⏳ Generating…"; haptic("medium");
-  try {
-    const r = await api("/api/card" + cardQs());
-    const blob = await r.blob();
-    if (!blob.size) throw new Error("Card image was empty — try again.");
-    cardBlob = blob;
-    if (cardUrl) URL.revokeObjectURL(cardUrl);
-    cardUrl = URL.createObjectURL(blob);
-    const img = $("cardImg");
-    await new Promise((res, rej) => {
-      img.onload = res; img.onerror = () => rej(new Error("Card preview failed to load."));
-      img.src = cardUrl;
-    });
-    const w = $("cardWrap");
-    w.classList.remove("show"); void w.offsetWidth; w.classList.add("show");
-    setTimeout(() => { try { w.scrollIntoView(
-      {behavior: reduced ? "auto" : "smooth", block: "center"}); }
-      catch(e) {} }, 80);
-    toast("Card ready 📸", "ok");
-  } catch (e) {
-    toast(e.message, "error");
-  } finally {
-    btn.disabled = false; btn.textContent = "📸 Generate Card";
-  }
-};
-$("sendBtn").onclick = async () => {
-  const btn = $("sendBtn");
-  btn.disabled = true; btn.textContent = "✈️ Sending…"; haptic("medium");
-  try {
-    await api("/api/card/send", {method: "POST",
-      body: JSON.stringify({range: cardRange})});
-    toast("Photo sent to your bot chat ✈️", "ok");
-  } catch (e) { toast(e.message, "error"); }
-  finally { btn.disabled = false; btn.textContent = "✈️ Send to chat"; }
-};
-$("dlBtn").onclick = () => {
-  if (!cardUrl) { toast("Generate the card first.", "error"); return; }
-  const a = document.createElement("a");
-  a.href = cardUrl; a.download = "pnl-card.png";
-  document.body.appendChild(a); a.click(); a.remove();
-  toast("If download did not start, use Send to chat.", "");
-};
-$("shareBtn").onclick = async () => {
-  if (!cardBlob) { toast("Generate the card first.", "error"); return; }
-  const file = new File([cardBlob], "pnl-card.png", {type: "image/png"});
-  if (navigator.canShare && navigator.canShare({files: [file]})) {
-    try { await navigator.share({files: [file], title: "Prediction PnL"}); }
-    catch (e) { /* user cancelled */ }
-  } else {
-    toast("Share not available here — use Send to chat.", "");
-  }
-};
+const pnlCardUI = setupCard({
+  btn: "cardBtn", btnLabel: "📸 Generate Card", wrap: "cardWrap",
+  img: "cardImg", send: "sendBtn", dl: "dlBtn", share: "shareBtn",
+  filename: "pnl-card.png", title: "Prediction PnL",
+  url: () => "/api/card?range=" + cardRange,  // card always all pairs
+  sendUrl: "/api/card/send",
+  sendBody: () => ({range: cardRange}),
+});
+const botCardUI = setupCard({
+  btn: "botCardBtn", btnLabel: "📸 Generate Bot Card", wrap: "botCardWrap",
+  img: "botCardImg", send: "botSendBtn", dl: "botDlBtn",
+  share: "botShareBtn", filename: "bot-trade-card.png",
+  title: "Bot Trade PnL",
+  url: () => "/api/auto/card?range=" + botCardRange
+    + "&mode=" + botCardMode,
+  sendUrl: "/api/auto/card/send",
+  sendBody: () => ({range: botCardRange, mode: botCardMode}),
+});
+function hideCard() { pnlCardUI.hide(); }
+function hideBotCard() { botCardUI.hide(); }
 
 /* ---------- Bot Trade ---------- */
 const BOT_PAIRS = {
@@ -779,6 +830,11 @@ async function loadBot() {
 }
 function renderBot(st) {
   botState = st;
+  if (!botCardModeTouched) {
+    // Default Bot Card to LIVE result if any live round exists.
+    botCardMode = st.bot_pnl_live.rounds > 0 ? "live" : "paper";
+    syncSegs();
+  }
   const pill = $("botStatus");
   pill.innerHTML = "<i></i>" + st.status_label;
   pill.className = "status-pill " + st.mode;

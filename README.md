@@ -114,6 +114,12 @@ payout band 15m-এ 1.85x–3.00x, 1h-এ 1.85x–2.80x।
   on/off, Bot PnL (today/7d/30d/all, pair অনুযায়ী), recent rounds।
 - Bot command: `/autostart` (paper), `/autostop`, `/autostatus`
   (Bot PnL), `/profit` (Prediction PnL — আলাদা হিসাব)।
+- **📸 Bot Trade Card:** Bot tab-এ Live/Paper + 1D/7D/30D/All বেছে
+  Generate করলেই bot result-এর card (title-এ তারিখের range, pill-এ
+  LIVE/PAPER, নিচে Total Staked / Total Return) — preview, Send to
+  chat, Download, Share। Bot-এ `/botcard` (আজকের, live round থাকলে
+  live), `/botcard 7d`, `/botcard 30d paper` এভাবেও হবে। Paper আর
+  live কখনো এক card-এ মেশে না, Prediction PnL-এর সাথেও না।
 - **Paper default।** Paper balance $50 থেকে শুরু, payout simulated
   (label দেওয়া থাকে) — আসল টাকা যায় না।
 - **Live সরাসরি app/bot থেকে:** app-এ 🔴 Live চেপে একবার confirm,
