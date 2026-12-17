@@ -58,6 +58,11 @@ def _summary_json(summary, pairs_all, breakdown=None):
     best = max(rows, key=lambda p: p["pnl"], default=None)
     return {
         "series": _series_json(summary),
+        "buckets": [{"t": int(b["t"]), "end": int(b["end"]),
+                     "v": round(float(b["v"]), 2),
+                     "change": round(float(b["change"]), 2),
+                     "count": b["count"], "kind": b["kind"]}
+                    for b in summary.get("buckets", [])],
         "win_rate": round(summary["wins"] / decided * 100, 1) if decided else 0.0,
         "best_pair": ({"name": best["name"], "pnl": float(best["pnl"])}
                       if best else None),
@@ -137,6 +142,8 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None):
                                    "application/json")
                         return
                     try:
+                        # Card always all pairs for the selected range.
+                        qs = {"range": qs.get("range") or ["7d"], "pair": [""]}
                         summary, _, _ = self._selection(qs)
                         png = render_card(summary, demo=demo)
                     except Exception as e:
@@ -183,8 +190,9 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None):
                         return
                     length = int(self.headers.get("Content-Length") or 0)
                     body = json.loads(self.rfile.read(length) or b"{}")
+                    # Card always all pairs; pair selection ignored.
                     qs = {"range": [body.get("range") or "7d"],
-                          "pair": [body.get("pair") or ""]}
+                          "pair": [""]}
                     try:
                         summary, _, _ = self._selection(qs)
                         png = render_card(summary, demo=demo)
@@ -199,11 +207,10 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None):
                                    "application/json")
                         return
                     import requests
-                    sel = (summary["pair"] or "All Pairs")
+                    # No caption: clean card photo, no text under it.
                     r = requests.post(
                         f"https://api.telegram.org/bot{token}/sendPhoto",
-                        data={"chat_id": int(allowed_id),
-                              "caption": f"{sel} — {summary['label']}"},
+                        data={"chat_id": int(allowed_id)},
                         files={"photo": ("pnl-card.png", png, "image/png")},
                         timeout=30)
                     if not r.ok:

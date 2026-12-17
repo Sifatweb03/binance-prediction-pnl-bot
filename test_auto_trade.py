@@ -179,7 +179,9 @@ class ApiTest(unittest.TestCase):
                        "pnlbot-theme", "colorScheme", "btnPaper",
                        "btnLive", "Start Paper", "cardBtn", "sendBtn",
                        "toast", "drawChart", "@keyframes rise",
-                       "BTC1H", "ETH3"):
+                       "chartWrap", "chartTip", "chartX", "scrubTo",
+                       "pointerdown", "touch-action:pan-y",
+                       "Asia/Dhaka", "BTC1H", "ETH3"):
             self.assertIn(needle, html)
 
     def test_profit_series_and_card_png_demo(self):
@@ -188,6 +190,15 @@ class ApiTest(unittest.TestCase):
         d = json.loads(body)
         self.assertIn("series", d)
         self.assertGreaterEqual(len(d["series"]), 2)
+        self.assertIn("buckets", d)
+        self.assertGreaterEqual(len(d["buckets"]), 2)
+        for b in d["buckets"]:
+            for k in ("t", "end", "v", "change", "count", "kind"):
+                self.assertIn(k, b)
+        self.assertAlmostEqual(d["buckets"][-1]["v"], d["total"], places=2)
+        code, body = self.req("/api/profit?range=1d")
+        d1 = json.loads(body)
+        self.assertTrue(all(b["kind"] == "hour" for b in d1["buckets"]))
         self.assertIn("win_rate", d)
         self.assertIn("best_pair", d)
         r = urllib.request.Request(self.base + "/api/card?range=7d")
@@ -349,6 +360,94 @@ class CalendarRangeTest(unittest.TestCase):
         self.assertEqual(week["total"], Decimal("8"))
         self.assertEqual(week["count"], 2)
         self.assertEqual(day["period_start_ms"], ms(2026, 12, 17, 0, 0))
+
+    def test_chart_buckets_hourly_daily(self):
+        from datetime import datetime
+        from decimal import Decimal
+        from zoneinfo import ZoneInfo
+        from pnl import aggregate
+        dhaka = ZoneInfo("Asia/Dhaka")
+
+        def ms(y, mo, d, h, mi=0):
+            return int(datetime(y, mo, d, h, mi, tzinfo=dhaka)
+                       .timestamp() * 1000)
+
+        def pos(settled, pnl):
+            return {"title": "Bitcoin Up or Down", "market_title": "",
+                    "settled_ms": settled, "pnl": Decimal(pnl),
+                    "cost": Decimal(1), "claim": Decimal(1)}
+
+        now = ms(2026, 12, 17, 13, 30)
+        positions = [pos(ms(2026, 12, 17, 0, 30), "3"),
+                     pos(ms(2026, 12, 17, 0, 45), "-1"),
+                     pos(ms(2026, 12, 17, 5, 10), "4"),
+                     pos(ms(2026, 12, 17, 13, 5), "-2"),
+                     pos(ms(2026, 12, 15, 10, 0), "10"),
+                     pos(ms(2026, 11, 20, 10, 0), "7")]
+        day = aggregate(positions, "1d", now_ms=now)
+        buckets = day["buckets"]
+        self.assertEqual(len(buckets), 14)          # 00:00..13:00 hours
+        self.assertTrue(all(b["kind"] == "hour" for b in buckets))
+        self.assertEqual(buckets[0]["t"], ms(2026, 12, 17, 0))
+        self.assertEqual(buckets[0]["change"], Decimal("2"))
+        self.assertEqual(buckets[0]["count"], 2)
+        self.assertEqual(buckets[5]["change"], Decimal("4"))
+        self.assertEqual(buckets[13]["change"], Decimal("-2"))
+        self.assertEqual(buckets[-1]["v"], day["total"])
+        self.assertEqual(sum(b["change"] for b in buckets), day["total"])
+
+        week = aggregate(positions, "7d", now_ms=now)
+        wb = week["buckets"]
+        self.assertTrue(all(b["kind"] == "6h" for b in wb))
+        self.assertEqual(wb[0]["t"], ms(2026, 12, 11, 0))
+        self.assertEqual(wb[-1]["v"], week["total"])
+        self.assertEqual(sum(b["change"] for b in wb), week["total"])
+
+        month = aggregate(positions, "30d", now_ms=now)
+        mb = month["buckets"]
+        self.assertEqual(len(mb), 30)
+        self.assertTrue(all(b["kind"] == "day" for b in mb))
+        self.assertEqual(mb[0]["t"], ms(2026, 11, 18, 0))
+        self.assertEqual(mb[-1]["t"], ms(2026, 12, 17, 0))
+        self.assertEqual(mb[-1]["v"], month["total"])
+        self.assertEqual(sum(b["change"] for b in mb), month["total"])
+
+        allb = aggregate(positions, "all", now_ms=now)["buckets"]
+        self.assertEqual(allb[-1]["v"],
+                         aggregate(positions, "all", now_ms=now)["total"])
+
+    def test_card_title_date_range_no_pair(self):
+        from datetime import datetime
+        from decimal import Decimal
+        from zoneinfo import ZoneInfo
+        from pnl import aggregate
+        from pnl_card import _title, render_card
+        dhaka = ZoneInfo("Asia/Dhaka")
+
+        def ms(y, mo, d, h=12):
+            return int(datetime(y, mo, d, h, tzinfo=dhaka)
+                       .timestamp() * 1000)
+
+        def pos(settled, pnl):
+            return {"title": "Bitcoin Up or Down", "market_title": "",
+                    "settled_ms": settled, "pnl": Decimal(pnl),
+                    "cost": Decimal(1), "claim": Decimal(1)}
+
+        now = ms(2026, 12, 17, 13)
+        positions = [pos(ms(2026, 12, 17), "3"), pos(ms(2026, 11, 20), "7")]
+        self.assertEqual(_title(aggregate(positions, "1d", now_ms=now)),
+                         "Prediction PnL - December 17, 2026")
+        self.assertEqual(_title(aggregate(positions, "7d", now_ms=now)),
+                         "Prediction PnL - December 11 - 17, 2026")
+        self.assertEqual(_title(aggregate(positions, "30d", now_ms=now)),
+                         "Prediction PnL - November 18 - December 17, 2026")
+        self.assertEqual(_title(aggregate(positions, "all", now_ms=now)),
+                         "Prediction PnL - November 20 - December 17, 2026")
+        # Even a pair-filtered summary never puts a pair name on the card.
+        pair_summary = aggregate(positions, "7d", now_ms=now,
+                                 pair="BTC Up/Down")
+        self.assertNotIn("BTC", _title(pair_summary))
+        self.assertTrue(render_card(pair_summary).startswith(b"\x89PNG"))
 
 
 if __name__ == "__main__":

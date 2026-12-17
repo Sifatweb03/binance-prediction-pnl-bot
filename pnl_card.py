@@ -4,19 +4,17 @@ Direct copy of Binance's own Prediction share card: pure-black background
 with faint rotated-diamond watermark shapes, yellow diamond logo +
 "BINANCE", white bold title, dark pill with a green Won / red Loss tag,
 large green/red total + gray USDT, ROI pill with arrow, dotted separator,
-Total Cost / Total Claim columns, and a real QR code in a white rounded
-square on the right (encodes https://www.binance.com).
+Total Cost / Total Claim columns. No QR code, no footer text.
 
-Works for any selection: all pairs or one specific pair, x 1d/7d/30d/all.
-Per-pair breakdown lives in the Telegram text message, not on the card.
+Always ALL PAIRS combined for the selected range (1d/7d/30d/all);
+no pair name anywhere on the card, no footer text under the columns.
+Per-pair breakdown lives in the app/PnL tab, not on the card.
 """
 import io
 import os
-import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-import qrcode
 from PIL import Image, ImageDraw, ImageFont
 
 W, H = 1600, 920
@@ -30,7 +28,6 @@ GOLD = (240, 185, 11)        # Binance yellow
 WHITE = (255, 255, 255)
 GRAY = (146, 154, 165)       # secondary gray (USDT / labels)
 PILL_BORDER = (52, 56, 62)
-QR_URL = "https://www.binance.com"
 
 _RANGE_TITLE = {"1d": "Today", "7d": "Last 7 Days",
                 "30d": "Last 30 Days", "all": "All Time"}
@@ -97,27 +94,31 @@ def _watermark(draw):
         _diamond(draw, cx, cy, r, (shade, shade + 2, shade + 4))
 
 
+def _date_range(summary):
+    """Clear period dates (Dhaka), e.g. 'December 11 - December 17, 2026'."""
+    tz = ZoneInfo("Asia/Dhaka")
+    start_ms, end_ms = summary.get("period_start_ms"), summary.get("period_end_ms")
+    if not start_ms or not end_ms:
+        return _RANGE_TITLE.get(summary.get("range", "7d"), "Last 7 Days")
+    a = datetime.fromtimestamp(start_ms / 1000, tz)
+    b = datetime.fromtimestamp(end_ms / 1000, tz)
+    if a.date() == b.date():
+        return f"{a.strftime('%B')} {a.day}, {a.year}"
+    if a.year == b.year and a.month == b.month:
+        return f"{a.strftime('%B')} {a.day} - {b.day}, {b.year}"
+    if a.year == b.year:
+        return (f"{a.strftime('%B')} {a.day} - "
+                f"{b.strftime('%B')} {b.day}, {b.year}")
+    return (f"{a.strftime('%B')} {a.day}, {a.year} - "
+            f"{b.strftime('%B')} {b.day}, {b.year}")
+
+
 def _title(summary):
-    rng = _RANGE_TITLE.get(summary.get("range", "7d"), "Last 7 Days")
-    if summary.get("range") == "1d" and summary.get("period_start_ms"):
-        day = datetime.fromtimestamp(
-            summary["period_start_ms"] / 1000, ZoneInfo("Asia/Dhaka"))
-        rng = f"Today, {day.strftime('%B')} {day.day}"
-    pair = summary.get("pair")
-    if not pair:
-        return f"Prediction PnL - {rng}"
-    asset = pair.split()[0].upper()
-    full = _ASSET_FULL.get(asset, asset.title())
-    if "Up/Down" in pair:
-        return f"{full} Up or Down - {rng}"
-    return f"{pair} - {rng}"
+    # Card is always ALL PAIRS combined; no pair name on the card.
+    # Only the date range is shown: which date to which date.
+    return f"Prediction PnL - {_date_range(summary)}"
 
 
-def _pill_left(summary):
-    pair = summary.get("pair")
-    if not pair:
-        return "All Pairs"
-    return re.sub(r"\s*Up/Down$", "", pair)          # e.g. "BTC 15m"
 
 
 def _arrow(draw, x, y, size, up, color):
@@ -134,16 +135,9 @@ def _arrow(draw, x, y, size, up, color):
                   fill=color, width=6)
 
 
-def _qr_image(px):
-    qr = qrcode.QRCode(border=0, error_correction=qrcode.constants.ERROR_CORRECT_M)
-    qr.add_data(QR_URL)
-    qr.make(fit=True)
-    return qr.make_image(fill_color="black", back_color="white").convert("RGB") \
-             .resize((px, px), Image.NEAREST)
-
 
 def render_card(summary, demo=False):
-    """summary from pnl.aggregate() (pair=None or a specific pair).
+    """summary from pnl.aggregate() all-pairs (pair name never shown).
 
     Returns PNG bytes, landscape 1600x920, Binance Prediction card style.
     """
@@ -170,10 +164,9 @@ def render_card(summary, demo=False):
     # --- Title ------------------------------------------------------------
     title = _title(summary)
     d.text((M, 158), title,
-           font=_fit_font(d, title, _SEMI, 56, W - 2 * M), fill=WHITE)
+           font=_fit_font(d, title, _SEMI, 64, W - 2 * M), fill=WHITE)
 
-    # --- Pill: pair / All Pairs + Won|Loss tag ----------------------------
-    left = _pill_left(summary)
+    # --- Pill: Won|Loss tag only (no pair name on card) -------------------
     if count == 0:
         tag_text, tag_bg, tag_fg = "No Trades", (38, 40, 44), GRAY
     elif positive:
@@ -182,32 +175,27 @@ def render_card(summary, demo=False):
     else:
         tag_text = f"Loss {wins}W-{losses}L"
         tag_bg, tag_fg = RED_DARK, RED
-    f_left, f_tag = _font(_MED, 38), _font(_SEMI, 34)
-    lw = d.textlength(left, font=f_left)
+    f_tag = _font(_SEMI, 36)
     tw = d.textlength(tag_text, font=f_tag)
-    pill_y, pill_h = 248, 76
-    pill_w = 28 + lw + 30 + tw + 36 + 24
+    pill_y, pill_h = 258, 82
+    pill_w = tw + 72
     d.rounded_rectangle([M, pill_y, M + pill_w, pill_y + pill_h], radius=16,
-                        fill=(10, 11, 13), outline=PILL_BORDER, width=3)
-    d.text((M + 28, pill_y + 16), left, font=f_left, fill=WHITE)
-    tag_x = M + 28 + lw + 30
-    d.rounded_rectangle([tag_x, pill_y + 13, tag_x + tw + 36, pill_y + pill_h - 13],
-                        radius=10, fill=tag_bg)
-    d.text((tag_x + 18, pill_y + 20), tag_text, font=f_tag, fill=tag_fg)
+                        fill=tag_bg, outline=PILL_BORDER, width=3)
+    d.text((M + 36, pill_y + 18), tag_text, font=f_tag, fill=tag_fg)
 
     # --- Large total + USDT ------------------------------------------------
     total_text = f"{'+' if total > 0 else ('-' if total < 0 else '')}" \
                  f"{abs(total):,.2f}"
-    f_total = _fit_font(d, total_text, _SEMI, 104, 760)
-    d.text((M, 412), total_text, font=f_total, fill=accent)
+    f_total = _fit_font(d, total_text, _SEMI, 138, 1050)
+    d.text((M, 408), total_text, font=f_total, fill=accent)
     total_w = d.textlength(total_text, font=f_total)
-    d.text((M + total_w + 20, 412 + 52), "USDT", font=_font(_MED, 40), fill=GRAY)
+    d.text((M + total_w + 24, 408 + 72), "USDT", font=_font(_MED, 46), fill=GRAY)
 
     # --- ROI pill ----------------------------------------------------------
     roi_text = f"{roi:+.2f}%"
     f_roi = _font(_SEMI, 38)
     rw = d.textlength(roi_text, font=f_roi)
-    roi_y, roi_h = 548, 66
+    roi_y, roi_h = 578, 72
     roi_w = 24 + 30 + 14 + rw + 26
     d.rounded_rectangle([M, roi_y, M + roi_w, roi_y + roi_h], radius=12,
                         fill=accent)
@@ -216,9 +204,9 @@ def render_card(summary, demo=False):
     d.text((M + 24 + 30 + 14, roi_y + 12), roi_text, font=f_roi, fill=ink)
 
     # --- Dotted separator --------------------------------------------------
-    dot_y = 672
+    dot_y = 704
     x = M
-    while x < M + 580:
+    while x < W - M - 10:
         d.ellipse([x, dot_y, x + 5, dot_y + 5], fill=(90, 96, 104))
         x += 22
 
@@ -226,17 +214,10 @@ def render_card(summary, demo=False):
     cols = [("Total Cost", f"${summary['cost']:,.2f}"),
             ("Total Claim", f"${summary.get('claim', 0):,.2f}")]
     for i, (label, value) in enumerate(cols):
-        cx = M + i * 340
-        d.text((cx, 716), label, font=_font(_REG, 36), fill=GRAY)
-        d.text((cx, 766), value,
-               font=_fit_font(d, value, _SEMI, 46, 320), fill=WHITE)
-
-    # --- QR in white rounded square, lower right ---------------------------
-    qr_size, qr_pad = 366, 30
-    qr_x, qr_y = W - M - qr_size, H - 84 - qr_size
-    d.rounded_rectangle([qr_x, qr_y, qr_x + qr_size, qr_y + qr_size],
-                        radius=28, fill=WHITE)
-    img.paste(_qr_image(qr_size - 2 * qr_pad), (qr_x + qr_pad, qr_y + qr_pad))
+        cx = M + i * 520
+        d.text((cx, 744), label, font=_font(_REG, 38), fill=GRAY)
+        d.text((cx, 798), value,
+               font=_fit_font(d, value, _SEMI, 52, 480), fill=WHITE)
 
     # --- Rounded corners (transparent) like the reference ------------------
     mask = Image.new("L", (W, H), 0)

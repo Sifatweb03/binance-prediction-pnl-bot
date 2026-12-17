@@ -18,9 +18,7 @@ if __name__ == "__main__":
         print(key, money(s["total"]), s["count"], "settled",
               [(p["name"], money(p["pnl"])) for p in s["pairs"]])
     samples = [("sample-card-7d.png", aggregate(positions, "7d")),
-               ("sample-card-all.png", aggregate(positions, "all")),
-               ("sample-card-btc15m-all.png",
-                aggregate(positions, "all", pair="BTC 15m Up/Down"))]
+               ("sample-card-all.png", aggregate(positions, "all"))]
     for name, summary in samples:
         path = os.path.join(HERE, name)
         with open(path, "wb") as f:

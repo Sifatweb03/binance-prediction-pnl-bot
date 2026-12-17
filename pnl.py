@@ -46,6 +46,100 @@ def pair_name(title, market_title=""):
     return (clean[:42] or "Other").strip()
 
 
+def _bucket_starts(range_key, period_start_ms, now_ms, in_range):
+    """Bucket boundaries (Dhaka) for the interactive chart.
+
+    1d: hourly today; 7d: 6-hour buckets; 30d: daily;
+    all: daily <=31d span, weekly <=26w, else monthly.
+    Returns (starts_ms list, bucket_kind).
+    """
+    start = datetime.fromtimestamp(period_start_ms / 1000, DHAKA)
+    start = start.replace(hour=0, minute=0, second=0, microsecond=0)
+    now = datetime.fromtimestamp(now_ms / 1000, DHAKA)
+    starts = []
+    if range_key == "1d":
+        cur = start
+        while cur <= now:
+            starts.append(cur)
+            cur += timedelta(hours=1)
+        kind = "hour"
+    elif range_key == "7d":
+        cur = start
+        while cur <= now:
+            starts.append(cur)
+            cur += timedelta(hours=6)
+        kind = "6h"
+    elif range_key == "30d":
+        cur = start
+        while cur.date() <= now.date():
+            starts.append(cur)
+            cur += timedelta(days=1)
+        kind = "day"
+    else:
+        span_days = max(1, (now.date() - start.date()).days + 1)
+        if span_days <= 31:
+            step, kind = timedelta(days=1), "day"
+            cur = start
+            while cur.date() <= now.date():
+                starts.append(cur)
+                cur += step
+        elif span_days <= 182:
+            step, kind = timedelta(days=7), "week"
+            cur = start
+            while cur.date() <= now.date():
+                starts.append(cur)
+                cur += step
+        else:
+            kind = "month"
+            cur = start.replace(day=1)
+            while cur.date() <= now.date():
+                starts.append(cur)
+                cur = (cur.replace(day=28) + timedelta(days=4)).replace(day=1)
+    if not starts:
+        starts = [start]
+    return [int(s.timestamp() * 1000) for s in starts], kind
+
+
+def chart_buckets(in_range, range_key, period_start_ms, now_ms):
+    """Cumulative PnL per time bucket with bucket change + count.
+
+    Each bucket: t=start ms, end=end ms (exclusive, capped at now for
+    the live bucket), v=cumulative PnL through bucket end,
+    change=PnL settled inside bucket, count=trades inside bucket.
+    """
+    starts, kind = _bucket_starts(range_key, period_start_ms, now_ms,
+                                   in_range)
+    buckets = []
+    running = Decimal(0)
+    idx = 0
+    ordered = sorted(in_range, key=lambda p: p["settled_ms"] or now_ms)
+    for i, start_ms in enumerate(starts):
+        end_ms = starts[i + 1] if i + 1 < len(starts) else None
+        change = Decimal(0)
+        count = 0
+        while idx < len(ordered):
+            settled = ordered[idx]["settled_ms"] or now_ms
+            if end_ms is not None and settled >= end_ms:
+                break
+            if settled < start_ms:
+                # Settled before first bucket (all-time start rounding):
+                # count it in the first bucket so totals still match.
+                if i > 0:
+                    idx += 1
+                    continue
+            change += ordered[idx]["pnl"]
+            count += 1
+            idx += 1
+        running += change
+        buckets.append({
+            "t": start_ms,
+            "end": end_ms if end_ms is not None else now_ms,
+            "v": running, "change": change, "count": count,
+            "kind": kind,
+        })
+    return buckets
+
+
 def available_pairs(positions):
     """All pair names in history, sorted by all-time pnl (for bot buttons)."""
     return [p["name"] for p in aggregate(positions, "all")["pairs"]]
@@ -103,6 +197,8 @@ def aggregate(positions, range_key, now_ms=None, pair=None):
             "total": total, "cost": cost, "claim": claim,
             "wins": wins, "losses": losses,
             "count": count, "pairs": pair_rows, "series": series,
+            "buckets": chart_buckets(in_range, range_key,
+                                     period_start, now_ms),
             "period_start_ms": period_start, "period_end_ms": now_ms}
 
 

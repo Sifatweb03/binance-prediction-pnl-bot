@@ -77,9 +77,28 @@ font-size:15.5px;font-variant-numeric:tabular-nums;animation:pop .5s var(--sprin
 .roi.up{background:var(--green);color:#04140e}.roi.down{background:var(--red);color:#fff}
 .meta{color:var(--gray);font-size:13px;margin-top:13px;line-height:1.6}
 .meta b{color:var(--text);font-weight:700}
-#chart{width:100%;height:118px;display:block;margin-top:14px}
+.chart-wrap{position:relative;margin-top:14px;touch-action:pan-y;
+-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#chart{width:100%;height:132px;display:block;cursor:crosshair}
 #chart .area{opacity:0;transition:opacity .9s ease .35s}
 #chart.drawn .area{opacity:1}
+#chart .cross{opacity:0;transition:opacity .18s}
+#chart.scrubbing .cross{opacity:1}
+.chart-tip{position:absolute;top:-6px;z-index:5;pointer-events:none;opacity:0;
+transform:translate(-50%,-100%) scale(.92);transition:opacity .18s,transform .22s var(--spring);
+background:#1e2329;color:#fff;border:1px solid rgba(255,255,255,.16);
+border-radius:13px;padding:9px 13px;text-align:center;white-space:nowrap;
+box-shadow:0 14px 34px rgba(0,0,0,.5)}
+body.light .chart-tip{background:#14181f}
+.chart-tip.show{opacity:1;transform:translate(-50%,-100%) scale(1)}
+.chart-tip .tt{font-size:11.5px;color:#aeb6c2;font-weight:700;letter-spacing:.3px}
+.chart-tip .tv{font-size:17px;font-weight:800;font-variant-numeric:tabular-nums}
+.chart-tip .tc{font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums}
+.chart-x{display:flex;justify-content:space-between;color:var(--gray);
+font-size:11px;font-weight:650;margin-top:5px;font-variant-numeric:tabular-nums}
+.chart-read{color:var(--gray);font-size:12.5px;margin-top:7px;min-height:17px;
+font-variant-numeric:tabular-nums}
+.chart-read b{color:var(--text)}
 .seg{position:relative;display:flex;background:var(--panel2);border:1px solid var(--border);
 border-radius:15px;padding:4px;margin:18px 0 4px}
 .seg .thumb{position:absolute;top:4px;bottom:4px;border-radius:11px;background:var(--thumb);
@@ -223,7 +242,12 @@ transition-duration:.01ms!important}}
 <div class="lb" id="homeLabel">Total Profit</div>
 <div class="total" id="homeTotal">— <small>USDT</small></div>
 <span class="roi up" id="homeRoi">—</span>
-<svg id="chart" viewBox="0 0 480 118" preserveAspectRatio="none"></svg>
+<div class="chart-wrap" id="chartWrap">
+<svg id="chart" viewBox="0 0 480 132" preserveAspectRatio="none"></svg>
+<div class="chart-tip" id="chartTip"></div>
+<div class="chart-x" id="chartX"></div>
+<div class="chart-read" id="chartRead">Drag on the chart to see PnL by time</div>
+</div>
 <div class="meta" id="homeMeta"></div>
 </div>
 <nav class="seg" id="homeRanges"><span class="thumb"></span>
@@ -270,13 +294,12 @@ this bot placed; Prediction PnL is account-wide. The two are never added togethe
 </div></section>
 
 <section class="view" id="view-card"><div class="stagger">
-<div><h1>PnL Card</h1><div class="sub">Binance-style share card · any pair × range</div></div>
+<div><h1>PnL Card</h1><div class="sub">Binance-style share card · all pairs, selected range</div></div>
 <div><h2>Range</h2>
 <nav class="seg" id="cardRanges" style="margin-top:0"><span class="thumb"></span>
 <button data-range="1d">1D</button><button data-range="7d" class="active">7D</button>
 <button data-range="30d">30D</button><button data-range="all">All</button></nav>
 </div>
-<div><h2>Pair</h2><div class="chips" id="cardPairs"></div></div>
 <button class="big-btn" id="cardBtn">📸 Generate Card</button>
 <div id="cardWrap">
 <img id="cardImg" alt="PnL card">
@@ -286,8 +309,6 @@ this bot placed; Prediction PnL is account-wide. The two are never added togethe
 </div>
 <button class="ghost-btn" id="shareBtn">↗ Share…</button>
 </div>
-<p class="note">“Send to chat” delivers the photo to your Telegram chat with
-this bot — best way to save/share it from inside Telegram.</p>
 </div></section>
 
 <section class="view" id="view-settings"><div class="stagger">
@@ -329,7 +350,7 @@ const money = v => (v > 0 ? "+" : v < 0 ? "-" : "") + "$" + Math.abs(v).toFixed(
 const headers = () => initData ? {"X-Telegram-Init-Data": initData} : {};
 const haptic = s => { try { tg && tg.HapticFeedback.impactOccurred(s || "light"); } catch(e) {} };
 const notify = t => { try { tg && tg.HapticFeedback.notificationOccurred(t); } catch(e) {} };
-let view = "home", range = "7d", cardRange = "7d", cardPair = null;
+let view = "home", range = "7d", cardRange = "7d";
 let data = null, todayData = null, botState = null;
 let shownTotal = 0, shownRoi = 0, cardBlob = null, cardUrl = null;
 const cache = {};
@@ -362,7 +383,6 @@ function goto(v) {
   scrollTo(0, 0);
   requestAnimationFrame(moveAllThumbs);
   if (v === "bot") loadBot();
-  if (v === "card") renderCardPairs();
 }
 document.querySelectorAll("#bottomNav button").forEach(b =>
   b.onclick = () => goto(b.dataset.view));
@@ -422,7 +442,7 @@ async function load(force) {
     const today = range === "1d" ? main : fetchProfit("1d", force);
     [data, todayData] = await Promise.all([main, today]);
     // Each render guarded: one view failing must not blank the others.
-    [renderHome, renderPnl, renderCardPairs].forEach(fn => {
+    [renderHome, renderPnl].forEach(fn => {
       try { fn(); } catch (e) { console.error(fn.name, e); }
     });
   } catch (e) {
@@ -453,7 +473,7 @@ function renderHome() {
   $("homeMeta").innerHTML = "<b>" + d.count + "</b> settled · <b>" + d.wins
     + "W/" + d.losses + "L</b> · Cost <b>$" + d.cost.toFixed(2)
     + "</b> · Claim <b>$" + d.claim.toFixed(2) + "</b>";
-  drawChart(d.series || [], up);
+  drawChart(d.buckets || [], up, d.range, d.total);
   const best = d.best_pair;
   $("homeStats").innerHTML =
     statCard("Today PnL", money(todayData.total), todayData.count + " settled",
@@ -464,23 +484,51 @@ function renderHome() {
                best ? best.name.replace(" Up/Down", "") : "",
                best && best.pnl >= 0 ? "green" : "red");
 }
-function drawChart(series, up) {
-  const svg = $("chart"), W = 480, H = 118, P = 8;
-  if (!series || series.length < 2) {
-    svg.innerHTML = '<text x="240" y="62" text-anchor="middle" fill="#929aa5" '
+/* Interactive time chart: scrub to inspect PnL by hour/day (Dhaka). */
+const TZ = "Asia/Dhaka";
+const fmtHour = t => new Intl.DateTimeFormat("en-US",
+  {timeZone: TZ, hour: "numeric", minute: "2-digit"}).format(t);
+const fmtDay = t => new Intl.DateTimeFormat("en-US",
+  {timeZone: TZ, month: "short", day: "numeric"}).format(t);
+const fmtDayTime = t => fmtDay(t) + ", " + fmtHour(t);
+function bucketLabel(b, rng) {
+  if (!b) return "";
+  if (b.kind === "hour") return fmtHour(b.t) + "–" + fmtHour(b.end);
+  if (b.kind === "6h") return fmtDayTime(b.t) + "–" + fmtHour(b.end);
+  if (b.kind === "week") return "Week of " + fmtDay(b.t);
+  if (b.kind === "month") return new Intl.DateTimeFormat("en-US",
+    {timeZone: TZ, month: "short", year: "numeric"}).format(b.t);
+  return fmtDay(b.t);
+}
+function axisLabel(b, rng) {
+  if (!b) return "";
+  if (b.kind === "hour" || b.kind === "6h") return fmtHour(b.t);
+  return fmtDay(b.t);
+}
+let chartState = null;
+function drawChart(buckets, up, rng, total) {
+  const svg = $("chart"), W = 480, H = 132, P = 8;
+  const tip = $("chartTip"), read = $("chartRead"), xrow = $("chartX");
+  chartState = null;
+  if (!buckets || !buckets.length) {
+    svg.innerHTML = '<text x="240" y="70" text-anchor="middle" fill="#929aa5" '
       + 'font-size="14">No trades in this period</text>';
+    xrow.innerHTML = ""; read.textContent = "";
+    tip.classList.remove("show");
     return;
   }
-  const vs = series.map(p => p.v);
+  const vs = buckets.map(b => b.v);
   let min = Math.min(0, ...vs), max = Math.max(0, ...vs);
   if (max - min < 1) { max += .5; min -= .5; }
-  const X = i => P + i / (series.length - 1) * (W - 2 * P);
+  const X = i => buckets.length === 1 ? W / 2
+    : P + i / (buckets.length - 1) * (W - 2 * P);
   const Y = v => H - P - (v - min) / (max - min) * (H - 2 * P);
-  const line = series.map((p, i) => (i ? "L" : "M") + X(i).toFixed(1)
-    + " " + Y(p.v).toFixed(1)).join(" ");
-  const area = line + " L" + X(series.length - 1) + " " + H + " L" + X(0) + " " + H + " Z";
+  const line = buckets.map((b, i) => (i ? "L" : "M") + X(i).toFixed(1)
+    + " " + Y(b.v).toFixed(1)).join(" ");
+  const area = line + " L" + X(buckets.length - 1) + " " + H
+    + " L" + X(0) + " " + H + " Z";
   const color = up ? "#0ECB81" : "#F6465D";
-  svg.classList.remove("drawn");
+  svg.classList.remove("drawn", "scrubbing");
   svg.innerHTML =
     '<defs><linearGradient id="cg" x1="0" y1="0" x2="0" y2="1">'
     + '<stop offset="0" stop-color="' + color + '" stop-opacity=".32"/>'
@@ -490,25 +538,111 @@ function drawChart(series, up) {
     + '<path class="area" d="' + area + '" fill="url(#cg)"/>'
     + '<path class="line" d="' + line + '" fill="none" stroke="' + color
     + '" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>'
+    + '<g class="cross"><line class="cross-line" y1="4" y2="' + (H - 4)
+    + '" stroke="rgba(160,168,180,.75)" stroke-width="1.4" stroke-dasharray="4 4"/>'
+    + '<circle class="cross-dot" r="6" fill="' + color
+    + '" stroke="#fff" stroke-width="2.4"/></g>'
     + '<circle class="dot" r="5" fill="' + color + '" cx="'
-    + X(series.length - 1) + '" cy="' + Y(vs[vs.length - 1]) + '"/>';
+    + X(buckets.length - 1) + '" cy="' + Y(vs[vs.length - 1]) + '"/>';
+  chartState = {buckets, rng, total, X, Y, W, H, sel: -1};
+  // X-axis time labels (about 5, evenly spaced)
+  const n = buckets.length, picks = [];
+  const want = Math.min(5, n);
+  for (let k = 0; k < want; k++) {
+    const i = want === 1 ? 0 : Math.round(k * (n - 1) / (want - 1));
+    if (!picks.includes(i)) picks.push(i);
+  }
+  xrow.innerHTML = picks.map(i =>
+    "<span>" + axisLabel(buckets[i], rng) + "</span>").join("");
+  const latest = buckets[n - 1];
+  read.innerHTML = "<b>" + bucketLabel(latest, rng) + "</b> · "
+    + money(latest.v) + " · drag to inspect";
   const path = svg.querySelector(".line");
   if (!reduced && path.getTotalLength) {
     let len = 0;
     try { len = path.getTotalLength(); } catch(e) { len = 0; }
     if (len > 0) {
-    path.style.strokeDasharray = len;
-    path.style.strokeDashoffset = len;
-    path.getBoundingClientRect();
-    path.style.transition = "stroke-dashoffset 1.05s cubic-bezier(.22,1,.36,1)";
-    path.style.strokeDashoffset = "0";
-    const dot = svg.querySelector(".dot");
-    dot.style.opacity = "0";
-    setTimeout(() => { dot.style.transition = "opacity .3s"; dot.style.opacity = "1"; }, 850);
+      path.style.strokeDasharray = len;
+      path.style.strokeDashoffset = len;
+      path.getBoundingClientRect();
+      path.style.transition = "stroke-dashoffset 1.05s cubic-bezier(.22,1,.36,1)";
+      path.style.strokeDashoffset = "0";
+      const dot = svg.querySelector(".dot");
+      dot.style.opacity = "0";
+      setTimeout(() => { dot.style.transition = "opacity .3s";
+        dot.style.opacity = "1"; }, 850);
     }
   }
   requestAnimationFrame(() => svg.classList.add("drawn"));
 }
+function scrubTo(clientX) {
+  const st = chartState, svg = $("chart");
+  if (!st) return;
+  const rect = svg.getBoundingClientRect();
+  if (!rect.width) return;
+  const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  const i = Math.round(ratio * (st.buckets.length - 1));
+  if (i === st.sel) return;
+  st.sel = i;
+  const b = st.buckets[i];
+  const x = st.X(i), y = st.Y(b.v);
+  const cl = svg.querySelector(".cross-line");
+  const cd = svg.querySelector(".cross-dot");
+  if (cl) { cl.setAttribute("x1", x); cl.setAttribute("x2", x); }
+  if (cd) { cd.setAttribute("cx", x); cd.setAttribute("cy", y); }
+  svg.classList.add("scrubbing");
+  const tip = $("chartTip");
+  const chg = b.change;
+  tip.innerHTML = '<div class="tt">' + bucketLabel(b, st.rng) + "</div>"
+    + '<div class="tv ' + (b.v >= 0 ? "green" : "red") + '">'
+    + money(b.v) + ' <small style="font-size:11px;color:#aeb6c2">USDT</small></div>'
+    + '<div class="tc ' + (chg >= 0 ? "green" : "red") + '">'
+    + (b.kind === "hour" ? "This hour " : b.kind === "day" ? "This day " : "")
+    + money(chg) + (b.count ? " · " + b.count + " trades" : "") + "</div>";
+  const wrapW = $("chartWrap").clientWidth || rect.width;
+  const px = ratio * wrapW;
+  tip.style.left = Math.max(64, Math.min(wrapW - 64, px)) + "px";
+  tip.style.top = Math.max(58, y / st.H * rect.height) + "px";
+  tip.classList.add("show");
+  $("chartRead").innerHTML = "<b>" + bucketLabel(b, st.rng) + "</b> · "
+    + money(b.v) + " cumulative · " + money(chg) + " in this "
+    + (b.kind === "hour" ? "hour" : b.kind === "6h" ? "period" : "day");
+  const totalEl = $("homeTotal");
+  totalEl.className = "total " + (b.v >= 0 ? "green" : "red");
+  totalEl.innerHTML = (b.v > 0 ? "+" : "") + b.v.toFixed(2)
+    + " <small>USDT</small>";
+  try {
+    if (tg && tg.HapticFeedback.selectionChanged)
+      tg.HapticFeedback.selectionChanged();
+    else haptic("light");
+  } catch(e) {}
+}
+function scrubEnd() {
+  const st = chartState, svg = $("chart");
+  if (!st) return;
+  st.sel = -1;
+  svg.classList.remove("scrubbing");
+  $("chartTip").classList.remove("show");
+  const latest = st.buckets[st.buckets.length - 1];
+  $("chartRead").innerHTML = "<b>" + bucketLabel(latest, st.rng) + "</b> · "
+    + money(latest.v) + " · drag to inspect";
+  const totalEl = $("homeTotal");
+  totalEl.className = "total " + (st.total >= 0 ? "green" : "red");
+  totalEl.innerHTML = (st.total > 0 ? "+" : "") + st.total.toFixed(2)
+    + " <small>USDT</small>";
+}
+(function bindScrub() {
+  const wrap = $("chartWrap");
+  let down = false;
+  wrap.addEventListener("pointerdown", e => {
+    down = true;
+    try { wrap.setPointerCapture(e.pointerId); } catch(err) {}
+    scrubTo(e.clientX);
+  });
+  wrap.addEventListener("pointermove", e => { if (down) scrubTo(e.clientX); });
+  ["pointerup", "pointercancel"].forEach(ev =>
+    wrap.addEventListener(ev, () => { down = false; scrubEnd(); }));
+})();
 function renderPnl() {
   const d = data;
   $("pnlSub").textContent = d.label + " · total " + money(d.total)
@@ -556,12 +690,11 @@ function openSheet(p) {
     + statCard("Cost", "$" + p.cost.toFixed(2), "")
     + statCard("Claim", "$" + p.claim.toFixed(2), "")
     + "</div>"
-    + '<button class="big-btn" id="sheetCard">📸 Card for this pair</button>';
+    + '<button class="big-btn" id="sheetCard">📸 PnL Card (All Pairs)</button>';
   $("sheet").classList.add("show");
   $("sheetBack").classList.add("show");
   $("sheetCard").onclick = () => {
-    cardPair = p.name; cardRange = range; syncSegs(); closeSheet();
-    goto("card"); renderCardPairs();
+    cardRange = range; syncSegs(); closeSheet(); goto("card");
   };
 }
 function closeSheet() {
@@ -570,26 +703,9 @@ function closeSheet() {
 }
 $("sheetBack").onclick = closeSheet;
 /* ---------- Card ---------- */
-function renderCardPairs() {
-  const names = [null].concat(data ? (data.available_pairs || []) : []);
-  const box = $("cardPairs");
-  box.innerHTML = "";
-  names.forEach((name, i) => {
-    const b = document.createElement("button");
-    b.className = "chip" + (cardPair === name ? " active" : "");
-    b.textContent = name ? name.replace(" Up/Down", "") : "All Pairs";
-    if (!reduced) b.style.animation = "pop .45s var(--spring) both " + (i * 0.05) + "s";
-    b.onclick = () => {
-      if (cardPair === name) return;
-      cardPair = name; haptic("light"); hideCard(); renderCardPairs();
-    };
-    box.appendChild(b);
-  });
-}
 function hideCard() { $("cardWrap").classList.remove("show"); }
 function cardQs() {
-  return "?range=" + cardRange
-    + (cardPair ? "&pair=" + encodeURIComponent(cardPair) : "");
+  return "?range=" + cardRange;  // card always all pairs
 }
 $("cardBtn").onclick = async () => {
   const btn = $("cardBtn");
@@ -623,7 +739,7 @@ $("sendBtn").onclick = async () => {
   btn.disabled = true; btn.textContent = "✈️ Sending…"; haptic("medium");
   try {
     await api("/api/card/send", {method: "POST",
-      body: JSON.stringify({range: cardRange, pair: cardPair || ""})});
+      body: JSON.stringify({range: cardRange})});
     toast("Photo sent to your bot chat ✈️", "ok");
   } catch (e) { toast(e.message, "error"); }
   finally { btn.disabled = false; btn.textContent = "✈️ Send to chat"; }

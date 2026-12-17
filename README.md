@@ -2,17 +2,18 @@
 
 Telegram bot-এ তোমার Binance Prediction-এর সব profit দেখাবে —
 pair অনুযায়ী আলাদা আলাদা (BTC 15m, ETH 15m, NVDA, আর যা যা trade করেছ সব),
-**1D / 7D / 30D / All** button সহ। যেকোনো **pair (BTC 15m / ETH 15m / NVDA…)
-বা All Pairs × যেকোনো range** বেছে **📸 PnL Card**-এ click করলে Binance
-Prediction share card-এর হুবহু copy look-এর PnL photo তৈরি হবে (কালো
-background, হলুদ BINANCE logo, Won/Loss pill, বড় সবুজ/লাল total, ROI pill,
-Total Cost / Total Claim, QR code)।
+**1D / 7D / 30D / All** button সহ। **📸 PnL Card**-এ click করলে Binance
+Prediction share card-এর copy look-এর PnL photo তৈরি হবে — সব pair মিলিয়ে
+(All Pairs), বেছে নেওয়া সময়ের জন্য, title-এ শুধু তারিখের range
+(কোন তারিখ থেকে কোন তারিখ), কোনো pair-এর নাম নয়, QR code নয়, নিচে
+বাড়তি লেখা নয় (কালো background, হলুদ BINANCE logo, Won/Loss pill,
+বড় সবুজ/লাল total, ROI pill, Total Cost / Total Claim)।
 
 Bot-এর ভেতরে **📊 Open App** button-এ Telegram Mini App (Web App)-ও আছে —
 নিচে bottom navigation সহ আসল app-এর মতো premium interface: **Home**
-(animated total, ROI, cumulative chart, quick stats), **PnL** (pair
+(animated total, ROI, time chart — drag করে কোন ঘণ্টা/দিনে PnL কেমন ছিল দেখা যায়, quick stats), **PnL** (pair
 breakdown, pair-এ tap করলে detail), **Bot** (auto trade), **Card**
-(pair × range বেছে card generate, preview, **Send to chat** দিয়ে bot
+(range বেছে All Pairs card generate, preview, **Send to chat** দিয়ে bot
 chat-এ photo পাঠানো, download/share), **Settings** (dark/light, refresh)।
 
 **Prediction PnL** (Binance account-এর সব settled trade-এর profit) আর
@@ -95,7 +96,7 @@ initData যাচাই করে তোমার user id মিললেই da
 - **1D / 7D / 30D / All** button — সময় বদলাও
 - **Pair button** (BTC 15m, ETH 15m, NVDA…) — শুধু ওই pair বেছে নাও,
   **All Pairs** দিলে সব একসাথে
-- **📸 PnL Card** — বেছে নেওয়া pair × সময়ের Binance-style PnL photo
+- **📸 PnL Card** — বেছে নেওয়া সময়ের All Pairs Binance-style PnL photo (তারিখের range সহ)
 - **📊 Open App** — Mini App খোলো (smooth interface, card download সহ)
 - **🔄 Refresh** — Binance থেকে নতুন হিসাব আনো
 

@@ -101,9 +101,9 @@ def report_text(summary):
         for p in summary["pairs"]:
             lines.append(f"{'🟢' if p['pnl'] >= 0 else '🔴'} <b>{p['name']}</b>  "
                          f"{money(p['pnl'])}  <i>({p['count']} trades)</i>")
-        lines += ["", "Tap a pair below, then 📸 PnL Card for its card."]
+        lines += ["", "Tap 📸 PnL Card for the all-pairs card."]
     else:
-        lines.append("Tap 📸 PnL Card for this pair's card, "
+        lines.append("Tap 📸 PnL Card for the all-pairs card, "
                      "or All Pairs to go back.")
     if DEMO:
         lines += ["", "<i>Demo data — not real money.</i>"]
@@ -138,16 +138,14 @@ def send_report(chat_id, message_id=None):
 def send_card(chat_id):
     st = chat_state(chat_id)
     try:
-        summary = aggregate(positions(), st["range"], pair=st["pair"])
+        # Card is always all pairs combined for the selected range.
+        summary = aggregate(positions(), st["range"], pair=None)
     except BinanceError as e:
         tg("sendMessage", json={"chat_id": chat_id, "text": f"⚠️ {e}"})
         return
     png = render_card(summary, demo=DEMO)
-    sel = (st["pair"] or "All Pairs").replace(" Up/Down", "")
-    tg("sendPhoto",
-       data={"chat_id": chat_id,
-             "caption": f"{sel} — {RANGE_LABELS[st['range']]}: "
-                        f"{money(summary['total'])}"},
+    # No caption: Sifat wants the card photo clean, no text under it.
+    tg("sendPhoto", data={"chat_id": chat_id},
        files={"photo": ("pnl-card.png", png, "image/png")})
 
 
