@@ -121,6 +121,11 @@ def send_report(chat_id, message_id=None):
     except BinanceError as e:
         tg("sendMessage", json={"chat_id": chat_id, "text": f"⚠️ {e}"})
         return
+    except Exception as e:
+        print("send_report error:", type(e).__name__, e, flush=True)
+        tg("sendMessage", json={"chat_id": chat_id,
+                                "text": f"⚠️ Error: {type(e).__name__}: {e}"})
+        return
     payload = {"chat_id": chat_id, "text": report_text(summary),
                "parse_mode": "HTML", "reply_markup": keyboard(chat_id)}
     if message_id:
@@ -192,7 +197,25 @@ def handle_message(msg):
             "text": "Private bot. Owner: set ALLOWED_TELEGRAM_USER_ID "
                     f"in Railway Variables (your id: {user_id})."})
         return
-    if text.startswith(("/profit", "/start", "/pnl")):
+    if text.startswith(("/start", "/app")):
+        # Instant welcome + Open App button; never fetch Binance here,
+        # so the Mini App entry always appears immediately.
+        rows = []
+        if WEBAPP_URL:
+            rows.append([{"text": "📊 Open App",
+                          "web_app": {"url": WEBAPP_URL}}])
+        rows.append([{"text": "💰 Prediction PnL",
+                      "callback_data": "refresh"}])
+        tg("sendMessage", json={
+            "chat_id": chat_id, "parse_mode": "HTML",
+            "text": "<b>Binance Prediction PnL</b>\n"
+                    "Tap 📊 Open App for the Mini App "
+                    "(PnL + Bot Trade tabs).\n"
+                    "/profit PnL here · /autostatus bot status",
+            "reply_markup": {"inline_keyboard": rows}})
+    elif text.startswith(("/profit", "/pnl")):
+        tg("sendMessage", json={"chat_id": chat_id,
+                                "text": "⏳ Loading Binance history..."})
         send_report(chat_id)
     elif text.startswith("/autostart"):
         AUTO.start_paper()
