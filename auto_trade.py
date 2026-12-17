@@ -91,6 +91,28 @@ def entry_allowed(pair_key, elapsed_sec, payout):
     return True
 
 
+def entry_block_reason(pair_key, elapsed_sec, payout):
+    """Why an entry did not fill, for UNFILLED notifications.
+
+    Sifat asked 2026-12-17: fill na hole reason dite hobe.
+    """
+    cfg = PAIRS[pair_key]
+    lo, hi = cfg["band"]
+    if payout is None:
+        return "no payout quote"
+    if payout < lo:
+        return f"payout {payout:.2f}x below {lo:.2f}x band"
+    if payout > hi:
+        return f"payout {payout:.2f}x above {hi:.2f}x band max"
+    if elapsed_sec < cfg["early_sec"] and payout < 2.00:
+        mins = cfg["early_sec"] / 60
+        return (f"payout {payout:.2f}x below 2.00x early rule "
+                f"(first {mins:g} min)")
+    if elapsed_sec > cfg["retry_sec"]:
+        return "entry window passed"
+    return ""
+
+
 def candle_colour(open_px, close_px):
     return "green" if close_px >= open_px else "red"
 
@@ -493,6 +515,7 @@ class AutoTrader:
                 fill = self._paper_entry(pair, rnd, stake, elapsed)
         except Exception as e:
             self.last_error = f"entry {pair}: {e}"
+            rnd["unfilled_reason"] = f"API error: {str(e)[:100]}"
             if rnd["mode"] == "live":
                 self.live_errors += 1
                 self._notify_safe(f"⚠️ Live entry error {pair}: {e}")
@@ -532,12 +555,19 @@ class AutoTrader:
                     return {"step": rnd["step"], "stake": stake,
                             "payout": q["payout"], "simulated": False,
                             "source": "binance-quote"}
+                if q:
+                    rnd["last_payout"] = q["payout"]
+                    rnd["unfilled_reason"] = entry_block_reason(
+                        pair, elapsed, q["payout"])
                 return None
             except Exception as e:
                 self.last_error = f"paper quote {pair}: {e}"
                 # fall through to simulated, labelled as such
         payout = simulated_payout(f"{rnd['id']}-s{rnd['step']}")
         if not entry_allowed(pair, elapsed, payout):
+            rnd["last_payout"] = payout
+            rnd["unfilled_reason"] = entry_block_reason(
+                pair, elapsed, payout)
             return None
         return {"step": rnd["step"], "stake": stake, "payout": payout,
                 "simulated": True, "source": "simulated"}
@@ -553,8 +583,13 @@ class AutoTrader:
         end_ms = rnd["candle_start_ms"] + PAIRS[pair]["tf_sec"] * 1000
         q = client.quote_for(pair, rnd["direction"], stake, end_ms)
         if q is None:
-            return None  # market not found/ambiguous: skip, never guess
+            # market not found/ambiguous: skip, never guess
+            rnd["unfilled_reason"] = "market not found or ambiguous"
+            return None
+        rnd["last_payout"] = q["payout"]
         if not entry_allowed(pair, elapsed, q["payout"]):
+            rnd["unfilled_reason"] = entry_block_reason(
+                pair, elapsed, q["payout"])
             return None
         # Every live order attempt is logged before placement.
         print(f"LIVE ORDER ATTEMPT {pair} {rnd['direction']} "
@@ -605,9 +640,15 @@ class AutoTrader:
             result = "UNFILLED" if not filled else "DONE"
             if not filled and rnd["step"] == 2 and rnd["fills"]:
                 result = "STEP2_UNFILLED"  # pnl already carries -$1
+        reason = ""
+        if result in ("UNFILLED", "STEP2_UNFILLED"):
+            reason = (rnd.get("unfilled_reason")
+                      or "entry window passed without fill")
         record = {
             "id": rnd["id"], "pair": pair, "direction": rnd["direction"],
             "mode": rnd["mode"], "result": result,
+            "reason": reason,
+            "last_payout": rnd.get("last_payout"),
             "pnl": round(rnd["pnl"], 4), "fills": rnd["fills"],
             "started_ms": rnd["started_ms"],
             "finished_ms": int(time.time() * 1000),
@@ -627,7 +668,8 @@ class AutoTrader:
         self._notify_safe(
             f"{icon} {'LIVE' if rnd['mode'] == 'live' else 'Paper'} result"
             f" · {pair} {rnd['direction'].title()} {result}"
-            f" · round {rnd['pnl']:+.2f} USDT"
+            + (f" · {reason}" if reason else "")
+            + f" · round {rnd['pnl']:+.2f} USDT"
             + (f" · paper balance ${self.paper_balance:.2f}"
                if rnd["mode"] == "paper" else ""),
             mode=rnd["mode"])

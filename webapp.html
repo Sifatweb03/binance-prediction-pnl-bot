@@ -1063,7 +1063,9 @@ function renderBot(st) {
     ? st.recent_rounds.map(r =>
         '<div class="round-row"><span>' + (r.pnl > 0 ? "🟢" : r.pnl < 0 ? "🔴" : "⚪")
         + " " + r.pair + " " + r.direction + " " + r.result
-        + ' <span class="ct">(' + r.mode + ')</span></span>'
+        + ' <span class="ct">(' + r.mode + ')</span>'
+        + (r.reason ? '<br><span class="ct">' + r.reason + '</span>' : '')
+        + '</span>'
         + '<span class="amt ' + (r.pnl >= 0 ? "green" : "red") + '">'
         + money(r.pnl) + "</span></div>").join("")
     : '<p class="note">No bot rounds yet. Start Paper to begin.</p>';

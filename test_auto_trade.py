@@ -10,7 +10,8 @@ import unittest
 import urllib.request
 import urllib.error
 
-from auto_trade import AutoTrader, PairMachine, entry_allowed  # noqa: E402
+from auto_trade import (AutoTrader, PairMachine, entry_allowed,
+                        entry_block_reason)  # noqa: E402
 import webapp  # noqa: E402
 from mock_data import mock_positions  # noqa: E402
 
@@ -789,6 +790,44 @@ class NotificationTest(unittest.TestCase):
         t.tick(now, candles_by_pair={"BTC15": candles})
         self.assertEqual(t.rounds, [])
         self.assertEqual([m for m in msgs if "result" in m], [])
+
+    def test_unfilled_reason_formatting(self):
+        self.assertEqual(entry_block_reason("ETH1H", 300, 1.62),
+                         "payout 1.62x below 1.85x band")
+        self.assertEqual(entry_block_reason("ETH1H", 300, 3.10),
+                         "payout 3.10x above 2.80x band max")
+        self.assertIn("early rule",
+                      entry_block_reason("ETH1H", 60, 1.95))
+        self.assertEqual(entry_block_reason("ETH1H", 300, 2.10), "")
+
+    def test_live_unfilled_notification_includes_reason(self):
+        msgs = []
+
+        class FakeClient:
+            def quote_for(self, pair, direction, stake, end_ms):
+                return {"payout": 1.62, "quote_id": "q1"}
+
+        t = make_trader(notify=msgs.append,
+                        live_client_factory=lambda: FakeClient())
+        t.start_live(confirm=True)
+        msgs.clear()
+        base = 1_700_000_100_000
+        rnd = {"id": f"ETH1H-{base}", "pair": "ETH1H",
+               "direction": "DOWN", "run_colour": "green", "step": 1,
+               "state": "awaiting_entry", "candle_start_ms": base,
+               "mode": "live", "pnl": 0.0, "fills": [],
+               "started_ms": base}
+        t.active["ETH1H"] = rnd
+        t._try_entry("ETH1H", base + 300_000)  # payout below band
+        self.assertEqual(rnd["state"], "awaiting_entry")
+        t._finish_round("ETH1H", rnd, filled=False, last_colour="green")
+        results = [m for m in msgs if "LIVE result" in m]
+        self.assertEqual(len(results), 1, msgs)
+        self.assertIn("UNFILLED · payout 1.62x below 1.85x band",
+                      results[0])
+        self.assertEqual(t.rounds[0]["reason"],
+                         "payout 1.62x below 1.85x band")
+        self.assertEqual(t.rounds[0]["last_payout"], 1.62)
 
 
 class StatsCalendarApiTest(unittest.TestCase):
