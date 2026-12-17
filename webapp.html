@@ -238,9 +238,6 @@ padding:2px 8px;border-radius:999px;vertical-align:2px;margin-left:6px}
 .badge.mine{background:var(--panel2);color:var(--gray)}
 .badge.paper{background:rgba(146,154,165,.2);color:var(--gray)}
 .badge.live{background:rgba(246,70,93,.18);color:var(--red)}
-.wallet-open{display:flex;align-items:center;gap:9px;padding:11px 0;
-border-top:1px solid var(--border);font-size:14.5px}
-.wallet-open .amt{margin-left:auto;font-weight:800;font-variant-numeric:tabular-nums}
 #ddChart{width:100%;height:74px;display:block;margin-top:10px}
 nav.bottom{position:fixed;left:50%;transform:translateX(-50%);bottom:0;z-index:40;
 width:100%;max-width:560px;display:flex;padding:10px 14px calc(10px + env(safe-area-inset-bottom));
@@ -306,20 +303,12 @@ transition-duration:.01ms!important}}
 <nav class="seg" id="homeRanges"><span class="thumb"></span>
 <button data-range="1d" class="active">1D</button><button data-range="7d">7D</button>
 <button data-range="30d">30D</button><button data-range="all">All</button></nav>
-<div class="hero" id="walletCard" style="margin-top:18px;padding:20px 22px">
-<div class="lb">💰 Prediction Wallet
-<button class="icon-btn" id="walletRefresh" aria-label="Refresh wallet"
-style="float:right;width:34px;height:34px;font-size:15px;margin-top:-6px">↻</button></div>
-<div class="total" id="walletBal" style="font-size:38px">— <small>USDT</small></div>
-<div class="meta" id="walletMeta">Loading balance…</div>
-<div id="walletOpen"></div>
-</div>
 <div class="grid" id="homeStats" style="margin-top:18px"></div>
 <div><h2>Stats · after fees</h2><div class="grid" id="homeExtraStats"></div></div>
-<div><h2>Drawdown / Risk · all time</h2>
+<div><h2>Drawdown / Risk · Last 7 days</h2>
 <div class="grid" id="homeRiskStats"></div>
 <div class="hero" style="margin-top:10px;padding:16px 18px">
-<div class="lb">Drawdown chart · by day</div>
+<div class="lb">Drawdown chart · Last 7 days · by day</div>
 <svg id="ddChart" viewBox="0 0 480 74" preserveAspectRatio="none"></svg>
 <div class="meta" id="ddMeta"></div></div></div>
 <div><h2>Quick actions</h2>
@@ -558,7 +547,6 @@ function goto(v) {
   requestAnimationFrame(moveAllThumbs);
   if (v === "bot") loadBot();
   if (v === "history") loadHistory(true);
-  if (v === "home") loadWallet();
 }
 document.querySelectorAll("#bottomNav button").forEach(b =>
   b.onclick = () => goto(b.dataset.view));
@@ -636,7 +624,7 @@ async function load(force) {
     [renderHome, renderPnl].forEach(fn => {
       try { fn(); } catch (e) { console.error(fn.name, e); }
     });
-    loadStats(); loadCalendar(); loadWallet();
+    loadStats(); loadCalendar();
   } catch (e) {
     toast(e.message, "error");
     $("homeSub").textContent = "Could not load — tap refresh ↻";
@@ -1341,80 +1329,6 @@ $("setDaily").onclick = () => toggleSetting("daily_report", "Daily report");
 $("setPaperNotify").onclick = () =>
   toggleSetting("paper_notifications", "Paper notifications");
 
-/* ---------- wallet balance + open positions ---------- */
-let walletBusy = false;
-async function loadWallet() {
-  if (walletBusy) return;
-  walletBusy = true;
-  const btn = $("walletRefresh");
-  if (btn) btn.classList.add("spinning");
-  try {
-    const w = await (await api("/api/wallet")).json();
-    renderWallet(w);
-  } catch (e) {
-    $("walletMeta").textContent = "Balance unavailable — tap ↻";
-    toast(e.message, "error");
-  } finally {
-    walletBusy = false;
-    if (btn) btn.classList.remove("spinning");
-  }
-}
-function renderWallet(w) {
-  const bal = $("walletBal");
-  if (w.available == null) {
-    bal.innerHTML = "— <small>USDT</small>";
-    $("walletMeta").textContent =
-      "Balance not returned by Binance API — check Prediction wallet in the app";
-  } else {
-    bal.className = "total " + (w.available >= 0 ? "green" : "red");
-    bal.style.fontSize = "38px";
-    countUp(bal, 0, w.available,
-      v => v.toFixed(2) + " <small>USDT</small>", 650);
-    $("walletMeta").innerHTML = "Available"
-      + (w.total != null && w.total !== w.available
-         ? " · Total <b>$" + w.total.toFixed(2) + "</b>" : "")
-      + " · Prediction wallet";
-  }
-  const open = w.open || [], botActive = w.bot_active || [];
-  let html = "";
-  if (open.length) {
-    html += '<h2 style="margin:16px 0 4px">Open positions / orders ('
-      + open.length + ")</h2>" + open.map(o =>
-      '<div class="wallet-open"><span>' + (o.outcome === "Down" ? "🔽"
-        : o.outcome === "Up" ? "🔼" : "◆") + " "
-      + escapeHtml(String(o.title).replace(" Up/Down", ""))
-      + (o.outcome ? " · " + escapeHtml(o.outcome) : "")
-      + '<div class="ct" style="color:var(--gray);font-size:12px">'
-      + (o.cost != null ? "Cost $" + o.cost.toFixed(2) : "")
-      + (o.value != null ? " · Value $" + o.value.toFixed(2) : "")
-      + "</div></span>"
-      + (o.pnl != null ? '<span class="amt '
-         + (o.pnl >= 0 ? "green" : "red") + '">' + money(o.pnl)
-         + "</span>" : "") + "</div>").join("");
-  }
-  if (botActive.length) {
-    html += '<h2 style="margin:16px 0 4px">Bot open rounds</h2>'
-      + botActive.map(a =>
-        '<div class="wallet-open"><span>🤖 ' + a.pair + " "
-        + a.direction + " · step " + a.step
-        + ' <span class="ct" style="color:var(--gray);font-size:12px">('
-        + a.mode + " · " + a.state.replace(/_/g, " ") + ")</span></span></div>"
-        ).join("");
-  }
-  if (!open.length && !botActive.length)
-    html = '<div class="meta">No open positions right now</div>';
-  if (w.errors && w.errors.length)
-    html += '<div class="meta">⚠️ ' + escapeHtml(w.errors.join(" · "))
-      + "</div>";
-  $("walletOpen").innerHTML = html;
-}
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, c =>
-    ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;",
-      "'": "&#39;"}[c]));
-}
-$("walletRefresh").onclick = () => { haptic("light"); loadWallet(); };
-
 /* ---------- trade history ---------- */
 function fmtHistTime(t) {
   if (!t) return "—";
@@ -1515,7 +1429,7 @@ async function refreshAll() {
   b.classList.add("spinning"); haptic("light");
   Object.keys(cache).forEach(k => delete cache[k]);
   await load(true);
-  loadBot(); loadWallet();
+  loadBot();
   if (view === "history") loadHistory(true);
   b.classList.remove("spinning");
   toast("Refreshed ↻", "ok");

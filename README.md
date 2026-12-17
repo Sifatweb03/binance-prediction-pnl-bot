@@ -161,13 +161,11 @@ payout band 15m-এ 1.85x–3.00x, 1h-এ 1.85x–2.80x।
   50 করে Load more। Bot live trade ledger-এর সাথে match করে চেনা হয়
   (pair + direction + stake + সময়); paper round PAPER label দিয়ে
   আসে, Prediction PnL-এর সাথে কখনো যোগ হয় না।
-- **💰 Balance + Open position (Home):** Prediction wallet balance আর
-  open position/order list, ↻ refresh। Binance API balance field না
-  দিলে "—" দেখাবে, অনুমান করে সংখ্যা বসানো হয় না।
 - **📉 Drawdown / Risk (Home):** Max Drawdown ($ + %), current
   drawdown, longest losing streak (trades + days), recovery time
   (trough থেকে peak-এ ফিরতে কতদিন / not recovered yet), drawdown
-  chart — সব all-time settled PnL থেকে।
+  chart — সব **শেষ ৭ দিনের** (Dhaka calendar, আজসহ ৭ দিন) settled
+  PnL থেকে, আগের history হিসেবে আসে না।
 - **🔊 Sound:** tap / page switch / card success / win-loss-এ soft
   sound (WebAudio, file লাগে না)। Settings → Sound on/off, choice
   save থাকে। Default ON।

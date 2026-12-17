@@ -253,7 +253,9 @@ def compute_stats(positions, range_key="all", now_ms=None):
     """Win streak, best/worst day, most profitable pair (after fees).
 
     Streaks/best-worst are all-time (Dhaka days); most profitable pair
-    is given both all-time and for the selected range.
+    is given both all-time and for the selected range. Drawdown/risk
+    is LAST 7 DAYS only (Dhaka calendar: today-6 00:00 -> now),
+    cumulative PnL restarting from 0 at the window start.
     """
     now_ms = now_ms or int(time.time() * 1000)
     ordered = sorted((p for p in positions if p.get("settled_ms")),
@@ -283,12 +285,25 @@ def compute_stats(positions, range_key="all", now_ms=None):
             return None
         t = rows[0]
         return {"name": t["name"], "pnl": t["pnl"], "count": t["count"]}
+    # Risk window: last 7 Dhaka calendar days only.
+    risk_cutoff = range_cutoff_ms("7d", now_ms)
+    risk_ordered = [p for p in ordered
+                    if risk_cutoff <= p["settled_ms"] <= now_ms]
+    risk_by_day = defaultdict(lambda: Decimal(0))
+    for p in risk_ordered:
+        risk_by_day[_settled_date(p)] += p["pnl"]
+    risk = compute_risk(risk_ordered, risk_by_day)
+    risk["window"] = "last_7_days"
+    risk["window_start"] = datetime.fromtimestamp(
+        risk_cutoff / 1000, DHAKA).date().isoformat()
+    risk["window_end"] = datetime.fromtimestamp(
+        now_ms / 1000, DHAKA).date().isoformat()
     return {"current_streak": current_streak, "best_streak": best_streak,
             "best_day": best_day, "worst_day": worst_day,
             "top_pair_all": top_pair("all"),
             "top_pair_range": top_pair(range_key),
             "range": range_key, "trading_days": len(by_day),
-            "risk": compute_risk(ordered, by_day)}
+            "risk": risk}
 
 
 def calendar_month(positions, year, month):

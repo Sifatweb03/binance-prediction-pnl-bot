@@ -191,12 +191,16 @@ class ApiTest(unittest.TestCase):
                        "setPaperNotify", "/api/stats", "/api/calendar",
                        "/api/settings", "Win streak", "Calendar",
                        "view-history", "histList", "histFilters",
-                       "/api/history", "/api/wallet", "walletCard",
-                       "walletOpen", "homeRiskStats", "ddChart",
+                       "/api/history", "homeRiskStats", "ddChart",
+                       "Drawdown / Risk · Last 7 days",
                        "Max Drawdown", "setSound", "playSound",
                        "pnlbot-sound", 'range = "1d"',
                        'class="view show" id="view-home"'):
             self.assertIn(needle, html)
+        # Prediction Wallet section removed from Home (Sifat 2026-12-17)
+        for gone in ("walletCard", "walletOpen", "walletBal",
+                     "Prediction Wallet", "/api/wallet", "loadWallet"):
+            self.assertNotIn(gone, html)
 
     def test_profit_series_and_card_png_demo(self):
         code, body = self.req("/api/profit?range=7d")
@@ -970,7 +974,7 @@ class HistoryWalletRiskTest(unittest.TestCase):
                       "cost": Decimal("10"),
                       "claim": Decimal("10") + Decimal(v),
                       "settled_ms": ms(d)} for v, d in pnls]
-        r = compute_stats(positions, "all")["risk"]
+        r = compute_stats(positions, "all", now_ms=ms(15))["risk"]
         self.assertEqual(float(r["max_drawdown"]), 12.0)
         self.assertAlmostEqual(r["max_drawdown_pct"], 120.0)
         self.assertEqual(r["peak_date"], "2026-12-10")
@@ -982,10 +986,49 @@ class HistoryWalletRiskTest(unittest.TestCase):
         self.assertEqual(r["longest_losing_days"], 2)
         self.assertEqual(len(r["dd_series"]), 5)
         # Not recovered variant
-        r2 = compute_stats(positions[:4], "all")["risk"]
+        r2 = compute_stats(positions[:4], "all", now_ms=ms(13))["risk"]
         self.assertFalse(r2["recovered"])
         self.assertIsNone(r2["recovery_days"])
         self.assertEqual(float(r2["current_drawdown"]), 7.0)
+        # Window is last 7 Dhaka days: an older huge peak/trough must
+        # NOT affect drawdown. Old: +100 (Dec1) then -90 (Dec2);
+        # recent window (Dec11-17): +5, -2, +1 -> max DD 2.
+        old_pos = [
+            {"title": "BTC Up or Down 15m", "market_title": "",
+             "outcome": "Up", "pnl": Decimal(v), "cost": Decimal("10"),
+             "claim": Decimal("10") + Decimal(v),
+             "settled_ms": ms(d)}
+            for v, d in [("100", 1), ("-90", 2), ("5", 15),
+                         ("-2", 16), ("1", 17)]]
+        r3 = compute_stats(old_pos, "all", now_ms=ms(17))["risk"]
+        self.assertEqual(r3["window"], "last_7_days")
+        self.assertEqual(r3["window_start"], "2026-12-11")
+        self.assertEqual(r3["window_end"], "2026-12-17")
+        self.assertEqual(float(r3["max_drawdown"]), 2.0)
+        self.assertEqual(r3["peak_date"], "2026-12-15")
+        self.assertEqual(r3["trough_date"], "2026-12-16")
+        self.assertTrue(all(s["date"] >= "2026-12-11"
+                            for s in r3["dd_series"]))
+        # Boundary: trade exactly at window start 00:00 Dhaka counts,
+        # one ms before does not.
+        from datetime import datetime as _dt
+        start_ms = int(_dt(2026, 12, 11, tzinfo=tz).timestamp() * 1000)
+        edge = [
+            {"title": "BTC Up or Down 15m", "market_title": "",
+             "outcome": "Up", "pnl": Decimal("50"),
+             "cost": Decimal("10"), "claim": Decimal("60"),
+             "settled_ms": start_ms - 1},
+            {"title": "BTC Up or Down 15m", "market_title": "",
+             "outcome": "Up", "pnl": Decimal("4"),
+             "cost": Decimal("10"), "claim": Decimal("14"),
+             "settled_ms": start_ms},
+            {"title": "BTC Up or Down 15m", "market_title": "",
+             "outcome": "Up", "pnl": Decimal("-1"),
+             "cost": Decimal("10"), "claim": Decimal("9"),
+             "settled_ms": ms(17)}]
+        r4 = compute_stats(edge, "all", now_ms=ms(17))["risk"]
+        self.assertEqual(float(r4["max_drawdown"]), 1.0)
+        self.assertEqual(float(r4["peak_pnl"]), 4.0)
 
     def test_wallet_parsing(self):
         from binance_client import normalize_open_order, normalize_wallet

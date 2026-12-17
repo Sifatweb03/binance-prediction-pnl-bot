@@ -111,6 +111,9 @@ def _stats_json(st):
             "top_pair_range": pair(st["top_pair_range"]),
             "range": st["range"], "trading_days": st["trading_days"],
             "risk": {
+                "window": risk.get("window", "last_7_days"),
+                "window_start": risk.get("window_start"),
+                "window_end": risk.get("window_end"),
                 "max_drawdown": rdec("max_drawdown"),
                 "max_drawdown_pct": (None if risk.get(
                     "max_drawdown_pct") is None else round(
