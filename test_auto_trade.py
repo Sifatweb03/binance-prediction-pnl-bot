@@ -10,8 +10,9 @@ import unittest
 import urllib.request
 import urllib.error
 
-from auto_trade import (AutoTrader, PairMachine, entry_allowed,
-                        entry_block_reason)  # noqa: E402
+from auto_trade import (AutoTrader, PairMachine, advance_signal,
+                        entry_allowed, entry_block_reason,
+                        simulated_payout)  # noqa: E402
 import webapp  # noqa: E402
 from mock_data import mock_positions  # noqa: E402
 
@@ -1341,3 +1342,151 @@ class PairGroupingTest(unittest.TestCase):
                              notify=lambda t: None, demo=True)
         self.assertEqual(trader2.settings["sound_style"], "arcade")
         self.assertFalse(trader2.settings["sound"])
+
+
+class AdvanceEntryTest(unittest.TestCase):
+    """Advance entry (Sifat 2026-12-17): N-1 closed + current strong."""
+
+    def find_entry(self, pair, tf_ms, pred):
+        base = 1_700_000_100_000 - (1_700_000_100_000 % tf_ms)
+        for k in range(500):
+            entry = base + k * tf_ms
+            if pred(simulated_payout(f"{pair}-{entry}-s1", pair)):
+                return entry
+        raise AssertionError("no entry start found")
+
+    def drive_advance(self, trader, entry, pair="BTC15", tf_ms=TF,
+                      run="green", move=0.3):
+        """One closed run candle (N=2) + strong current -> advance."""
+        trader.start_paper()
+        trader.set_settings({"paper_notifications": True})
+        closed = [candle(entry - 2 * tf_ms, run)]
+        current = {"start_ms": entry - tf_ms, "open_px": 100.0,
+                   "close_px": 100.0 + (move if run == "green" else -move)}
+        trader.tick(entry - 30_000, candles_by_pair={pair: closed},
+                    current_by_pair={pair: current})
+        return closed
+
+    def test_signal_detection(self):
+        m = PairMachine("BTC15")  # N=2: one closed green is N-1
+        m.on_closed_candle(0, "green")
+        cur = {"start_ms": TF, "open_px": 100.0, "close_px": 100.3}
+        self.assertEqual(
+            advance_signal("BTC15", m, cur, 2 * TF - 30_000), "DOWN")
+        # Weak move (<0.15%): no advance.
+        weak = {"start_ms": TF, "open_px": 100.0, "close_px": 100.05}
+        self.assertIsNone(
+            advance_signal("BTC15", m, weak, 2 * TF - 30_000))
+        # Too early in candle: no advance.
+        self.assertIsNone(
+            advance_signal("BTC15", m, cur, TF + 60_000))
+        # Current candle opposite colour: no advance.
+        opp = {"start_ms": TF, "open_px": 100.0, "close_px": 99.7}
+        self.assertIsNone(
+            advance_signal("BTC15", m, opp, 2 * TF - 30_000))
+
+    def test_defaults_and_toggle_persist(self):
+        t = make_trader(demo=True)
+        self.assertTrue(t.settings["advance_15m"])
+        self.assertTrue(t.settings["advance_1h"])
+        self.assertFalse(t.settings["advance_5m"])
+        t.set_settings({"advance_5m": True, "advance_15m": False})
+        t2 = AutoTrader(state_file=t.state_file, notify=lambda x: None,
+                        demo=True)
+        self.assertTrue(t2.settings["advance_5m"])
+        self.assertFalse(t2.settings["advance_15m"])
+        self.assertTrue(t2.settings["advance_1h"])
+
+    def test_paper_advance_fill_no_duplicate_win(self):
+        msgs = []
+        t = make_trader(notify=msgs.append)
+        entry = self.find_entry("BTC15", TF, lambda p: p >= 2.0)
+        closed = self.drive_advance(t, entry)
+        self.assertIn("BTC15", t.active)
+        rnd = t.active["BTC15"]
+        self.assertTrue(rnd["advance"])
+        self.assertEqual(rnd["state"], "awaiting_settle")
+        self.assertEqual(len(rnd["fills"]), 1)
+        self.assertTrue(rnd["fills"][0]["advance"])
+        self.assertTrue(any("ADVANCE" in m for m in msgs))
+        # Signal candle closes green: normal trigger must NOT duplicate.
+        closed = closed + [candle(entry - TF, "green")]
+        t.tick(entry + 120_000, candles_by_pair={"BTC15": closed})
+        self.assertEqual(len(t.active["BTC15"]["fills"]), 1)
+        self.assertEqual(len(t.rounds), 0)
+        # Entry candle red -> DOWN wins, ledger labelled ADVANCE.
+        closed = closed + [candle(entry, "red")]
+        t.tick(entry + TF + 120_000, candles_by_pair={"BTC15": closed})
+        self.assertEqual(len(t.rounds), 1)
+        self.assertEqual(t.rounds[0]["result"], "WIN")
+        self.assertTrue(t.rounds[0]["advance"])
+        self.assertFalse(t.rounds[0]["advance_flip"])
+        t.stop()
+
+    def test_step2_after_advance_loss(self):
+        t = make_trader()
+        entry = self.find_entry("BTC15", TF, lambda p: p >= 2.0)
+        closed = self.drive_advance(t, entry)
+        closed = closed + [candle(entry - TF, "green"),
+                           candle(entry, "green")]  # step1 DOWN loses
+        t.tick(entry + TF + 120_000, candles_by_pair={"BTC15": closed})
+        rnd = t.active["BTC15"]
+        self.assertEqual(rnd["step"], 2)
+        self.assertEqual(len(rnd["fills"]), 2)  # step2 entered normally
+        closed = closed + [candle(entry + TF, "red")]  # step2 wins
+        t.tick(entry + 2 * TF + 120_000,
+               candles_by_pair={"BTC15": closed})
+        self.assertEqual(t.rounds[0]["result"], "WIN")
+        self.assertTrue(t.rounds[0]["advance"])
+        self.assertEqual(len(t.rounds[0]["fills"]), 2)
+        t.stop()
+
+    def test_flip_at_close_noted_round_continues(self):
+        msgs = []
+        t = make_trader(notify=msgs.append)
+        entry = self.find_entry("BTC15", TF, lambda p: p >= 2.0)
+        closed = self.drive_advance(t, entry)
+        # Signal candle flips red at close: noted, round continues.
+        closed = closed + [candle(entry - TF, "red")]
+        t.tick(entry + 120_000, candles_by_pair={"BTC15": closed})
+        self.assertTrue(t.active["BTC15"]["advance_flip"])
+        self.assertTrue(any("flipped" in m for m in msgs))
+        closed = closed + [candle(entry, "red")]
+        t.tick(entry + TF + 120_000, candles_by_pair={"BTC15": closed})
+        self.assertTrue(t.rounds[0]["advance_flip"])
+        self.assertEqual(t.rounds[0]["result"], "WIN")
+        t.stop()
+
+    def test_low_payout_skips_advance_normal_entry_tries(self):
+        t = make_trader()
+        entry = self.find_entry("BTC15", TF, lambda p: 1.85 <= p < 2.0)
+        closed = self.drive_advance(t, entry)
+        self.assertNotIn("BTC15", t.active)  # advance skipped (<2.00x)
+        # Normal trigger at candle open still enters (band 1.85x+).
+        closed = closed + [candle(entry - TF, "green")]
+        t.tick(entry + 120_000, candles_by_pair={"BTC15": closed})
+        self.assertIn("BTC15", t.active)
+        self.assertFalse(t.active["BTC15"].get("advance"))
+        self.assertEqual(len(t.active["BTC15"]["fills"]), 1)
+        t.stop()
+
+    def test_5m_default_off_then_on(self):
+        tf5 = 300_000
+        entry = self.find_entry("BTC", tf5, lambda p: p >= 1.90)
+        t = make_trader()
+        t.set_pairs({"BTC": True})
+        t.start_paper()
+        closed = [candle(entry - 4 * tf5, "green"),
+                  candle(entry - 3 * tf5, "green"),
+                  candle(entry - 2 * tf5, "green")]  # N-1 = 3
+        current = {"start_ms": entry - tf5, "open_px": 100.0,
+                   "close_px": 100.2}
+        t.tick(entry - 20_000, candles_by_pair={"BTC": closed},
+               current_by_pair={"BTC": current})
+        self.assertNotIn("BTC", t.active)  # 5m advance OFF by default
+        t.set_settings({"advance_5m": True})
+        t.tick(entry - 15_000, candles_by_pair={"BTC": closed},
+               current_by_pair={"BTC": current})
+        self.assertIn("BTC", t.active)
+        self.assertTrue(t.active["BTC"]["advance"])
+        t.stop()

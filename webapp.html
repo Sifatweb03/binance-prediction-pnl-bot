@@ -401,6 +401,15 @@ the bot. Paper rounds are never added to Prediction PnL.</p></div>
 <button class="ghost-btn" id="botShareBtn">↗ Share…</button>
 </div>
 </div>
+<div><h2>⏩ Advance Entry</h2>
+<div class="sub" style="margin-bottom:10px">N−1 candle + চলতি candle-ও same colour, strong move হলে পরের candle-এর trade আগেই place হয় — payout বেশি পাওয়ার সুযোগ। Payout early rule-এর নিচে থাকলে advance হবে না, normal entry-ই হবে।</div>
+<button class="switch-row" id="adv15"><span>⏩ Advance · 15m pairs</span>
+<span class="switch on" id="adv15Switch"></span></button>
+<button class="switch-row" id="adv1h"><span>⏩ Advance · 1H pairs</span>
+<span class="switch on" id="adv1hSwitch"></span></button>
+<button class="switch-row" id="adv5"><span>⏩ Advance · 5m pairs</span>
+<span class="switch" id="adv5Switch"></span></button>
+</div>
 <div><h2>Pairs — tap to on/off</h2><div id="botPairs"></div></div>
 <div><h2>Bot PnL by pair</h2><div id="botPairPnl"></div></div>
 <div><h2>Recent rounds</h2><div id="botRounds"></div></div>
@@ -1081,6 +1090,10 @@ async function loadBot() {
 let lastRoundId = null;
 function renderBot(st) {
   botState = st;
+  if (st.settings) {
+    appSettings = Object.assign({}, appSettings, st.settings);
+    renderAdvance();
+  }
   const newest = st.recent_rounds && st.recent_rounds[0];
   if (newest && lastRoundId !== null && newest.id !== lastRoundId) {
     if (newest.result === "UNFILLED" || newest.pnl === 0)
@@ -1182,6 +1195,8 @@ function renderBot(st) {
     ? st.recent_rounds.map(r =>
         '<div class="round-row"><span>' + (r.pnl > 0 ? "🟢" : r.pnl < 0 ? "🔴" : "⚪")
         + " " + r.pair + " " + r.direction + " " + r.result
+        + (r.advance ? ' <span class="ct">⏩ ADVANCE'
+           + (r.advance_flip ? " (flipped)" : "") + '</span>' : '')
         + ' <span class="ct">(' + r.mode + ')</span>'
         + (r.reason ? '<br><span class="ct">' + r.reason + '</span>' : '')
         + '</span>'
@@ -1411,8 +1426,19 @@ $("calSendBtn").onclick = async () => {
   finally { btn.disabled = false; btn.textContent = "✈️ Send to chat"; }
 };
 let appSettings = {daily_report: true, paper_notifications: false,
-                   sound: true, sound_style: "soft"};
+                   sound: true, sound_style: "soft",
+                   advance_5m: false, advance_15m: true,
+                   advance_1h: true};
+function renderAdvance() {
+  $("adv15Switch").className = "switch"
+    + (appSettings.advance_15m ? " on" : "");
+  $("adv1hSwitch").className = "switch"
+    + (appSettings.advance_1h ? " on" : "");
+  $("adv5Switch").className = "switch"
+    + (appSettings.advance_5m ? " on" : "");
+}
 function renderSettings() {
+  renderAdvance();
   $("setDailySwitch").className = "switch"
     + (appSettings.daily_report ? " on" : "");
   $("setPaperNotifySwitch").className = "switch"
@@ -1484,6 +1510,12 @@ document.querySelectorAll("#soundStyles button").forEach(b =>
       renderSettings(); syncSegs();
     } catch(e) { /* local choice already saved */ }
   });
+$("adv15").onclick = () =>
+  toggleSetting("advance_15m", "Advance Entry 15m");
+$("adv1h").onclick = () =>
+  toggleSetting("advance_1h", "Advance Entry 1H");
+$("adv5").onclick = () =>
+  toggleSetting("advance_5m", "Advance Entry 5m");
 $("setDaily").onclick = () => toggleSetting("daily_report", "Daily report");
 $("setPaperNotify").onclick = () =>
   toggleSetting("paper_notifications", "Paper notifications");

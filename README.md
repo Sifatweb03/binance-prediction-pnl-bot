@@ -115,6 +115,16 @@ Payout band: **5m-এ 1.70x–2.80x, priority 1.90x+** (প্রথম ২ ম�
 শুধু 1.90x বা বেশি, তারপর ৪ মিনিট পর্যন্ত 1.70x থেকে), 15m-এ
 1.85x–3.00x, 1h-এ 1.85x–2.80x। NVDA candle Yahoo Finance থেকে আসে
 (US market খোলা থাকলেই), live market না মিললে skip + reason।
+**⏩ Advance Entry** (Bot tab-এ toggle: 15m/1H default ON, 5m default
+OFF): N−1টা closed candle একই রঙের আর চলতি candle-ও শেষ মুহূর্তে
+(15m/1H শেষ ৬০ সেকেন্ড, 5m শেষ ৩০ সেকেন্ড) একই রঙে strong move
+(15m/1H ≥0.15%, 5m ≥0.08%) হলে পরের candle-এর step 1 trade আগেই
+place হয় — payout বেশি পাওয়ার সুযোগ। Advance-এ payout early
+rule-এর (15m/1H ≥2.00x, 5m ≥1.90x) নিচে থাকলে advance হবে না,
+normal entry-ই হবে। Advance place হলে normal trigger duplicate
+হবে না; step 1 হারলে step 2 normal নিয়মেই হবে। শেষ মুহূর্তে
+candle উল্টে গেলে (flip) trade cancel হয় না — ledger/notification-এ
+note থাকে, round চলতে থাকে।
 
 - App-এর **🤖 Bot Trade** tab থেকে **▶ Start Paper / ⏹ Stop**, pair
   on/off (timeframe অনুযায়ী group করা), প্রতিটা pair-এর stake edit,

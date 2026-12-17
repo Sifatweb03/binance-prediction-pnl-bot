@@ -24,6 +24,20 @@ Strategy (exact, from his bot v4.18.6):
   first 5 min every 10s, first 1.5 min only >= 2.00x; 1h
   1.85x-2.80x, retry first 10 min, first 3 min only >= 2.00x.
   Same step1+2.
+- ADVANCE ENTRY (Sifat 2026-12-17): when N-1 closed candles are the
+  same colour AND the current candle is the same colour near its end
+  with a strong move (proxy for the market showing ~98% that side:
+  15m/1H move >= 0.15% in last 60s, 5m >= 0.08% in last 30s), treat
+  the current candle as the Nth and place step 1 for the NEXT candle
+  in advance. Advance counts as the earliest entry, so payout must
+  meet the early rule (>= 2.00x 15m/1H, >= 1.90x 5m) and be inside
+  the band; below that, advance is skipped and normal entry still
+  tries at candle open. A placed advance round blocks the normal
+  trigger (no duplicate); step 2 proceeds normally after a step-1
+  loss. If the signal candle flips at close after placement, the
+  round continues as placed (cannot cancel) and is noted in the
+  ledger + notification. Toggle per timeframe in Bot tab: 15m/1H
+  default ON, 5m default OFF.
 - Return-based PnL: win credits stake x (payout - 1) per filled step.
   Step1 unfilled -> round ends unfilled (no step2, nothing to recover).
   Step2 unfilled -> round books -$1.
@@ -170,6 +184,50 @@ def candle_colour(open_px, close_px):
     return "green" if close_px >= open_px else "red"
 
 
+# Advance entry per timeframe: check window before candle close and
+# minimum current-candle move (strong-move proxy for ~98% market).
+ADVANCE_RULES = {
+    300: {"window_sec": 30, "min_move_pct": 0.08},
+    900: {"window_sec": 60, "min_move_pct": 0.15},
+    3600: {"window_sec": 60, "min_move_pct": 0.15},
+}
+ADVANCE_SETTING_KEYS = {300: "advance_5m", 900: "advance_15m",
+                        3600: "advance_1h"}
+
+
+def advance_signal(pair_key, machine, current, now_ms):
+    """Direction for an advance step-1 entry, or None. Pure/tested.
+
+    current: {"start_ms", "open_px", "close_px"} of the still-open
+    candle (close_px = latest price). Fires only when exactly N-1
+    closed candles share a colour, the current candle is that same
+    colour with a strong move, and we are inside the last seconds
+    before it closes. Never during a round or cooldown.
+    """
+    cfg = PAIRS[pair_key]
+    rule = ADVANCE_RULES.get(cfg["tf_sec"])
+    if not rule or not current:
+        return None
+    if machine.in_round or machine.cooldown_colour is not None:
+        return None
+    if machine.run_count != cfg["n"] - 1 or not machine.run_colour:
+        return None
+    tf_ms = cfg["tf_sec"] * 1000
+    start = current["start_ms"]
+    remaining = (start + tf_ms - now_ms) / 1000.0
+    if remaining <= 0 or remaining > rule["window_sec"]:
+        return None
+    open_px, last_px = current["open_px"], current["close_px"]
+    if not open_px:
+        return None
+    if candle_colour(open_px, last_px) != machine.run_colour:
+        return None
+    move_pct = abs(last_px / open_px - 1) * 100
+    if move_pct < rule["min_move_pct"]:
+        return None
+    return "DOWN" if machine.run_colour == "green" else "UP"
+
+
 class PairMachine:
     """Pure signal/cooldown state machine for one pair.
 
@@ -264,6 +322,28 @@ def parse_yahoo_candles(payload, tf_sec=900, now_ms=None):
     return [dedup[k] for k in sorted(dedup)]
 
 
+def parse_yahoo_current(payload, tf_sec=900, now_ms=None):
+    """Still-open candle from a Yahoo payload, or None (NVDA advance)."""
+    now_ms = now_ms or int(time.time() * 1000)
+    try:
+        result = payload["chart"]["result"][0]
+        stamps = result["timestamp"]
+        quote = result["indicators"]["quote"][0]
+        opens, closes = quote["open"], quote["close"]
+    except (KeyError, IndexError, TypeError):
+        return None
+    current = None
+    for t, o, c in zip(stamps, opens, closes):
+        if o is None or c is None:
+            continue
+        start_ms = int(t) * 1000
+        start_ms -= start_ms % (tf_sec * 1000)
+        if start_ms <= now_ms < start_ms + tf_sec * 1000:
+            current = {"start_ms": start_ms, "open_px": float(o),
+                       "close_px": float(c)}
+    return current
+
+
 class BinanceFeed:
     """Closed candles: Binance public 1m spot klines grouped into
     buckets; NVDA from Yahoo Finance 15m bars (no Binance spot NVDA).
@@ -313,6 +393,39 @@ class BinanceFeed:
                         "open_px": mins[0][1], "close_px": mins[-1][1],
                         "colour": candle_colour(mins[0][1], mins[-1][1])})
         self._cache[(symbol, tf_sec)] = (time.time(), out)
+        return out
+
+    def current_candle(self, symbol, tf_sec):
+        """Still-open candle {start_ms, open_px, close_px=latest}."""
+        hit = self._cache.get(("current", symbol, tf_sec))
+        if hit and time.time() - hit[0] < 5:
+            return hit[1]
+        now_ms = int(time.time() * 1000)
+        bucket = now_ms - (now_ms % (tf_sec * 1000))
+        out = None
+        if symbol == "NVDA":
+            resp = self.session.get(
+                "https://query1.finance.yahoo.com/v8/finance/chart/NVDA",
+                params={"interval": "15m", "range": "1d"},
+                headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+            resp.raise_for_status()
+            out = parse_yahoo_current(resp.json(), tf_sec, now_ms)
+        else:
+            minutes = tf_sec // 60
+            resp = self.session.get(
+                "https://api.binance.com/api/v3/klines",
+                params={"symbol": symbol, "interval": "1m",
+                        "limit": minutes + 1},
+                timeout=15)
+            resp.raise_for_status()
+            mins = sorted(
+                (int(r[0]), float(r[4])) for r in resp.json()
+                if bucket <= int(r[0]) < bucket + tf_sec * 1000)
+            if mins:
+                # Same proxy as closed candles: first 1m close = open.
+                out = {"start_ms": bucket, "open_px": mins[0][1],
+                       "close_px": mins[-1][1]}
+        self._cache[("current", symbol, tf_sec)] = (time.time(), out)
         return out
 
 
@@ -365,7 +478,11 @@ class AutoTrader:
         # notifications always ON.
         self.settings = {"daily_report": True,
                          "paper_notifications": False,
-                         "sound": True, "sound_style": "soft"}
+                         "sound": True, "sound_style": "soft",
+                         # Advance entry: 15m/1H ON, 5m OFF (Sifat
+                         # 2026-12-17); toggles in Bot tab.
+                         "advance_5m": False, "advance_15m": True,
+                         "advance_1h": True}
         self.daily_report_last_sent = ""  # YYYY-MM-DD reported
         self._load_state()
         self._thread = None
@@ -555,8 +672,8 @@ class AutoTrader:
                 print("auto tick error:", type(e).__name__, e)
 
     # ---------- core tick ----------
-    def tick(self, now_ms, candles_by_pair=None):
-        """One engine pass. candles_by_pair injectable for tests/demo."""
+    def tick(self, now_ms, candles_by_pair=None, current_by_pair=None):
+        """One engine pass. Candle inputs injectable for tests/demo."""
         with self.lock:
             for pair, cfg in PAIRS.items():
                 if candles_by_pair is not None:
@@ -572,10 +689,119 @@ class AutoTrader:
                         continue
                 for candle in candles:
                     self._on_candle(pair, candle, now_ms)
+                if current_by_pair is not None:
+                    current = current_by_pair.get(pair)
+                elif self.demo or candles_by_pair is not None:
+                    current = None
+                else:
+                    current = self._fetch_current(pair, cfg)
+                self._try_advance(pair, now_ms, current)
                 self._try_entry(pair, now_ms)
+
+    def _fetch_current(self, pair, cfg):
+        """Current candle, only when an advance could possibly fire
+        (saves feed calls; advance_signal re-checks everything)."""
+        if self.mode == "stopped" or not self.pairs_on[pair]:
+            return None
+        if not self.settings.get(ADVANCE_SETTING_KEYS[cfg["tf_sec"]]):
+            return None
+        m = self.machines[pair]
+        if pair in self.active or m.in_round \
+                or m.cooldown_colour is not None \
+                or m.run_count != cfg["n"] - 1:
+            return None
+        try:
+            return self.feed.current_candle(cfg["symbol"], cfg["tf_sec"])
+        except Exception as e:
+            self.last_error = f"feed current {pair}: {e}"
+            return None
+
+    def _try_advance(self, pair, now_ms, current):
+        """Advance step-1 entry for the NEXT candle (see module doc).
+
+        Commits a round ONLY if the advance order fills; a payout
+        below the early rule skips advance entirely and the normal
+        trigger at candle open still tries. No duplicate possible:
+        a committed advance sets machine.in_round + active round, so
+        the signal candle's close cannot fire the normal trigger.
+        """
+        cfg = PAIRS[pair]
+        if self.mode == "stopped" or not self.pairs_on[pair]:
+            return
+        if not self.settings.get(ADVANCE_SETTING_KEYS[cfg["tf_sec"]]):
+            return
+        if pair in self.active:
+            return
+        direction = advance_signal(pair, self.machines[pair],
+                                   current, now_ms)
+        if not direction:
+            return
+        entry_start = current["start_ms"] + cfg["tf_sec"] * 1000
+        rnd = {"id": f"{pair}-{entry_start}", "pair": pair,
+               "direction": direction,
+               "run_colour": self.machines[pair].run_colour,
+               "step": 1, "state": "awaiting_entry",
+               "candle_start_ms": entry_start, "mode": self.mode,
+               "pnl": 0.0, "fills": [], "started_ms": now_ms,
+               "advance": True, "advance_flip": False}
+        stake = self.stake_for(pair, 1)
+        guard = f"{rnd['id']}-s1"
+        if guard in self.entered or rnd["id"] in self.finished_rounds:
+            return
+        try:
+            # elapsed=0: advance is the earliest entry, early rule
+            # (>=2.00x 15m/1H, >=1.90x 5m) + band apply in full.
+            if rnd["mode"] == "live":
+                fill = self._live_entry(pair, rnd, stake, 0)
+            else:
+                fill = self._paper_entry(pair, rnd, stake, 0)
+        except Exception as e:
+            self.last_error = f"advance entry {pair}: {e}"
+            if rnd["mode"] == "live":
+                self.live_errors += 1
+                self._notify_safe(f"⚠️ Live advance entry error {pair}: {e}")
+                if self.live_errors >= 3:
+                    self.stop("Auto-stopped after 3 live API errors.")
+            return
+        if fill is None:
+            return  # payout too low/market missing: normal entry tries
+        fill["advance"] = True
+        self.entered.add(guard)
+        rnd["fills"].append(fill)
+        rnd["state"] = "awaiting_settle"
+        self.active[pair] = rnd
+        m = self.machines[pair]
+        m.in_round = True
+        m.cooldown_colour = rnd["run_colour"]
+        m.run_count = cfg["n"]
+        self.live_errors = 0
+        self._save_state()
+        self._notify_entry(pair, rnd, fill, stake, guard)
 
     def _on_candle(self, pair, candle, now_ms):
         rnd = self.active.get(pair)
+        if rnd and rnd.get("advance") and rnd["step"] == 1 \
+                and candle["start_ms"] == rnd["candle_start_ms"] \
+                - PAIRS[pair]["tf_sec"] * 1000:
+            # Signal candle closed after advance placement. It must
+            # NOT fire the normal trigger (no duplicate). A flip
+            # invalidates the signal but the order cannot cancel:
+            # note it, round continues as placed.
+            m = self.machines[pair]
+            if m.last_candle_start is None \
+                    or candle["start_ms"] > m.last_candle_start:
+                m.last_candle_start = candle["start_ms"]
+            if candle["colour"] != rnd["run_colour"] \
+                    and not rnd.get("advance_flip"):
+                rnd["advance_flip"] = True
+                self._save_state()
+                self._notify_safe(
+                    f"⚠️ {pair} advance signal flipped at close"
+                    f" ({rnd['run_colour']} run broke) — advance"
+                    f" {rnd['direction'].title()} trade already placed,"
+                    f" round continues.",
+                    mode=rnd["mode"])
+            return
         if rnd and rnd["state"] == "awaiting_settle" \
                 and candle["start_ms"] == rnd["candle_start_ms"]:
             self._settle_step(pair, rnd, candle)
@@ -662,6 +888,9 @@ class AutoTrader:
         rnd["state"] = "awaiting_settle"
         self.live_errors = 0
         self._save_state()
+        self._notify_entry(pair, rnd, fill, stake, guard)
+
+    def _notify_entry(self, pair, rnd, fill, stake, guard):
         now_dhaka = datetime.now(DHAKA).strftime("%I:%M %p").lstrip("0")
         notify_key = f"entry:{guard}"
         if notify_key in self.notified:
@@ -670,6 +899,7 @@ class AutoTrader:
         self._save_state()
         self._notify_safe(
             f"{'🔴 LIVE trade' if rnd['mode'] == 'live' else '📄 Paper trade'}"
+            f"{' · ⏩ ADVANCE' if rnd.get('advance') and rnd['step'] == 1 else ''}"
             f" · {pair} {rnd['direction'].title()}"
             f" · step {rnd['step']} · ${stake:g}"
             f" @ {fill['payout']:.2f}x · {now_dhaka} Dhaka"
@@ -781,6 +1011,8 @@ class AutoTrader:
             "id": rnd["id"], "pair": pair, "direction": rnd["direction"],
             "mode": rnd["mode"], "result": result,
             "reason": reason,
+            "advance": bool(rnd.get("advance")),
+            "advance_flip": bool(rnd.get("advance_flip")),
             "last_payout": rnd.get("last_payout"),
             "pnl": round(rnd["pnl"], 4), "fills": rnd["fills"],
             "started_ms": rnd["started_ms"],
@@ -800,6 +1032,8 @@ class AutoTrader:
         icon = "🟢" if rnd["pnl"] > 0 else "🔴" if rnd["pnl"] < 0 else "⚪"
         self._notify_safe(
             f"{icon} {'LIVE' if rnd['mode'] == 'live' else 'Paper'} result"
+            f"{' · ⏩ ADVANCE' if rnd.get('advance') else ''}"
+            f"{' (signal flipped)' if rnd.get('advance_flip') else ''}"
             f" · {pair} {rnd['direction'].title()} {result}"
             + (f" · {reason}" if reason else "")
             + f" · round {rnd['pnl']:+.2f} USDT"
@@ -927,7 +1161,8 @@ class AutoTrader:
                 "bot_pnl_live": self.bot_pnl("live"),
                 "active": [{"pair": r["pair"], "direction": r["direction"],
                             "step": r["step"], "state": r["state"],
-                            "mode": r["mode"]}
+                            "mode": r["mode"],
+                            "advance": bool(r.get("advance"))}
                            for r in self.active.values()],
                 "recent_rounds": list(reversed(self.rounds[-10:])),
                 "last_error": self.last_error,
