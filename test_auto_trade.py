@@ -12,6 +12,7 @@ import urllib.error
 
 from auto_trade import (AutoTrader, PairMachine, advance_signal,
                         entry_allowed, entry_block_reason,
+                        parse_klines_candles, parse_klines_current,
                         simulated_payout)  # noqa: E402
 import webapp  # noqa: E402
 from mock_data import mock_positions  # noqa: E402
@@ -1668,3 +1669,176 @@ class QuoteSanityTest(unittest.TestCase):
         cands, _ = find_market_candidates(prev, PAIRS["BTC5M7"],
                                           "DOWN", self.END)
         self.assertEqual(cands, [])
+
+
+class FalseSignalSyncTest(unittest.TestCase):
+    """2026-12-17 23:25 false BTC5M7: colour proxy + history replay."""
+
+    def test_bucket_colour_uses_actual_open(self):
+        # Real BTC 5m 22:55 + 23:10 Dhaka: open>close (red) but first
+        # 1m close < close, so old proxy counted both green -> 7 run.
+        base = 1_700_000_100_000 - (1_700_000_100_000 % 300_000)
+        rows = []
+        for b, (o, c1, close) in enumerate(
+                [(45798.86, 45733.02, 45774.96),
+                 (46262.69, 46132.04, 46133.81)]):
+            for i in range(5):
+                rows.append([base + b * 300_000 + i * 60_000,
+                             str(o if i == 0 else c1), "0", "0",
+                             str(c1 if i == 0 else close)])
+        out = parse_klines_candles(rows, 300, base + 2 * 300_000)
+        self.assertEqual([c["colour"] for c in out], ["red", "red"])
+        cur = parse_klines_current(rows, 300, base + 60_000)
+        self.assertEqual(cur["open_px"], 45798.86)
+
+    def test_restart_replay_12_candles_no_signal_then_new_candle(self):
+        t = make_trader()
+        t.set_pairs({"BTC5M7": True})
+        t.start_paper()
+        base = 1_700_000_100_000 - (1_700_000_100_000 % 300_000)
+        # 12 historical candles incl. a full 7-green run ending at
+        # the latest closed candle: sync must not fire Down.
+        colours = ["red"] * 5 + ["green"] * 7
+        candles = [candle(base + i * 300_000, c)
+                   for i, c in enumerate(colours)]
+        now = base + 12 * 300_000 + 60_000  # inside entry candle
+        t.tick(now, candles_by_pair={"BTC5M7": candles})
+        self.assertNotIn("BTC5M7", t.active)
+        self.assertEqual(t.rounds, [])
+        # Same replay again: still nothing (no double count).
+        t.tick(now + 60_000, candles_by_pair={"BTC5M7": candles})
+        self.assertNotIn("BTC5M7", t.active)
+        # Next candle green (run continues): cooldown, no re-entry.
+        candles2 = candles + [candle(base + 12 * 300_000, "green")]
+        t.tick(base + 13 * 300_000 + 60_000,
+               candles_by_pair={"BTC5M7": candles2})
+        self.assertNotIn("BTC5M7", t.active)
+
+    def test_sync_run_then_new_candle_signals(self):
+        t = make_trader()
+        t.set_pairs({"BTC5M7": True})
+        t.start_paper()
+        base = 1_700_000_100_000 - (1_700_000_100_000 % 300_000)
+        candles = [candle(base + i * 300_000, "green") for i in range(6)]
+        t.tick(base + 6 * 300_000 + 60_000,
+               candles_by_pair={"BTC5M7": candles})
+        self.assertNotIn("BTC5M7", t.active)  # only 6 synced
+        candles = candles + [candle(base + 6 * 300_000, "green")]
+        t.tick(base + 7 * 300_000 + 60_000,
+               candles_by_pair={"BTC5M7": candles})
+        self.assertIn("BTC5M7", t.active)  # 7th closes after start
+        self.assertEqual(t.active["BTC5M7"]["direction"], "DOWN")
+        t.stop()
+
+    def test_advance_after_sync_verified_run_and_stale_gap(self):
+        t = make_trader()
+        t.set_pairs({"BTC5M7": True})
+        t.set_settings({"advance_5m": True})
+        t.start_paper()
+        base = 1_700_000_100_000 - (1_700_000_100_000 % 300_000)
+        closed = [candle(base + i * 300_000, "green") for i in range(6)]
+        current = {"start_ms": base + 6 * 300_000, "open_px": 100.0,
+                   "close_px": 100.2}
+        # Stale current (gap after synced run): no advance.
+        stale = dict(current, start_ms=base + 9 * 300_000)
+        t.tick(base + 10 * 300_000 - 20_000,
+               candles_by_pair={"BTC5M7": closed},
+               current_by_pair={"BTC5M7": stale})
+        self.assertNotIn("BTC5M7", t.active)
+        t.stop()
+
+    def test_state_reload_resync_no_fire(self):
+        t = make_trader()
+        t.set_pairs({"BTC5M7": True})
+        t.start_paper()
+        base = 1_700_000_100_000 - (1_700_000_100_000 % 300_000)
+        candles = [candle(base + i * 300_000, "green") for i in range(7)]
+        t.tick(base + 7 * 300_000 + 60_000,
+               candles_by_pair={"BTC5M7": candles})
+        t.stop()
+        t2 = AutoTrader(state_file=t.state_file, notify=lambda x: None)
+        self.assertEqual(t2.mode, "stopped")
+        t2.start_paper()
+        t2.tick(base + 7 * 300_000 + 120_000,
+                candles_by_pair={"BTC5M7": candles})
+        self.assertNotIn("BTC5M7", t2.active)
+        self.assertEqual(t2.rounds, [])
+        t2.stop()
+
+
+class PastMarketsTest(unittest.TestCase):
+    """Binance Past Markets authoritative outcomes, mocked."""
+
+    def _topic(self, title, winner=None, status="CLOSED",
+               outcomes=None, end=None):
+        m = {"title": title, "tradingStatus": status,
+             "outcomes": outcomes or [{"name": "Up", "tokenId": "u"},
+                                      {"name": "Down", "tokenId": "d"}]}
+        if winner:
+            m["winningOutcome"] = winner
+        if end:
+            m["endTime"] = end
+        return {"marketTopicTitle": title, "markets": [m]}
+
+    def test_past_candles_from_topics(self):
+        from binance_client import past_candles_from_topics
+        from auto_trade import PAIRS
+        # 2026-12-17 17:15 UTC end = 12:15PM ET; hourly 1PM ET too.
+        topics = [
+            self._topic("Bitcoin Up or Down - December 17, "
+                        "12:00PM-12:15PM ET", winner="Down"),
+            self._topic("Bitcoin Up or Down - December 17, "
+                        "11:45AM-12:00PM ET",
+                        outcomes=[{"name": "Up", "isWinner": True},
+                                  {"name": "Down"}]),
+            self._topic("Bitcoin Up or Down - December 17, "
+                        "12:15PM-12:30PM ET", winner="Up",
+                        status="OPEN"),  # not settled: ignored
+            self._topic("Ethereum Up or Down - December 17, "
+                        "12:00PM-12:15PM ET", winner="Up"),  # wrong asset
+        ]
+        now = 1_766_000_000_000  # after Dec 17 2026 windows
+        out = past_candles_from_topics(topics, PAIRS["BTC15"], now)
+        self.assertEqual([c["colour"] for c in out], ["green", "red"])
+        self.assertTrue(all(c["source"] == "binance-past" for c in out))
+        self.assertEqual(out[1]["start_ms"] - out[0]["start_ms"], TF)
+
+    def test_conflicting_past_outcomes_dropped(self):
+        from binance_client import past_candles_from_topics
+        from auto_trade import PAIRS
+        title = ("Bitcoin Up or Down - December 17, "
+                 "12:00PM-12:15PM ET")
+        topics = [self._topic(title, winner="Up"),
+                  self._topic(title, winner="Down")]
+        out = past_candles_from_topics(
+            topics, PAIRS["BTC15"], 1_766_000_000_000)
+        self.assertEqual(out, [])
+
+    def test_engine_past_overrides_spot_and_fallback_label(self):
+        from auto_trade import PAIRS
+        base = 1_700_000_100_000 - (1_700_000_100_000 % TF)
+
+        class Feed:
+            def closed_candles(self, symbol, tf):
+                return [candle(base, "green")]  # spot says green
+
+        class Client:
+            def past_candles(self, cfg, now):
+                return [{"start_ms": base, "colour": "red",
+                         "open_px": 0.0, "close_px": 0.0,
+                         "source": "binance-past"}]
+
+        t = make_trader(feed=Feed(), live_client_factory=lambda: Client())
+        out = t._candles_for("BTC15", PAIRS["BTC15"], base + TF)
+        self.assertEqual(out[0]["colour"], "red")
+        self.assertEqual(t.feed_source["BTC15"], "binance-past")
+
+        class EmptyClient:
+            def past_candles(self, cfg, now):
+                return []
+
+        t2 = make_trader(feed=Feed(),
+                         live_client_factory=lambda: EmptyClient())
+        out2 = t2._candles_for("BTC15", PAIRS["BTC15"], base + TF)
+        self.assertEqual(out2[0]["colour"], "green")
+        self.assertEqual(t2.feed_source["BTC15"], "spot-fallback")

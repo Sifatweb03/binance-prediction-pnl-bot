@@ -732,6 +732,110 @@ def place_market_order(self, quote, stake_usdt):
     return data
 
 
+# --- Past Markets authoritative outcomes (Sifat 2026-12-17) ---
+# Binance app "Past Markets" shows settled Up/Down results. The same
+# market list/search/detail payloads may carry closed topics with a
+# winning outcome; parse defensively (field names unverified). Only
+# an unambiguous winner + exact candle window is accepted; anything
+# else is ignored and the engine falls back to spot/Yahoo candles.
+_WINNER_KEYS = ("winningOutcome", "winnerOutcome", "finalOutcome",
+                "resolvedOutcome", "winningOutcomeName", "result",
+                "outcome", "winner")
+
+
+def _direction_of(value):
+    s = str(value or "").strip().lower()
+    if s in ("up", "green", "yes") or s.startswith("up "):
+        return "UP"
+    if s in ("down", "red", "no") or s.startswith("down "):
+        return "DOWN"
+    return None
+
+
+def _winning_direction(topic, market):
+    for src in (market, topic):
+        for key in _WINNER_KEYS:
+            d = _direction_of(src.get(key))
+            if d:
+                return d
+        win_id = src.get("winningOutcomeId") or src.get("winnerId")
+        outcomes = src.get("outcomes") or src.get("outcomeList") or []
+        winners = []
+        for o in outcomes:
+            if not isinstance(o, dict):
+                continue
+            name = o.get("name") or o.get("outcomeName") or o.get("title")
+            d = _direction_of(name)
+            if not d:
+                continue
+            flag = (o.get("isWinner") or o.get("winner")
+                    or o.get("won") or o.get("isWinning"))
+            status = str(o.get("status") or "").upper()
+            price = _norm_price(o.get("price") or o.get("lastPrice")
+                                or o.get("probability"))
+            oid = o.get("outcomeId") or o.get("id") or o.get("tokenId")
+            if flag is True or status in ("WINNER", "WON", "WINNING") \
+                    or (win_id and str(oid) == str(win_id)) \
+                    or (price is not None and price >= 0.99):
+                winners.append(d)
+        if len(set(winners)) == 1:
+            return winners[0]
+    return None
+
+
+def past_candles_from_topics(topics, cfg, now_ms):
+    """Settled Up/Down markets -> authoritative closed candles.
+
+    Pure/tested with mocked payloads. Colour: Up=green, Down=red.
+    Conflicting duplicates for one window are dropped, never guessed.
+    """
+    tf_ms = cfg["tf_sec"] * 1000
+    found, conflicts = {}, set()
+    for topic in topics or []:
+        if not isinstance(topic, dict):
+            continue
+        for t, m in _iter_markets(topic):
+            title = _title_of(t, m)
+            low = title.lower()
+            if "up or down" not in low and "up/down" not in low:
+                continue
+            if not any(_re.search(rf"\b{_re.escape(name)}\b", low)
+                       for name in cfg["title_names"]):
+                continue
+            status = str(m.get("tradingStatus")
+                         or t.get("tradingStatus") or "").upper()
+            if status == "OPEN":
+                continue  # not settled yet
+            # Window: fields first, title parse anchored near now.
+            start, end = _window_of(t, m, title, now_ms)
+            if end is None or end > now_ms:
+                continue
+            if start is None:
+                start = end - tf_ms
+            if abs((end - start) - tf_ms) > 60_000:
+                continue
+            start = end - tf_ms
+            if start % tf_ms:
+                continue  # not aligned to a candle boundary
+            direction = _winning_direction(t, m)
+            if not direction:
+                continue
+            colour = "green" if direction == "UP" else "red"
+            if start in found and found[start]["colour"] != colour:
+                conflicts.add(start)
+                continue
+            found[start] = {"start_ms": start, "colour": colour,
+                            "open_px": 0.0, "close_px": 0.0,
+                            "source": "binance-past"}
+    return [found[k] for k in sorted(found) if k not in conflicts]
+
+
+def past_candles(self, cfg, now_ms):
+    """Authoritative settled candles for one pair config (may be [])."""
+    topics = self._market_topics(cfg["asset"])
+    return past_candles_from_topics(topics, cfg, now_ms)
+
+
 def order_history(self, limit=50):
     wallet = self._wallet_info()
     return self._signed_get(
@@ -746,6 +850,7 @@ BinancePredictionClient._detail_markets = _detail_markets
 BinancePredictionClient.quote_for = quote_for
 BinancePredictionClient.place_market_order = place_market_order
 BinancePredictionClient.order_history = order_history
+BinancePredictionClient.past_candles = past_candles
 
 
 # ---------- wallet balance + open orders (read-only, defensive) ----------

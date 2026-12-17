@@ -125,6 +125,12 @@ normal entry-ই হবে। Advance place হলে normal trigger duplicate
 হবে না; step 1 হারলে step 2 normal নিয়মেই হবে। শেষ মুহূর্তে
 candle উল্টে গেলে (flip) trade cancel হয় না — ledger/notification-এ
 note থাকে, round চলতে থাকে।
+**Candle colour / Past Markets:** candle-এর রঙ আসল open price দিয়ে
+হিসাব হয়। Binance **Past Markets**-এর settled result API-তে পাওয়া
+গেলে সেটাই authoritative (spot-এর রঙ override করে); না পেলে
+spot/Yahoo fallback — status-এ `feed_source` দেখায় কোনটা চলছে।
+Restart/Start/pair ON-এর পর history শুধু sync হয়, পুরনো candle
+দিয়ে signal fire হয় না — নতুন candle close হলেই কেবল signal।
 **Quote sanity:** payout 10x-এর বেশি / 1x-এর কম হলে বা averagePrice-এর সাথে না মিললে quote বাতিল (ভুল/expired market ধরে নিয়ে) — পরের candidate / fresh re-search হয়, order হয় না; UNFILLED reason-এ market title + window + quote detail থাকে। Market window candle-এর সাথে exact মিলতে হয়।
 
 - App-এর **🤖 Bot Trade** tab থেকে **▶ Start Paper / ⏹ Stop**, pair

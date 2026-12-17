@@ -44,8 +44,13 @@ Strategy (exact, from his bot v4.18.6):
 
 Feed: Binance public spot 1m klines (BTCUSDT/ETHUSDT), grouped into
 5m/15m/60m buckets; NVDA 15m candles from Yahoo Finance chart API
-(Binance spot has no NVDA; US market hours only, naturally). Candle colour = last 1m close of bucket vs first 1m
-close of bucket (approximation of his bot's 60s-TWAP open/close).
+(Binance spot has no NVDA; US market hours only, naturally). Candle
+colour = bucket close (last 1m close) vs bucket OPEN (first 1m open,
+r[1]) — actual candle colour. (First-1m-close proxy caused a false
+BTC5M7 signal 2026-12-17 23:25 Dhaka: two red candles counted green.)
+Startup/start/pair-ON sync: history replay only syncs run/cooldown
+state, never fires a signal; only a candle closing AFTER sync can
+signal (advance may use the synced verified run + current candle).
 LIMIT: Binance Prediction resolves on Predict.fun/Chainlink, not on
 this feed. Near-flat candles can disagree (his bot has confirmed false
 settlements from exactly this). Bookkeeping here follows this feed;
@@ -217,6 +222,11 @@ def advance_signal(pair_key, machine, current, now_ms):
         return None
     tf_ms = cfg["tf_sec"] * 1000
     start = current["start_ms"]
+    # Run must be the candles immediately before the current one;
+    # a stale/gapped sync must never advance-fire.
+    if machine.last_candle_start is not None \
+            and machine.last_candle_start != start - tf_ms:
+        return None
     remaining = (start + tf_ms - now_ms) / 1000.0
     if remaining <= 0 or remaining > rule["window_sec"]:
         return None
@@ -253,6 +263,14 @@ class PairMachine:
     def on_closed_candle(self, start_ms, colour):
         if self.last_candle_start is not None and start_ms <= self.last_candle_start:
             return []  # duplicate / out of order guard
+        tf_ms = PAIRS[self.pair]["tf_sec"] * 1000
+        if self.last_candle_start is not None \
+                and start_ms > self.last_candle_start + tf_ms \
+                and not self.in_round:
+            # Gap in feed: candles are not consecutive, old run and
+            # cooldown cannot carry across it.
+            self.run_colour, self.run_count = None, 0
+            self.cooldown_colour = None
         self.last_candle_start = start_ms
         events = []
         if self.in_round:
@@ -347,6 +365,44 @@ def parse_yahoo_current(payload, tf_sec=900, now_ms=None):
     return current
 
 
+def parse_klines_candles(rows, tf_sec, now_ms):
+    """Closed bucket candles from Binance 1m kline rows. Pure/tested.
+
+    Bucket open = first 1m OPEN (r[1]), close = last 1m close (r[4]).
+    """
+    minutes = tf_sec // 60
+    buckets = {}
+    for r in rows:
+        start = int(r[0])
+        bucket = start - (start % (tf_sec * 1000))
+        buckets.setdefault(bucket, []).append(
+            (start, float(r[1]), float(r[4])))
+    out = []
+    for bucket in sorted(buckets):
+        mins = sorted(buckets[bucket])
+        if bucket + tf_sec * 1000 > now_ms:
+            continue  # still open
+        if len(mins) < minutes * 0.8:
+            continue  # incomplete data, do not guess
+        open_px, close_px = mins[0][1], mins[-1][2]
+        out.append({"start_ms": bucket, "open_px": open_px,
+                    "close_px": close_px,
+                    "colour": candle_colour(open_px, close_px)})
+    return out
+
+
+def parse_klines_current(rows, tf_sec, now_ms):
+    """Still-open bucket candle from 1m rows, or None. Pure/tested."""
+    bucket = now_ms - (now_ms % (tf_sec * 1000))
+    mins = sorted(
+        (int(r[0]), float(r[1]), float(r[4])) for r in rows
+        if bucket <= int(r[0]) < bucket + tf_sec * 1000)
+    if not mins:
+        return None
+    return {"start_ms": bucket, "open_px": mins[0][1],
+            "close_px": mins[-1][2]}
+
+
 class BinanceFeed:
     """Closed candles: Binance public 1m spot klines grouped into
     buckets; NVDA from Yahoo Finance 15m bars (no Binance spot NVDA).
@@ -378,23 +434,8 @@ class BinanceFeed:
                     "limit": minutes * (limit_buckets + 1)},
             timeout=15)
         resp.raise_for_status()
-        rows = resp.json()
-        now_ms = int(time.time() * 1000)
-        buckets = {}
-        for r in rows:
-            start = int(r[0])
-            bucket = start - (start % (tf_sec * 1000))
-            buckets.setdefault(bucket, []).append((start, float(r[4])))
-        out = []
-        for bucket in sorted(buckets):
-            mins = sorted(buckets[bucket])
-            if bucket + tf_sec * 1000 > now_ms:
-                continue  # still open
-            if len(mins) < minutes * 0.8:
-                continue  # incomplete data, do not guess
-            out.append({"start_ms": bucket,
-                        "open_px": mins[0][1], "close_px": mins[-1][1],
-                        "colour": candle_colour(mins[0][1], mins[-1][1])})
+        out = parse_klines_candles(
+            resp.json(), tf_sec, int(time.time() * 1000))
         self._cache[(symbol, tf_sec)] = (time.time(), out)
         return out
 
@@ -421,13 +462,7 @@ class BinanceFeed:
                         "limit": minutes + 1},
                 timeout=15)
             resp.raise_for_status()
-            mins = sorted(
-                (int(r[0]), float(r[4])) for r in resp.json()
-                if bucket <= int(r[0]) < bucket + tf_sec * 1000)
-            if mins:
-                # Same proxy as closed candles: first 1m close = open.
-                out = {"start_ms": bucket, "open_px": mins[0][1],
-                       "close_px": mins[-1][1]}
+            out = parse_klines_current(resp.json(), tf_sec, now_ms)
         self._cache[("current", symbol, tf_sec)] = (time.time(), out)
         return out
 
@@ -468,6 +503,10 @@ class AutoTrader:
         # new pairs migrate to the $1/$2 default.
         self.pair_stakes = {k: dict(DEFAULT_STAKES) for k in PAIRS}
         self.machines = {k: PairMachine(k) for k in PAIRS}
+        # Pairs whose tracker must sync from feed history before it
+        # may signal (startup, each Start, pair toggled ON). Sync
+        # replays history for run/cooldown state only, no signals.
+        self._needs_sync = set(PAIRS)
         self.active = {}       # pair -> round dict awaiting entry/settle
         self.entered = set()   # duplicate-entry guard keys
         self.finished_rounds = set()  # round ids already in ledger
@@ -476,6 +515,8 @@ class AutoTrader:
         self.paper_balance = PAPER_START_BALANCE
         self.live_errors = 0
         self.last_error = ""
+        self.feed_source = {}  # pair -> binance-past | spot-fallback
+        self._client_cache = None
         # User settings (persisted): daily midnight report ON by
         # default; paper trade notifications OFF (spam), live trade
         # notifications always ON.
@@ -552,8 +593,19 @@ class AutoTrader:
         # whenever not in demo mode; one explicit confirm still required.
         return not self.demo
 
+    def _request_sync(self, pairs=None):
+        """Next tick re-syncs these pairs from history, no signals.
+
+        Pairs with an active round keep their machine (settlement
+        bookkeeping must not reset mid-round).
+        """
+        for pair in (pairs if pairs is not None else PAIRS):
+            if pair not in self.active:
+                self._needs_sync.add(pair)
+
     def start_paper(self):
         with self.lock:
+            self._request_sync()
             self.mode = "paper"
             self.live_errors = 0
             self._ensure_thread()
@@ -565,6 +617,7 @@ class AutoTrader:
                 raise RuntimeError("Live is not available in demo mode.")
             if not confirm:
                 raise RuntimeError("Live needs explicit confirmation.")
+            self._request_sync()
             self.mode = "live"
             self.live_errors = 0
             self._ensure_thread()
@@ -590,6 +643,8 @@ class AutoTrader:
         with self.lock:
             for k, v in (pairs_on or {}).items():
                 if k in self.pairs_on:
+                    if bool(v) and not self.pairs_on[k]:
+                        self._request_sync([k])  # ON: sync, no stale fire
                     self.pairs_on[k] = bool(v)
             self._save_state()
             return self.status()
@@ -674,6 +729,41 @@ class AutoTrader:
             except Exception as e:  # engine must not die silently
                 print("auto tick error:", type(e).__name__, e)
 
+    def _client(self):
+        if getattr(self, "_client_cache", None) is None:
+            self._client_cache = self.live_client_factory()
+        return self._client_cache
+
+    def _candles_for(self, pair, cfg, now_ms):
+        """Spot/Yahoo candles, overridden by Binance Past Markets.
+
+        Authoritative settled outcomes (where the API exposes them)
+        replace spot colour for the same window and fill gaps;
+        otherwise spot/Yahoo is the labelled fallback.
+        """
+        candles = self.feed.closed_candles(cfg["symbol"], cfg["tf_sec"])
+        for c in candles:
+            c.setdefault("source", "spot-fallback")
+        self.feed_source[pair] = "spot-fallback"
+        if not self.live_client_factory:
+            return candles
+        try:
+            past = self._client().past_candles(cfg, now_ms)
+        except Exception as e:
+            self.last_error = f"past markets {pair}: {e}"
+            return candles
+        if not past:
+            return candles
+        by_start = {c["start_ms"]: dict(c) for c in candles}
+        for p in past:
+            if p["start_ms"] in by_start:
+                by_start[p["start_ms"]]["colour"] = p["colour"]
+                by_start[p["start_ms"]]["source"] = "binance-past"
+            else:
+                by_start[p["start_ms"]] = dict(p)
+        self.feed_source[pair] = "binance-past"
+        return [by_start[k] for k in sorted(by_start)][-16:]
+
     # ---------- core tick ----------
     def tick(self, now_ms, candles_by_pair=None, current_by_pair=None):
         """One engine pass. Candle inputs injectable for tests/demo."""
@@ -685,13 +775,17 @@ class AutoTrader:
                     candles = []
                 else:
                     try:
-                        candles = self.feed.closed_candles(
-                            cfg["symbol"], cfg["tf_sec"])
+                        candles = self._candles_for(pair, cfg, now_ms)
                     except Exception as e:
                         self.last_error = f"feed {pair}: {e}"
                         continue
-                for candle in candles:
-                    self._on_candle(pair, candle, now_ms)
+                if pair in self._needs_sync and candles \
+                        and pair not in self.active:
+                    self._sync_pair(pair, candles)
+                    self._needs_sync.discard(pair)
+                else:
+                    for candle in candles:
+                        self._on_candle(pair, candle, now_ms)
                 if current_by_pair is not None:
                     current = current_by_pair.get(pair)
                 elif self.demo or candles_by_pair is not None:
@@ -700,6 +794,23 @@ class AutoTrader:
                     current = self._fetch_current(pair, cfg)
                 self._try_advance(pair, now_ms, current)
                 self._try_entry(pair, now_ms)
+
+    def _sync_pair(self, pair, candles):
+        """Sync tracker to latest closed candle WITHOUT firing.
+
+        Replays history through a fresh machine so run/cooldown state
+        is truthful (e.g. 6 greens synced -> next green signals; a
+        run already >= N synced -> cooldown, no late entry). Signals
+        inside history are treated as already consumed.
+        """
+        m = PairMachine(pair)
+        for candle in sorted(candles, key=lambda c: c["start_ms"]):
+            for ev in m.on_closed_candle(candle["start_ms"],
+                                         candle["colour"]):
+                if ev["type"] == "signal":
+                    m.round_finished(ev["run_colour"])
+        m.in_round = False
+        self.machines[pair] = m
 
     def _fetch_current(self, pair, cfg):
         """Current candle, only when an advance could possibly fire
@@ -816,15 +927,13 @@ class AutoTrader:
                                last_colour=candle["colour"])
             return
         if not self.pairs_on[pair] or self.mode == "stopped":
-            # Still track run/cooldown so start does not fire on stale run?
-            # No: while stopped/OFF, only advance the duplicate guard.
+            # While stopped/OFF never signal; force a history sync
+            # before this pair may signal again (Start / toggle ON).
+            self._request_sync([pair])
             m = self.machines[pair]
             if m.last_candle_start is None or \
                     candle["start_ms"] > m.last_candle_start:
                 m.last_candle_start = candle["start_ms"]
-                m.run_colour, m.run_count = candle["colour"], 1
-                m.cooldown_colour = None
-                m.in_round = False
             return
         for ev in self.machines[pair].on_closed_candle(
                 candle["start_ms"], candle["colour"]):
@@ -914,7 +1023,7 @@ class AutoTrader:
         if os.environ.get("PAPER_USE_QUOTES") == "1" \
                 and self.live_client_factory:
             try:
-                q = self.live_client_factory().quote_for(
+                q = self._client().quote_for(
                     pair, rnd["direction"], stake,
                     rnd["candle_start_ms"] + PAIRS[pair]["tf_sec"] * 1000)
                 if q and entry_allowed(pair, elapsed, q["payout"]):
@@ -945,7 +1054,7 @@ class AutoTrader:
             raise RuntimeError("stake above hard cap; refusing")
         if not self.live_client_factory:
             raise RuntimeError("live client not configured")
-        client = self.live_client_factory()
+        client = self._client()
         end_ms = rnd["candle_start_ms"] + PAIRS[pair]["tf_sec"] * 1000
         q = client.quote_for(pair, rnd["direction"], stake, end_ms)
         if q is None:
@@ -1170,6 +1279,7 @@ class AutoTrader:
                             "advance": bool(r.get("advance"))}
                            for r in self.active.values()],
                 "recent_rounds": list(reversed(self.rounds[-10:])),
+                "feed_source": dict(self.feed_source),
                 "last_error": self.last_error,
                 "settings": dict(self.settings),
                 "demo": self.demo,
