@@ -29,8 +29,10 @@ style-এই হবে।
 Bot errors (feed, API, market matching, quote, order, tick loop,
 daily report, Telegram poll) are NOT sent to Telegram. They are
 recorded (sanitized, deduped, timestamped) and exposed read-only
-at `GET /healthz` with uptime, mode, pairs ON, last tick and feed
-source — no secrets, balances, PnL or user ids. Muse's
+at `GET /healthz` with uptime, mode, pairs ON, last tick, feed
+source and `last_advance`/`advance_by_pair` (pair, certainty
+payout/price, source, decision) — no secrets, balances, PnL,
+stakes or user ids. Muse's
 error-watch cron fetches /healthz and fixes the bot. Trade
 entry/result notifications are unchanged. Normal band UNFILLED
 is not an error.
@@ -136,7 +138,11 @@ OFF): N−1টা closed candle একই রঙের আর চলতি candl
 payout **1.00x–1.01x** হলে (market ~99% নিশ্চিত চলতি candle-ও একই
 রঙে শেষ হবে; শেষ ৬০ সেকেন্ডে check, 5m শেষ ৩০ সেকেন্ড; red/green
 দুই দিকেই) চলতি candle-কে N-তম ধরে পরের candle-এর step 1 trade
-আগেই place হয়। Payout 1.01x-এর বেশি হলে advance হবে না। Paper-এ
+আগেই place হয়। Payout 1.01x-এর বেশি হলে advance হবে না।
+Certainty check-এ full-stake quote লাগে না: $1 quote-এ Binance
+-9000 liquidity error এলে $0.10/$0.01 quote, তারপর market outcome
+price দেখা হয়; তাতেও না হলে same-direction market-এ liquidity
+না থাকাটাই certainty ধরা হয় (Sifat rule 2026-12-18)। Paper-এ
 advance শুধু real quote থাকলে (`PAPER_USE_QUOTES=1`), না হলে normal
 paper entry-ই হবে। Advance-এ payout early
 rule-এর (15m/1H ≥2.00x, 5m ≥1.90x) নিচে থাকলে advance হবে না,

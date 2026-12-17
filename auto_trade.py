@@ -741,6 +741,10 @@ class AutoTrader:
         self.last_tick_at = None  # epoch of last engine tick
         self.error_alerter = ErrorAlerter()  # /healthz only, no Telegram
         self.feed_source = {}  # pair -> binance-past | spot-fallback
+        # Last advance decision per pair + latest overall, for
+        # /healthz diagnosis without Telegram (no stakes/secrets).
+        self.last_advance = None
+        self.advance_by_pair = {}
         self._client_cache = None
         # User settings (persisted): daily midnight report ON by
         # default; paper trade notifications OFF (spam), live trade
@@ -1089,6 +1093,32 @@ class AutoTrader:
             self._set_error(f"feed current {pair}: {e}")
             return None
 
+    def _log_advance(self, pair, decision, same_dir=None,
+                     certainty=None, reason=""):
+        """Record an advance decision for /healthz (Muse checks).
+
+        Only called once advance_ready passed (a real candidate),
+        so this never spams per tick. No stakes/secrets/PnL.
+        """
+        entry = {
+            "pair": pair,
+            "at": datetime.fromtimestamp(
+                time.time(), DHAKA).isoformat(),
+            "same_direction": same_dir,
+            "certainty_payout": (
+                round(certainty["payout"], 4)
+                if certainty and certainty.get("payout") else None),
+            "certainty_price": (
+                round(certainty["price"], 4)
+                if certainty and certainty.get("price") else None),
+            "source": (certainty or {}).get("source"),
+            "decision": decision,
+            "reason": str(reason)[:180],
+        }
+        self.last_advance = entry
+        self.advance_by_pair[pair] = entry
+        return entry
+
     def _try_advance(self, pair, now_ms, current):
         """Advance step-1 entry for the NEXT candle (see module doc).
 
@@ -1109,37 +1139,61 @@ class AutoTrader:
                                   current, now_ms)
         if not direction:
             return
+        same_dir = "UP" if direction == "DOWN" else "DOWN"
         # Payout rule: current candle's SAME-direction payout must
-        # be 1.00x-1.01x. Needs a real quote: live always; paper
-        # only with PAPER_USE_QUOTES=1 + keys, else skip advance
-        # (normal paper entry still tries at candle open).
+        # be 1.00x-1.01x. Needs a real quote/price: live always;
+        # paper only with PAPER_USE_QUOTES=1 + keys, else skip
+        # advance (normal paper entry still tries at candle open).
         if self.mode == "paper" and not (
                 os.environ.get("PAPER_USE_QUOTES") == "1"
                 and self.live_client_factory):
+            self._log_advance(pair, "skipped", same_dir,
+                              reason="paper without quotes")
             return
         if not self.live_client_factory:
+            self._log_advance(pair, "skipped", same_dir,
+                              reason="no live client")
             return
-        same_dir = "UP" if direction == "DOWN" else "DOWN"
+        # Certainty check must NOT need a full-stake quote: at
+        # ~99% pricing the $1 quote failed Binance -9000 liquidity
+        # (ETH 2026-12-18 00:29). certainty_payout retries $0.10 /
+        # $0.01 quotes, then reads the market outcome price.
+        client = self._client()
+        end_ms = current["start_ms"] + cfg["tf_sec"] * 1000
         try:
-            q_same = self._client().quote_for(
-                pair, same_dir, self.stake_for(pair, 1),
-                current["start_ms"] + cfg["tf_sec"] * 1000,
-                allow_low_payout=True)
+            if hasattr(client, "certainty_payout"):
+                certainty = client.certainty_payout(
+                    pair, same_dir, self.stake_for(pair, 1), end_ms)
+            else:
+                q = client.quote_for(
+                    pair, same_dir, self.stake_for(pair, 1), end_ms,
+                    allow_low_payout=True)
+                certainty = ({"payout": q["payout"], "price": None,
+                              "source": "quote"} if q else None)
         except Exception as e:
             self._set_error(f"advance quote {pair}: {e}")
+            self._log_advance(pair, "quote_failed", same_dir,
+                              reason=str(e))
             return
-        if q_same is None:
-            # Current-candle market not found: error, alert (deduped);
-            # advance skipped, normal entry still tries.
+        if not certainty:
+            # Current-candle market not found / no price: error
+            # (deduped, /healthz only); normal entry still tries.
+            reason = (getattr(client, "last_market_reason", "")
+                      or "market not found or ambiguous")
             self._set_error(
                 f"advance market matching {pair} {same_dir}: "
-                + (getattr(self._client(), "last_market_reason", "")
-                   or "market not found or ambiguous"))
+                + reason)
+            self._log_advance(pair, "market_not_found", same_dir,
+                              reason=reason)
             return
-        same_payout = q_same["payout"]
+        same_payout = certainty["payout"]
         if advance_signal(pair, self.machines[pair], current,
                           now_ms, same_payout) != direction:
-            return  # >1.01x / no quote: not ~99% certain, no advance
+            self._log_advance(
+                pair, "payout_outside_1_00_1_01", same_dir,
+                certainty=certainty,
+                reason=f"same-direction payout {same_payout:.4f}x")
+            return  # >1.01x: not ~99% certain, no advance
         entry_start = current["start_ms"] + cfg["tf_sec"] * 1000
         rnd = {"id": f"{pair}-{entry_start}", "pair": pair,
                "direction": direction,
@@ -1152,6 +1206,9 @@ class AutoTrader:
         stake = self.stake_for(pair, 1)
         guard = f"{rnd['id']}-s1"
         if guard in self.entered or rnd["id"] in self.finished_rounds:
+            self._log_advance(pair, "skipped", same_dir,
+                              certainty=certainty,
+                              reason="duplicate guard")
             return
         try:
             # elapsed=0: advance is the earliest entry, early rule
@@ -1162,12 +1219,19 @@ class AutoTrader:
                 fill = self._paper_entry(pair, rnd, stake, 0)
         except Exception as e:
             self._set_error(f"advance entry {pair}: {e}")
+            self._log_advance(pair, "entry_error", same_dir,
+                              certainty=certainty, reason=str(e))
             if rnd["mode"] == "live":
                 self.live_errors += 1
                 if self.live_errors >= 3:
                     self.stop("Auto-stopped after 3 live API errors.")
             return
         if fill is None:
+            self._log_advance(
+                pair, "entry_skipped", same_dir,
+                certainty=certainty,
+                reason=(getattr(self, "last_error", "")
+                        or "next-candle payout/market skipped"))
             return  # payout too low/market missing: normal entry tries
         fill["advance"] = True
         self.entered.add(guard)
@@ -1179,6 +1243,9 @@ class AutoTrader:
         m.cooldown_colour = rnd["run_colour"]
         m.run_count = cfg["n"]
         self.live_errors = 0
+        self._log_advance(pair, "fired", same_dir,
+                          certainty=certainty,
+                          reason=f"advance {direction} step 1 placed")
         self._save_state()
         self._notify_entry(pair, rnd, fill, stake, guard)
 
@@ -1566,6 +1633,8 @@ class AutoTrader:
                     else int(now - self.last_tick_at)),
                 "feed_source": dict(self.feed_source),
                 "last_errors": self.error_alerter.recent_errors(),
+                "last_advance": self.last_advance,
+                "advance_by_pair": dict(self.advance_by_pair),
             }
 
     def status(self):

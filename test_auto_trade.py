@@ -1614,6 +1614,31 @@ class AdvanceEntryTest(unittest.TestCase):
                       t._advance_client.calls)
         t.stop()
 
+    def test_last_advance_logged_to_health(self):
+        # Fired decision visible on /healthz without Telegram.
+        t = self.make_advance_trader(same_payout=1.005)
+        entry = self.find_entry("BTC15", TF, lambda p: True)
+        self.drive_advance(t, entry)
+        h = t.health()
+        self.assertEqual(h["last_advance"]["pair"], "BTC15")
+        self.assertEqual(h["last_advance"]["decision"], "fired")
+        self.assertEqual(h["last_advance"]["same_direction"], "UP")
+        self.assertAlmostEqual(
+            h["last_advance"]["certainty_payout"], 1.005, places=3)
+        self.assertEqual(h["advance_by_pair"]["BTC15"]["decision"],
+                         "fired")
+        t.stop()
+        # Payout >1.01: decision + certainty logged, no advance.
+        t2 = self.make_advance_trader(same_payout=1.05)
+        self.drive_advance(t2, entry)
+        h2 = t2.health()
+        self.assertEqual(h2["last_advance"]["decision"],
+                         "payout_outside_1_00_1_01")
+        self.assertAlmostEqual(
+            h2["last_advance"]["certainty_payout"], 1.05, places=3)
+        self.assertNotIn("BTC15", t2.active)
+        t2.stop()
+
     def test_paper_without_quotes_skips_advance(self):
         os.environ.pop("PAPER_USE_QUOTES", None)
         t = make_trader()  # no quote client at all
@@ -1815,6 +1840,128 @@ class QuoteSanityTest(unittest.TestCase):
         cands, _ = find_market_candidates(prev, PAIRS["BTC5M7"],
                                           "DOWN", self.END)
         self.assertEqual(cands, [])
+
+
+class CertaintyPayoutTest(unittest.TestCase):
+    """Advance certainty must not need a full-stake quote.
+
+    Live ETH 2026-12-18 00:29: $1 same-direction quote failed
+    Binance -9000 liquidity (outcome ~99% priced). Fix: $0.10 /
+    $0.01 quote retries, then market outcome-price fallback.
+    """
+
+    END = QuoteSanityTest.END
+
+    def _client(self, topics, signed):
+        from binance_client import BinancePredictionClient
+        c = BinancePredictionClient.__new__(BinancePredictionClient)
+        c._market_topics = lambda asset: topics
+        c._wallet_info = lambda: {"walletAddress": "0xabc",
+                                  "walletId": "1"}
+        c._signed_request = signed
+        return c
+
+    def _topic(self, up_price=None):
+        up = {"name": "Up", "tokenId": "eth-up"}
+        if up_price is not None:
+            up["price"] = up_price
+        title = "Ethereum Up or Down - December 17, 12:00PM-12:15PM ET"
+        return [{"marketTopicTitle": title, "markets": [
+            {"title": title, "tradingStatus": "OPEN",
+             "outcomes": [up, {"name": "Down",
+                               "tokenId": "eth-down"}]}]}]
+
+    def test_9000_at_stake_then_small_quote_succeeds(self):
+        from binance_client import BinanceError
+        amounts = []
+
+        def signed(method, path, params=None):
+            amt = int(params["amountIn"]) / 10 ** 18
+            amounts.append(round(amt, 2))
+            if amt >= 1:
+                raise BinanceError(
+                    "Binance error -9000: The market lacks enough "
+                    "liquidity for this trade. Please try a "
+                    "smaller amount.")
+            wei = 10 ** 18
+            return {"quoteId": "q-small",
+                    "amountIn": str(int(amt * wei)),
+                    "amountOut": str(int(1.005 * amt * wei)),
+                    "feeAmount": "0", "averagePrice": 0.995}
+
+        c = self._client(self._topic(), signed)
+        cert = c.certainty_payout("ETH", "UP", 1, self.END,
+                                  now_ms=self.END - 30_000)
+        self.assertEqual(amounts, [1.0, 0.1])
+        self.assertAlmostEqual(cert["payout"], 1.005, places=3)
+        self.assertEqual(cert["source"], "quote-small")
+        self.assertAlmostEqual(cert["price"], 0.995, places=3)
+
+    def test_all_quotes_9000_detail_price_fallback(self):
+        from binance_client import BinanceError
+
+        def signed(method, path, params=None):
+            raise BinanceError(
+                "Binance error -9000: The market lacks enough "
+                "liquidity for this trade.")
+
+        c = self._client(self._topic(), signed)
+        # List payload has no price; detail carries Up price 99.5%.
+        c._detail_markets = lambda topic: [
+            {"tradingStatus": "OPEN", "outcomes": [
+                {"name": "Up", "tokenId": "eth-up", "price": 99.5},
+                {"name": "Down", "tokenId": "eth-down",
+                 "price": 0.5}]}]
+        cert = c.certainty_payout("ETH", "UP", 1, self.END,
+                                  now_ms=self.END - 30_000)
+        self.assertEqual(cert["source"], "market-price")
+        self.assertAlmostEqual(cert["price"], 0.995, places=3)
+        self.assertAlmostEqual(cert["payout"], 1 / 0.995, places=4)
+        self.assertTrue(1.00 <= cert["payout"] <= 1.01)
+
+    def test_no_liquidity_itself_is_certainty(self):
+        # Sifat rule: -9000 on every quote + no price anywhere ->
+        # certainty, advance fires (source makes basis explicit).
+        from binance_client import BinanceError
+
+        def signed(method, path, params=None):
+            raise BinanceError(
+                "Binance error -9000: The market lacks enough "
+                "liquidity for this trade. Please try a "
+                "smaller amount.")
+
+        c = self._client(self._topic(), signed)
+        c._detail_markets = lambda topic: []
+        cert = c.certainty_payout("ETH", "UP", 1, self.END,
+                                  now_ms=self.END - 30_000)
+        self.assertEqual(cert["source"], "no-liquidity")
+        self.assertTrue(1.00 <= cert["payout"] <= 1.01)
+        self.assertIsNone(cert["price"])
+
+    def test_liquidity_but_price_contradicts_no_certainty(self):
+        # -9000 quotes, but outcome price 0.90 (payout 1.11x):
+        # real price wins, advance_signal will reject >1.01x.
+        from binance_client import BinanceError
+
+        def signed(method, path, params=None):
+            raise BinanceError("Binance error -9000: liquidity")
+
+        c = self._client(self._topic(up_price=0.90), signed)
+        cert = c.certainty_payout("ETH", "UP", 1, self.END,
+                                  now_ms=self.END - 30_000)
+        self.assertEqual(cert["source"], "market-price")
+        self.assertGreater(cert["payout"], 1.01)
+
+    def test_list_price_fallback_no_quote_needed(self):
+        # Price already in list payload (wei scale): no detail call.
+        c = self._client(self._topic(up_price=str(int(0.99 * 10**18))),
+                         lambda *a, **k: (_ for _ in ()).throw(
+                             AssertionError("quote must not run")))
+        # Force quote path to fail over to price by breaking wallet:
+        # certainty tries quote first, so instead test price reader.
+        price = c.outcome_price_for("ETH", "UP", self.END,
+                                    now_ms=self.END - 30_000)
+        self.assertAlmostEqual(price, 0.99, places=3)
 
 
 class FalseSignalSyncTest(unittest.TestCase):
@@ -2248,6 +2395,8 @@ class HealthzTest(unittest.TestCase):
         self.assertIsNotNone(h["last_tick_at"])
         self.assertIn("last_tick_age_sec", h)
         self.assertIsInstance(h["feed_source"], dict)
+        self.assertIn("last_advance", h)
+        self.assertIsInstance(h["advance_by_pair"], dict)
         errs = [e["error"] for e in h["last_errors"]]
         self.assertTrue(any("feed ETH1H" in e for e in errs))
         self.assertTrue(any("daily scheduler" in e for e in errs))

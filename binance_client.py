@@ -623,6 +623,158 @@ def parse_quote(data, stake_usdt, allow_low_payout=False):
             "fee_shares": fee_shares}
 
 
+# --- Advance certainty without a full-stake quote (2026-12-18) ---
+# Live ETH 00:29: certainty quote at $1 failed Binance -9000
+# "market lacks enough liquidity ... try a smaller amount" — the
+# same-direction outcome is ~99% priced, so almost nobody sells it
+# at size. The certainty check never orders that quote; it only
+# reads the payout. So: retry progressively smaller quote amounts
+# ($0.10, $0.01), then fall back to the outcome price carried in
+# market list/detail payloads (price 0.9901-1.00 <=> payout
+# 1.00-1.01x) with no quote at all. Sifat rule (2026-12-18):
+# if the same-direction market has NO liquidity (-9000) near
+# candle end, that itself is certainty — nobody sells a ~99%
+# outcome — so count the current candle as the Nth and advance.
+_PRICE_KEYS = ("price", "outcomePrice", "currentPrice", "lastPrice",
+               "probability", "prob", "bestAsk", "askPrice", "ask")
+
+
+def _norm_outcome_price(v):
+    """Outcome price as 0-1 (1.00 allowed), any scale Binance may
+    send: 0.995, 99.5 percent, or 0.995e18 wei. None if unusable."""
+    d = _dec(v)
+    if d <= 0:
+        return None
+    if d > 10 ** 12:
+        d = d / _WEI
+    elif d > 1:
+        if d > 100:
+            return None
+        d = d / 100
+    return float(d) if 0 < d <= 1 else None
+
+
+def _outcome_price(market, direction):
+    """Same-direction outcome price from a market/topic dict, or
+    None. Defensive aliases; never guesses a missing price."""
+    if not isinstance(market, dict):
+        return None
+    want = direction.lower()
+    outcomes = market.get("outcomes") or market.get("outcomeList") or []
+    for o in outcomes:
+        if not isinstance(o, dict):
+            continue
+        name = str(o.get("name") or o.get("outcomeName")
+                   or o.get("title") or o.get("label")
+                   or "").strip().lower()
+        if name == want or name.startswith(want + " ") \
+                or name.endswith(" " + want):
+            for key in _PRICE_KEYS:
+                p = _norm_outcome_price(o.get(key))
+                if p:
+                    return p
+    for key in (f"{want}Price", f"{want}_price",
+                f"{direction}Price", f"price{want.title()}"):
+        p = _norm_outcome_price(market.get(key))
+        if p:
+            return p
+    return None
+
+
+def outcome_price_for(self, pair_key, direction, candle_end_ms,
+                      now_ms=None):
+    """Outcome price from market list/detail, no quote/order.
+
+    Exactly-one candidate rule as quote_for; detail fetched when
+    the list payload carries no price. None = unknown, skip.
+    """
+    from auto_trade import PAIRS
+    cfg = PAIRS[pair_key]
+    topics = self._market_topics(cfg["asset"])
+    candidates, dbg = find_market_candidates(
+        topics, cfg, direction, candle_end_ms)
+    if len(candidates) != 1:
+        self.last_market_reason = (
+            f"outcome price: {len(candidates)} matching markets "
+            f"(seen {dbg['seen']}, window {dbg['window']}); skipped")
+        return None
+    topic, market, _token = candidates[0]
+    price = _outcome_price(market, direction) \
+        or _outcome_price(topic, direction)
+    if price:
+        return price
+    try:
+        for dm in self._detail_markets(topic):
+            price = _outcome_price(dm, direction)
+            if price:
+                return price
+    except Exception as e:
+        print(f"outcome price detail {pair_key}: {e}")
+    self.last_market_reason = "outcome price not in market payload"
+    return None
+
+
+def certainty_payout(self, pair_key, direction, stake_usdt,
+                     candle_end_ms, now_ms=None):
+    """Same-direction payout for the advance certainty check.
+
+    Returns {"payout", "price", "source"} or None. Tries the stake
+    quote, then $0.10 / $0.01 quotes on liquidity (-9000) or any
+    quote error, then the market outcome price. If quotes failed
+    with -9000 liquidity and no price contradicts it, returns
+    source "no-liquidity" (Sifat rule: no liquidity near candle
+    end = certainty). Never orders. Raises only if every route
+    fails without a liquidity signal (caller logs + skips).
+    """
+    amounts = []
+    for amt in (stake_usdt, 0.10, 0.01):
+        amt = round(float(amt), 2)
+        if amt > 0 and amt not in amounts:
+            amounts.append(amt)
+    last_err = None
+    liquidity_err = False
+    for amt in amounts:
+        try:
+            q = self.quote_for(pair_key, direction, amt,
+                               candle_end_ms, now_ms=now_ms,
+                               allow_low_payout=True)
+        except Exception as e:
+            last_err = e
+            if "-9000" in str(e) or "liquidity" in str(e).lower():
+                liquidity_err = True
+            continue
+        if q:
+            return {"payout": q["payout"],
+                    "price": _norm_outcome_price(
+                        q.get("average_price")),
+                    "source": "quote" if amt == amounts[0]
+                    else "quote-small"}
+        # Market not found/ambiguous: smaller amount cannot help,
+        # but the price fallback below still can.
+        break
+    try:
+        price = self.outcome_price_for(pair_key, direction,
+                                       candle_end_ms, now_ms=now_ms)
+    except Exception as e:
+        last_err = last_err or e
+        price = None
+    if price:
+        # A real price wins over the liquidity signal: if it says
+        # payout >1.01x, market is NOT ~99% certain, no advance.
+        return {"payout": 1.0 / price, "price": price,
+                "source": "market-price"}
+    if liquidity_err:
+        # Sifat rule: no liquidity in the same-direction market
+        # near candle end = certainty. Payout recorded as the
+        # 1.00-1.01 midpoint; source makes the basis explicit in
+        # /healthz last_advance.
+        return {"payout": 1.005, "price": None,
+                "source": "no-liquidity"}
+    if last_err is not None:
+        raise last_err
+    return None
+
+
 def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
               now_ms=None, allow_low_payout=False):
     """Find the exact market + quote. None = skip (never guess).
@@ -853,6 +1005,8 @@ BinancePredictionClient._wallet_info = _wallet_info
 BinancePredictionClient._market_topics = _market_topics
 BinancePredictionClient._detail_markets = _detail_markets
 BinancePredictionClient.quote_for = quote_for
+BinancePredictionClient.outcome_price_for = outcome_price_for
+BinancePredictionClient.certainty_payout = certainty_payout
 BinancePredictionClient.place_market_order = place_market_order
 BinancePredictionClient.order_history = order_history
 BinancePredictionClient.past_candles = past_candles

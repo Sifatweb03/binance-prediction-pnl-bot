@@ -197,7 +197,8 @@ def _health_json(auto, health_errors, started_at):
         h = {"ok": True, "uptime_sec": int(time.time() - started_at),
              "started_at": None, "mode": "stopped", "pairs_on": [],
              "last_tick_at": None, "last_tick_age_sec": None,
-             "feed_source": {}, "last_errors": []}
+             "feed_source": {}, "last_errors": [],
+             "last_advance": None, "advance_by_pair": {}}
     errors = list(h.get("last_errors") or [])
     if health_errors is not None:
         try:
