@@ -23,27 +23,137 @@ def range_cutoff_ms(range_key, now_ms):
              - timedelta(days=days - 1))
     return int(start.timestamp() * 1000)
 
-# Known up/down assets get a clean pair name, e.g. "BTC 15m Up/Down".
-_ASSETS = ["BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "NVDA", "AAPL",
-           "TSLA", "MSFT", "AMZN", "META", "GOOGL", "SPX", "GOLD", "XAU"]
-_TF = re.compile(r"\b(5\s*m|15\s*m|30\s*m|1\s*h|4\s*h|1\s*d|daily|hourly)\b", re.I)
+# Clean pair names, one line per pair: "BTC 15m", "ETH 1H", "NVDA 15m".
+# Binance titles look like "Bitcoin Up or Down - December 13,
+# 2:00AM-2:15AM" or "Ethereum Up or Down - December 12, 4PM ET" —
+# the asset full name + the time span in the title give the pair.
+# Every market of the same pair/timeframe groups into ONE line, so
+# Sifat can see which pairs he actually profits on.
+_ASSET_NAMES = [  # full name (lowercase) -> ticker, longest first
+    ("binance coin", "BNB"), ("nvidia corporation", "NVDA"),
+    ("nvidia", "NVDA"), ("bitcoin", "BTC"), ("ethereum", "ETH"),
+    ("solana", "SOL"), ("ripple", "XRP"), ("dogecoin", "DOGE"),
+    ("cardano", "ADA"), ("polkadot", "DOT"), ("chainlink", "LINK"),
+    ("litecoin", "LTC"), ("avalanche", "AVAX"), ("polygon", "MATIC"),
+    ("apple", "AAPL"), ("tesla", "TSLA"), ("microsoft", "MSFT"),
+    ("amazon", "AMZN"), ("alphabet", "GOOGL"), ("google", "GOOGL"),
+    ("meta platforms", "META"), ("netflix", "NFLX"),
+    ("s&p 500", "SPX"), ("nasdaq", "NDX"), ("gold", "GOLD"),
+    ("silver", "SILVER"),
+]
+_ASSETS = ["BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "DOT",
+           "LINK", "LTC", "AVAX", "MATIC", "NVDA", "AAPL", "TSLA",
+           "MSFT", "AMZN", "META", "GOOGL", "NFLX", "SPX", "NDX",
+           "GOLD", "XAU"]
+_TF = re.compile(
+    r"\b(5|15|30)\s*(?:m|min|mins|minute|minutes)\b"
+    r"|\b(1|4)\s*(?:h|hr|hrs|hour|hours)\b"
+    r"|\b(1)\s*(?:d|day)\b|\b(daily|hourly)\b", re.I)
+# "2:00AM-2:15AM", "2AM-2:15", "11:45AM-12:00PM", "1:45PM-2"
+_TIME_RANGE = re.compile(
+    r"\b(\d{1,2})(?::(\d{2}))?\s*(AM|PM)\s*[-–—]\s*"
+    r"(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?", re.I)
+# Single clock time with ET = hourly market ("December 12, 4PM ET").
+_ET_TIME = re.compile(r"\b\d{1,2}(?::\d{2})?\s*(?:AM|PM)\s+ET\b", re.I)
+_MONTHS = ("january|february|march|april|may|june|july|august|"
+           "september|october|november|december|jan|feb|mar|apr|jun|"
+           "jul|aug|sep|sept|oct|nov|dec")
+_DATE = re.compile(rf"\b(?:{_MONTHS})\.?\s+\d{{1,2}}\b|\b\d{{4}}-\d{{2}}-\d{{2}}\b",
+                   re.I)
+
+
+def _span_label(minutes):
+    if minutes in (5, 15, 30):
+        return f"{minutes}m"
+    if minutes == 60:
+        return "1H"
+    if minutes == 240:
+        return "4H"
+    if minutes == 1440:
+        return "1D"
+    if 0 < minutes < 60:
+        return f"{minutes}m"
+    if minutes and minutes % 60 == 0:
+        return f"{minutes // 60}H"
+    return ""
+
+
+def _timeframe(text):
+    """Timeframe label from a market title, or '' if none found."""
+    m = _TIME_RANGE.search(text)
+    if m:
+        def mins(h, mi, ap):
+            h = int(h) % 12
+            if ap and ap.upper() == "PM":
+                h += 12
+            return h * 60 + int(mi or 0)
+        start = mins(m.group(1), m.group(2), m.group(3))
+        # End without AM/PM inherits the start's; "11:45AM-12" means
+        # 12:00 noon, which the inherit rule already gives (720).
+        end = mins(m.group(4), m.group(5), m.group(6) or m.group(3))
+        span = end - start
+        if span <= 0:
+            span += 12 * 60  # e.g. "12:45PM-1" -> 1:00PM, 15 minutes
+        label = _span_label(span)
+        if label:
+            return label
+    m = _TF.search(text)
+    if m:
+        if m.group(1):
+            return f"{m.group(1)}m"
+        if m.group(2):
+            return f"{m.group(2)}H"
+        if m.group(3):
+            return "1D"
+        return "1D" if m.group(4).lower() == "daily" else "1H"
+    if _ET_TIME.search(text):
+        return "1H"
+    if _DATE.search(text):
+        return "1D"  # dated market with no clock time = daily
+    return ""
+
+
+def _asset_of(text):
+    low = text.lower()
+    for full, ticker in _ASSET_NAMES:
+        if re.search(rf"\b{re.escape(full)}\b", low):
+            return ticker
+    upper = text.upper()
+    return next((a for a in _ASSETS
+                 if re.search(rf"\b{a}\b", upper)), None)
+
+
+# Market-type suffixes that are not part of the match/topic name.
+_SUFFIX = re.compile(
+    r"\s*[-–—]\s*(?:exact score|more markets|moneyline|over/under|"
+    r"both teams to score|btts|spread|total goals|first half|"
+    r"second half|anytime scorer|to win|draw no bet)\s*$", re.I)
 
 
 def pair_name(title, market_title=""):
-    text = f"{title} {market_title}"
-    upper = text.upper()
-    asset = next((a for a in _ASSETS if re.search(rf"\b{a}\b", upper)), None)
-    tf_match = _TF.search(text)
-    tf = tf_match.group(1).replace(" ", "").lower() if tf_match else ""
+    title = str(title or "")
+    market_title = str(market_title or "")
+    asset = _asset_of(title) or _asset_of(market_title)
     if asset:
-        name = asset + (f" {tf}" if tf else "")
-        if "UP" in upper or "DOWN" in upper:
-            name += " Up/Down"
-        return name
-    # Fallback: cleaned topic title (dates / times stripped).
-    clean = re.sub(r"\d{4}-\d{2}-\d{2}.*$", "", title).strip(" -–—")
-    clean = re.sub(r"\s+", " ", clean)
-    return (clean[:42] or "Other").strip()
+        # Timeframe may live in either title (topic date + market
+        # clock range); search the market title first for a clock
+        # range, then the topic title.
+        tf = ""
+        for text in (market_title, title):
+            if text and _TIME_RANGE.search(text):
+                tf = _timeframe(text)
+                break
+        if not tf:
+            tf = _timeframe(f"{title} {market_title}")
+        return asset + (f" {tf}" if tf else "")
+    # Football / other topics: group by match/topic, dropping the
+    # date/time and market-type suffixes.
+    clean = _SUFFIX.sub("", title)
+    clean = re.split(rf"\s*[-–—]\s*(?=(?:{_MONTHS})\.?\s+\d)", clean,
+                     flags=re.I)[0]
+    clean = re.sub(r"\d{4}-\d{2}-\d{2}.*$", "", clean)
+    clean = re.sub(r"\s+", " ", clean).strip(" -–—")
+    return (clean[:48] or "Other").strip()
 
 
 def _bucket_starts(range_key, period_start_ms, now_ms, in_range):
@@ -149,7 +259,7 @@ def aggregate(positions, range_key, now_ms=None, pair=None):
     """Return dict: total, cost, claim, wins, losses, count, pairs[].
 
     pair=None means all pairs; otherwise only positions whose pair_name
-    equals `pair` (e.g. "BTC 15m Up/Down") are counted.
+    equals `pair` (e.g. "BTC 15m") are counted.
     """
     now_ms = now_ms or int(time.time() * 1000)
     days = RANGES[range_key]
@@ -340,10 +450,9 @@ def calendar_month(positions, year, month):
 # ---------- trade history (settled + bot-ledger identification) ----------
 # Bot pair key -> settled-history pair name it trades.
 BOT_PAIR_DISPLAY = {
-    "BTC15": "BTC 15m Up/Down", "ETH5": "ETH 15m Up/Down",
-    "ETH1H": "ETH 1h Up/Down", "BTC": "BTC 5m Up/Down",
-    "ETH": "ETH 15m Up/Down", "ETH3": "ETH 15m Up/Down",
-    "BTC1H": "BTC 1h Up/Down",
+    "BTC15": "BTC 15m", "ETH5": "ETH 15m", "ETH1H": "ETH 1H",
+    "BTC": "BTC 5m", "ETH": "ETH 15m", "ETH3": "ETH 15m",
+    "BTC1H": "BTC 1H",
 }
 _BOT_TF_MS = {"BTC15": 900_000, "ETH5": 900_000, "ETH1H": 3_600_000,
               "BTC": 300_000, "ETH": 900_000, "ETH3": 900_000,

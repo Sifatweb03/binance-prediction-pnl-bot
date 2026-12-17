@@ -262,7 +262,7 @@ class AutoTrader:
         # notifications always ON.
         self.settings = {"daily_report": True,
                          "paper_notifications": False,
-                         "sound": True}
+                         "sound": True, "sound_style": "soft"}
         self.daily_report_last_sent = ""  # YYYY-MM-DD reported
         self._load_state()
         self._thread = None
@@ -284,9 +284,7 @@ class AutoTrader:
             for k, v in (s.get("pairs_on") or {}).items():
                 if k in self.pairs_on:
                     self.pairs_on[k] = bool(v)
-            for k, v in (s.get("settings") or {}).items():
-                if k in self.settings:
-                    self.settings[k] = bool(v)
+            self._merge_settings(s.get("settings") or {})
             self.daily_report_last_sent = str(
                 s.get("daily_report_last_sent") or "")
         except (OSError, ValueError):
@@ -361,11 +359,17 @@ class AutoTrader:
             self._save_state()
             return self.status()
 
+    def _merge_settings(self, new):
+        for k, v in (new or {}).items():
+            if k == "sound_style":
+                if v in ("soft", "arcade", "minimal"):
+                    self.settings[k] = v
+            elif k in self.settings:
+                self.settings[k] = bool(v)
+
     def set_settings(self, new):
         with self.lock:
-            for k, v in (new or {}).items():
-                if k in self.settings:
-                    self.settings[k] = bool(v)
+            self._merge_settings(new)
             self._save_state()
             return self.status()
 

@@ -201,6 +201,17 @@ class ApiTest(unittest.TestCase):
         for gone in ("walletCard", "walletOpen", "walletBal",
                      "Prediction Wallet", "/api/wallet", "loadWallet"):
             self.assertNotIn(gone, html)
+        # History pair chips removed (Sifat 2026-12-17): only
+        # All/Bot/My filter + range selector remain there.
+        for gone in ("histPairs", "renderHistPairs", "histPair"):
+            self.assertNotIn(gone, html)
+        for needle in ("Profit by pair", "soundStyles", "Arcade",
+                       "Minimal", "pnlbot-sound-style",
+                       '"toggleOn"', '"toggleOff"', '"generate"',
+                       '"send"', '"refresh"', '"unfilled"', '"error"',
+                       '"calendar"', '"filter"', '"botStart"',
+                       '"botStop"', '"liveAlert"', '"range"'):
+            self.assertIn(needle, html)
 
     def test_profit_series_and_card_png_demo(self):
         code, body = self.req("/api/profit?range=7d")
@@ -597,7 +608,7 @@ class CalendarRangeTest(unittest.TestCase):
                          "Prediction PnL - November 20 - December 17, 2026")
         # Even a pair-filtered summary never puts a pair name on the card.
         pair_summary = aggregate(positions, "7d", now_ms=now,
-                                 pair="BTC Up/Down")
+                                 pair="BTC")
         self.assertNotIn("BTC", _title(pair_summary))
         self.assertTrue(render_card(pair_summary).startswith(b"\x89PNG"))
 
@@ -654,7 +665,7 @@ class StatsCalendarTest(unittest.TestCase):
         self.assertEqual(float(st["best_day"]["pnl"]), 11.0)
         self.assertEqual(st["worst_day"]["date"], "2026-12-16")
         self.assertEqual(float(st["worst_day"]["pnl"]), -2.0)
-        self.assertEqual(st["top_pair_all"]["name"], "BTC 15m Up/Down")
+        self.assertEqual(st["top_pair_all"]["name"], "BTC 15m")
         self.assertEqual(float(st["top_pair_all"]["pnl"]), 15.0)
 
     def test_calendar_grouping_and_day_summary(self):
@@ -666,7 +677,7 @@ class StatsCalendarTest(unittest.TestCase):
         d17 = [d for d in cal["days"] if d["date"] == "2026-12-17"][0]
         self.assertEqual(float(d17["pnl"]), 11.0)
         self.assertEqual((d17["wins"], d17["losses"], d17["count"]), (3, 0, 3))
-        self.assertEqual(d17["best_pair"]["name"], "BTC 15m Up/Down")
+        self.assertEqual(d17["best_pair"]["name"], "BTC 15m")
         s = day_summary(self._pos(), date(2026, 12, 17))
         self.assertEqual(float(s["total"]), 11.0)
         self.assertEqual(s["count"], 3)
@@ -948,7 +959,7 @@ class HistoryWalletRiskTest(unittest.TestCase):
                              now_ms=now)
         self.assertEqual(today["total"], 3)  # Dec16 row excluded
         pair = history_rows(positions, rounds, "all", "all",
-                            pair="BTC 15m Up/Down", now_ms=now)
+                            pair="BTC 15m", now_ms=now)
         self.assertEqual(pair["total"], 2)
         page = history_rows(positions, rounds, "all", "all",
                             offset=0, limit=2, now_ms=now)
@@ -1057,4 +1068,94 @@ class HistoryWalletRiskTest(unittest.TestCase):
         self.assertFalse(trader.settings["sound"])
         trader2 = AutoTrader(state_file=trader.state_file,
                              notify=lambda t: None, demo=True)
+        self.assertFalse(trader2.settings["sound"])
+
+
+class PairGroupingTest(unittest.TestCase):
+    """Sifat 2026-12-17: one PnL line per pair, e.g. BTC 15m = +$3."""
+
+    def test_pair_name_from_binance_titles(self):
+        from pnl import pair_name
+        cases = {
+            "Bitcoin Up or Down - December 13, 2:00AM-2:15AM": "BTC 15m",
+            "Bitcoin Up or Down - December 13, 2AM-2:15": "BTC 15m",
+            "Bitcoin Up or Down - August 11, 11:45AM-12:00PM": "BTC 15m",
+            "Bitcoin Up or Down - December 12, 1:45PM-2": "BTC 15m",
+            "Bitcoin Up or Down - December 12, 4PM ET": "BTC 1H",
+            "Ethereum Up or Down - December 12, 4PM ET": "ETH 1H",
+            "Ethereum Up or Down - December 13, 2:00AM-2:15AM": "ETH 15m",
+            "NVIDIA Corporation Up or Down - December 1, "
+            "9:45AM-10:00AM ET": "NVDA 15m",
+            "NVIDIA Corporation Up or Down - December 1": "NVDA 1D",
+            "Solana Up or Down - December 13, 2:00AM-2:05AM": "SOL 5m",
+            "Apple Up or Down - December 13, 3:30PM-3:45PM": "AAPL 15m",
+            "BTC Up or Down 15m": "BTC 15m",
+            "ETH Up or Down 1h": "ETH 1H",
+            "NVDA Up or Down": "NVDA",
+            "Argentina vs. Austria - Exact Score":
+                "Argentina vs. Austria",
+            "Atalanta BC vs. Genoa CFC - More Markets":
+                "Atalanta BC vs. Genoa CFC",
+            "Arsenal FC vs. AFC Bournemouth":
+                "Arsenal FC vs. AFC Bournemouth",
+        }
+        for title, want in cases.items():
+            self.assertEqual(pair_name(title), want, title)
+        # Timeframe may live in the market title, asset in the topic.
+        self.assertEqual(
+            pair_name("NVIDIA Corporation Up or Down - December 1",
+                      "NVIDIA Up or Down - December 1, 9:45AM-10:00AM ET"),
+            "NVDA 15m")
+
+    def test_per_pair_aggregation_sums_to_total(self):
+        from datetime import datetime
+        from decimal import Decimal
+        from zoneinfo import ZoneInfo
+        from pnl import aggregate
+        tz = ZoneInfo("Asia/Dhaka")
+        now = int(datetime(2026, 12, 17, 16, tzinfo=tz).timestamp()
+                  * 1000)
+        def pos(title, pnl, h):
+            t = int(datetime(2026, 12, 17, h, tzinfo=tz).timestamp()
+                    * 1000)
+            return {"title": title, "market_title": "", "outcome": "Up",
+                    "pnl": Decimal(pnl), "cost": Decimal("10"),
+                    "claim": Decimal("10") + Decimal(pnl),
+                    "settled_ms": t}
+        positions = [
+            pos("Bitcoin Up or Down - December 17, 2:00AM-2:15AM", "3", 3),
+            pos("Bitcoin Up or Down - December 17, 3:00AM-3:15AM", "-1", 4),
+            pos("Ethereum Up or Down - December 17, 4PM ET", "-3", 5),
+            pos("NVIDIA Corporation Up or Down - December 17, "
+                "9:45AM-10:00AM ET", "5", 6),
+            pos("Argentina vs. Austria - Exact Score", "2", 7),
+            pos("Argentina vs. Austria - More Markets", "1", 8),
+        ]
+        s = aggregate(positions, "1d", now_ms=now)
+        by_name = {p["name"]: p for p in s["pairs"]}
+        self.assertEqual(set(by_name), {"BTC 15m", "ETH 1H", "NVDA 15m",
+                                        "Argentina vs. Austria"})
+        self.assertEqual(float(by_name["BTC 15m"]["pnl"]), 2.0)
+        self.assertEqual(by_name["BTC 15m"]["count"], 2)
+        self.assertEqual((by_name["BTC 15m"]["wins"],
+                          by_name["BTC 15m"]["losses"]), (1, 1))
+        self.assertEqual(float(by_name["ETH 1H"]["pnl"]), -3.0)
+        self.assertEqual(float(by_name["NVDA 15m"]["pnl"]), 5.0)
+        self.assertEqual(float(sum(p["pnl"] for p in s["pairs"])),
+                         float(s["total"]))
+        # Sorted by profit desc: NVDA first, ETH 1H last.
+        self.assertEqual(s["pairs"][0]["name"], "NVDA 15m")
+        self.assertEqual(s["pairs"][-1]["name"], "ETH 1H")
+
+    def test_sound_style_setting_persist(self):
+        trader = make_trader(demo=True)
+        self.assertEqual(trader.settings["sound_style"], "soft")
+        trader.set_settings({"sound_style": "arcade", "sound": False})
+        self.assertEqual(trader.settings["sound_style"], "arcade")
+        self.assertFalse(trader.settings["sound"])
+        trader.set_settings({"sound_style": "bogus"})
+        self.assertEqual(trader.settings["sound_style"], "arcade")
+        trader2 = AutoTrader(state_file=trader.state_file,
+                             notify=lambda t: None, demo=True)
+        self.assertEqual(trader2.settings["sound_style"], "arcade")
         self.assertFalse(trader2.settings["sound"])

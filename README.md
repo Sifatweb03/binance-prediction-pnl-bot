@@ -157,8 +157,8 @@ payout band 15m-এ 1.85x–3.00x, 1h-এ 1.85x–2.80x।
   day, সবচেয়ে লাভের pair — সব after fees, Dhaka calendar day অনুযায়ী।
 - **📋 Trade History tab:** প্রতিটা settled trade এক লাইনে (সময় Dhaka,
   pair, Up/Down, cost → claim, profit/loss after fees)। Filter:
-  All / 🤖 Bot / 👤 My trades, range 1D/7D/30D/All, pair chip,
-  50 করে Load more। Bot live trade ledger-এর সাথে match করে চেনা হয়
+  All / 🤖 Bot / 👤 My trades, range 1D/7D/30D/All,
+  50 করে Load more। (Pair chip list সরানো হয়েছে।) Bot live trade ledger-এর সাথে match করে চেনা হয়
   (pair + direction + stake + সময়); paper round PAPER label দিয়ে
   আসে, Prediction PnL-এর সাথে কখনো যোগ হয় না।
 - **📉 Drawdown / Risk (Home):** Max Drawdown ($ + %), current
@@ -166,9 +166,16 @@ payout band 15m-এ 1.85x–3.00x, 1h-এ 1.85x–2.80x।
   (trough থেকে peak-এ ফিরতে কতদিন / not recovered yet), drawdown
   chart — সব **শেষ ৭ দিনের** (Dhaka calendar, আজসহ ৭ দিন) settled
   PnL থেকে, আগের history হিসেবে আসে না।
-- **🔊 Sound:** tap / page switch / card success / win-loss-এ soft
-  sound (WebAudio, file লাগে না)। Settings → Sound on/off, choice
-  save থাকে। Default ON।
+- **🔊 Sound:** অনেক ধরনের আলাদা sound — tap, page switch, range,
+  filter, toggle on/off, card generate/send, download/share, refresh,
+  win/loss/unfilled, error, calendar, bot start/stop, live alert
+  (WebAudio, file লাগে না)। Settings → Sound on/off + Sound style
+  (Soft / Arcade / Minimal), choice save থাকে। Default ON, Soft।
+- **💹 Profit by pair (PnL tab):** এক pair = এক লাইন, যেমন
+  `BTC 15m = +$3.00`, `ETH 1H = -$3.00`, `NVDA 15m = +$5.00` —
+  সময় দিয়ে আলাদা market ভাগ হয় না, একই pair/timeframe-এর সব
+  trade মিলিয়ে এক হিসাব, profit অনুযায়ী সাজানো, W-L সহ। Football
+  match অনুযায়ী group হয়।
 - **App খুললেই Home + 1D (Today)** আগে আসবে, প্রতিবার fresh open-এ।
 - **🗓 Calendar (PnL tab):** মাসের প্রতিদিনের PnL রঙ দিয়ে (সবুজ/লাল),
   দিনে tap করলে detail + ওই তারিখের card generate/send। আগের/পরের

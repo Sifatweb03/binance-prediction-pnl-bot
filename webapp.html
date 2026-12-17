@@ -282,7 +282,7 @@ transition-duration:.01ms!important}}
 <header>
 <span class="mark">◆</span><span class="brand">BINANCE</span>
 <span class="demo" id="demoTag">DEMO</span>
-<button class="icon-btn" id="refreshBtn" aria-label="Refresh">↻</button>
+<button class="icon-btn" id="refreshBtn" data-sound="none" aria-label="Refresh">↻</button>
 <button class="icon-btn" id="themeBtn" aria-label="Toggle dark/light mode">🌙</button>
 </header>
 <main>
@@ -326,7 +326,7 @@ transition-duration:.01ms!important}}
 <button data-range="1d" class="active">1D</button><button data-range="7d">7D</button>
 <button data-range="30d">30D</button><button data-range="all">All</button></nav>
 <div class="grid" id="pnlStats"></div>
-<div><h2>Pairs</h2><div id="pairs"></div></div>
+<div><h2>Profit by pair</h2><div id="pairs"></div></div>
 <div><h2>Calendar · PnL by day</h2>
 <div class="cal-head"><button class="cal-nav" id="calPrev" aria-label="Previous month">‹</button>
 <div class="cal-title" id="calTitle">Loading…</div>
@@ -335,7 +335,7 @@ transition-duration:.01ms!important}}
 <div class="cal-grid" id="calGrid"></div>
 <div id="calDetail"></div>
 <div id="calCardWrap"><img id="calCardImg" alt="PnL card for selected date">
-<button class="big-btn" id="calSendBtn">✈️ Send to chat</button></div>
+<button class="big-btn" id="calSendBtn" data-sound="none">✈️ Send to chat</button></div>
 </div>
 </div></section>
 
@@ -348,7 +348,6 @@ transition-duration:.01ms!important}}
 <nav class="seg" id="histRanges"><span class="thumb"></span>
 <button data-range="1d" class="active">1D</button><button data-range="7d">7D</button>
 <button data-range="30d">30D</button><button data-range="all">All</button></nav>
-<div><h2>Pair</h2><div class="chips" id="histPairs"></div></div>
 <div><h2 id="histCount">Trades</h2><div id="histList"></div>
 <button class="ghost-btn" id="histMore" style="display:none">Load more ↓</button>
 <p class="note">🤖 Bot = trades matched to the bot ledger (live) plus paper
@@ -365,9 +364,9 @@ the bot. Paper rounds are never added to Prediction PnL.</p></div>
 </div>
 <div class="grid" id="botGrid"></div>
 <div class="bot-btns">
-<button class="btn-paper" id="btnPaper">▶ Start Paper</button>
-<button class="btn-stop" id="btnStop">⏹ Stop</button>
-<button class="btn-live" id="btnLive">🔴 Live</button>
+<button class="btn-paper" id="btnPaper" data-sound="none">▶ Start Paper</button>
+<button class="btn-stop" id="btnStop" data-sound="none">⏹ Stop</button>
+<button class="btn-live" id="btnLive" data-sound="none">🔴 Live</button>
 </div>
 <div><h2>Bot Trade Card</h2>
 <div class="sub" style="margin-bottom:10px">Result card · bot ledger only · paper/live never mixed</div>
@@ -376,11 +375,11 @@ the bot. Paper rounds are never added to Prediction PnL.</p></div>
 <nav class="seg" id="botCardRanges"><span class="thumb"></span>
 <button data-range="1d" class="active">1D</button><button data-range="7d">7D</button>
 <button data-range="30d">30D</button><button data-range="all">All</button></nav>
-<button class="big-btn" id="botCardBtn">📸 Generate Bot Card</button>
+<button class="big-btn" id="botCardBtn" data-sound="none">📸 Generate Bot Card</button>
 <div id="botCardWrap">
 <img id="botCardImg" alt="Bot Trade PnL card">
 <div class="btn-row">
-<button class="big-btn" id="botSendBtn">✈️ Send to chat</button>
+<button class="big-btn" id="botSendBtn" data-sound="none">✈️ Send to chat</button>
 <button class="ghost-btn" id="botDlBtn">⬇ Download</button>
 </div>
 <button class="ghost-btn" id="botShareBtn">↗ Share…</button>
@@ -401,11 +400,11 @@ this bot placed; Prediction PnL is account-wide. The two are never added togethe
 <button data-range="1d">1D</button><button data-range="7d" class="active">7D</button>
 <button data-range="30d">30D</button><button data-range="all">All</button></nav>
 </div>
-<button class="big-btn" id="cardBtn">📸 Generate Card</button>
+<button class="big-btn" id="cardBtn" data-sound="none">📸 Generate Card</button>
 <div id="cardWrap">
 <img id="cardImg" alt="PnL card">
 <div class="btn-row">
-<button class="big-btn" id="sendBtn">✈️ Send to chat</button>
+<button class="big-btn" id="sendBtn" data-sound="none">✈️ Send to chat</button>
 <button class="ghost-btn" id="dlBtn">⬇ Download</button>
 </div>
 <button class="ghost-btn" id="shareBtn">↗ Share…</button>
@@ -419,7 +418,12 @@ this bot placed; Prediction PnL is account-wide. The two are never added togethe
 <span class="switch on" id="setThemeSwitch"></span></button>
 <button class="switch-row" id="setSound"><span>🔊 Sound</span>
 <span class="switch on" id="setSoundSwitch"></span></button>
-<button class="switch-row" id="setRefresh"><span>↻ Refresh data now</span><span>›</span></button>
+<div><h2>Sound style</h2>
+<nav class="seg" id="soundStyles" style="margin-top:0"><span class="thumb"></span>
+<button data-style="soft" data-sound="none" class="active">Soft</button>
+<button data-style="arcade" data-sound="none">Arcade</button>
+<button data-style="minimal" data-sound="none">Minimal</button></nav></div>
+<button class="switch-row" id="setRefresh" data-sound="none"><span>↻ Refresh data now</span><span>›</span></button>
 <button class="switch-row" id="setDaily"><span>📅 Daily report · midnight</span>
 <span class="switch on" id="setDailySwitch"></span></button>
 <button class="switch-row" id="setPaperNotify"><span>📄 Paper trade notifications</span>
@@ -460,12 +464,22 @@ const initData = tg ? tg.initData : "";
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const $ = id => document.getElementById(id);
 const money = v => (v > 0 ? "+" : v < 0 ? "-" : "") + "$" + Math.abs(v).toFixed(2);
+const escapeHtml = s => String(s == null ? "" : s)
+  .replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;",
+                              '"': "&quot;", "'": "&#39;"}[c]));
 const headers = () => initData ? {"X-Telegram-Init-Data": initData} : {};
 const haptic = s => { try { tg && tg.HapticFeedback.impactOccurred(s || "light"); } catch(e) {} };
 const notify = t => { try { tg && tg.HapticFeedback.notificationOccurred(t); } catch(e) {} };
-/* ---------- sound system (WebAudio, no files, on/off) ---------- */
-let soundOn = true;
-try { soundOn = localStorage.getItem("pnlbot-sound") !== "off"; } catch(e) {}
+/* ---------- sound system (WebAudio, no files, on/off + styles) ----------
+   Many distinct soft sounds, one per action. Styles: soft (sine),
+   arcade (square, brighter), minimal (quiet, fewer notes).
+   Settings Sound on/off controls everything. */
+let soundOn = true, soundStyle = "soft";
+try {
+  soundOn = localStorage.getItem("pnlbot-sound") !== "off";
+  const ss = localStorage.getItem("pnlbot-sound-style");
+  if (["soft", "arcade", "minimal"].includes(ss)) soundStyle = ss;
+} catch(e) {}
 let audioCtx = null;
 function ensureAudio() {
   if (!soundOn) return null;
@@ -479,41 +493,89 @@ function ensureAudio() {
     return audioCtx;
   } catch(e) { return null; }
 }
-function tone(freq, at, dur, gain) {
+function tone(freq, at, dur, gain, type) {
   const ctx = ensureAudio(); if (!ctx) return;
   const o = ctx.createOscillator(), g = ctx.createGain();
-  o.type = "sine"; o.frequency.value = freq;
+  o.type = type || "sine"; o.frequency.value = freq;
   const t0 = ctx.currentTime + (at || 0);
   g.gain.setValueAtTime(0.0001, t0);
-  g.gain.exponentialRampToValueAtTime(gain || 0.055, t0 + 0.012);
+  g.gain.exponentialRampToValueAtTime(Math.max(gain || 0.04, 0.0002),
+                                       t0 + 0.012);
   g.gain.exponentialRampToValueAtTime(0.0001, t0 + (dur || 0.09));
   o.connect(g); g.connect(ctx.destination);
   o.start(t0); o.stop(t0 + (dur || 0.09) + 0.03);
 }
+/* [freq, delay, dur, gain] per note — a different melody per action */
+const SOUNDS = {
+  tap:      [[660,0,.055,.030]],
+  switch:   [[523,0,.07,.035],[784,.055,.09,.040]],          // page change
+  range:    [[587,0,.06,.035],[880,.05,.08,.035]],           // 1D/7D/30D
+  filter:   [[494,0,.06,.035],[740,.05,.07,.035]],           // All/Bot/My
+  toggleOn: [[587,0,.07,.040],[880,.06,.10,.045]],
+  toggleOff:[[880,0,.07,.035],[587,.06,.10,.030]],
+  generate: [[659,0,.09,.045],[880,.07,.10,.045],[1175,.14,.14,.050]],
+  send:     [[784,0,.08,.040],[1047,.07,.12,.050]],          // to chat
+  download: [[880,0,.07,.040],[659,.06,.10,.040]],
+  share:    [[740,0,.07,.040],[988,.06,.10,.040]],
+  refresh:  [[523,0,.06,.030],[659,.05,.06,.030],[784,.10,.08,.035]],
+  success:  [[659,0,.09,.045],[880,.07,.11,.045]],
+  win:      [[784,0,.10,.050],[988,.08,.10,.050],[1175,.16,.12,.055],
+             [1568,.25,.18,.050]],
+  loss:     [[392,0,.12,.045],[330,.10,.12,.045],[262,.20,.18,.040]],
+  unfilled: [[440,0,.09,.035],[440,.14,.09,.030]],
+  error:    [[220,0,.14,.045],[185,.10,.16,.040]],
+  toast:    [[740,0,.06,.025]],
+  calendar: [[698,0,.06,.035],[932,.05,.08,.035]],           // day tap
+  monthNext:[[587,0,.06,.035],[784,.05,.08,.035]],
+  monthPrev:[[784,0,.06,.035],[587,.05,.08,.035]],
+  sheet:    [[659,0,.06,.035],[831,.05,.08,.035]],           // pair detail
+  loadMore: [[523,0,.06,.030],[659,.05,.08,.030]],
+  botStart: [[523,0,.08,.040],[659,.07,.08,.040],[784,.14,.08,.045],
+             [1047,.21,.13,.050]],
+  botStop:  [[784,0,.08,.040],[659,.07,.08,.035],[523,.14,.12,.035]],
+  liveAlert:[[988,0,.10,.055],[988,.15,.10,.055],[1319,.30,.16,.055]]
+};
 function playSound(name) {
   if (!soundOn) return;
   try {
-    if (name === "tap") tone(660, 0, 0.055, 0.035);
-    else if (name === "switch") { tone(523, 0, 0.07, 0.04);
-      tone(784, 0.055, 0.09, 0.045); }
-    else if (name === "success") { tone(659, 0, 0.09, 0.05);
-      tone(880, 0.07, 0.11, 0.05); }
-    else if (name === "win") { tone(784, 0, 0.1, 0.055);
-      tone(988, 0.08, 0.1, 0.055); tone(1175, 0.16, 0.16, 0.06); }
-    else if (name === "loss") { tone(392, 0, 0.12, 0.05);
-      tone(311, 0.1, 0.18, 0.05); }
-    else if (name === "error") tone(220, 0, 0.16, 0.05);
+    let seq = SOUNDS[name] || SOUNDS.tap;
+    if (soundStyle === "minimal") seq = seq.slice(0, 2);
+    seq.forEach(([f, at, dur, gain], i) => {
+      if (soundStyle === "arcade")
+        tone(f, at * 0.85, dur, gain * 0.45, i % 2 ? "triangle" : "square");
+      else if (soundStyle === "minimal")
+        tone(f, at, dur * 0.75, gain * 0.55, "sine");
+      else
+        tone(f, at, dur, gain, "sine");
+    });
   } catch(e) {}
 }
+/* One sound per tap, chosen by what was tapped. Buttons that play
+   their own sound after success carry data-sound="none". */
 document.addEventListener("pointerdown", e => {
   ensureAudio();
   const b = e.target.closest && e.target.closest("button");
-  if (b && b.id !== "setSound") playSound("tap");
+  if (!b || b.id === "setSound" || b.dataset.sound === "none") return;
+  const seg = b.closest(".seg");
+  if (seg) return playSound(seg.id === "histFilters" ? "filter" : "range");
+  if (b.closest("#bottomNav") || b.dataset.goto || b.id === "homeBotMini"
+      || b.id === "sheetCard") return playSound("switch");
+  if (b.classList.contains("cal-cell")) return playSound("calendar");
+  if (b.id === "calPrev") return playSound("monthPrev");
+  if (b.id === "calNext") return playSound("monthNext");
+  if (b.classList.contains("pair")) return playSound("sheet");
+  if (b.id === "histMore") return playSound("loadMore");
+  if (b.id === "dlBtn" || b.id === "botDlBtn") return playSound("download");
+  if (b.id === "shareBtn" || b.id === "botShareBtn") return playSound("share");
+  const sw = b.querySelector && b.querySelector(".switch");
+  if (sw) return playSound(sw.classList.contains("on")
+                           ? "toggleOff" : "toggleOn");
+  playSound("tap");
 }, {passive: true});
 let view = "home", range = "1d", cardRange = "7d";
 let botCardRange = "1d", botCardMode = "live", botCardModeTouched = false;
-let histRange = "1d", histFilter = "all", histPair = "", histOffset = 0;
-let histTotal = 0, histPairsLoaded = false;
+let histRange = "1d", histFilter = "all", histOffset = 0;
+let histTotal = 0;
 let data = null, todayData = null, botState = null;
 let shownTotal = 0, shownRoi = 0;
 const cache = {};
@@ -523,8 +585,9 @@ function toast(msg, kind) {
   t.textContent = msg; t.className = "show " + (kind || "");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.className = "", 3600);
-  if (kind === "error") notify("error");
+  if (kind === "error") { notify("error"); playSound("error"); }
   if (kind === "ok") notify("success");
+  if (!kind) playSound("toast");
 }
 function countUp(el, from, to, fmt, dur) {
   dur = reduced ? 0 : (dur || 800);
@@ -538,7 +601,7 @@ function countUp(el, from, to, fmt, dur) {
 }
 function goto(v) {
   if (v === view) { scrollTo({top: 0, behavior: reduced ? "auto" : "smooth"}); return; }
-  view = v; haptic("light"); playSound("switch");
+  view = v; haptic("light");
   document.querySelectorAll(".view").forEach(s =>
     s.classList.toggle("show", s.id === "view-" + v));
   document.querySelectorAll("#bottomNav button").forEach(b =>
@@ -576,7 +639,8 @@ function syncSegs() {
    ["botCardRanges", botCardRange, "range"],
    ["botCardModes", botCardMode, "mode"],
    ["histRanges", histRange, "range"],
-   ["histFilters", histFilter, "filter"]]
+   ["histFilters", histFilter, "filter"],
+   ["soundStyles", soundStyle, "style"]]
   .forEach(([id, val, attr]) => {
     const seg = $(id);
     seg.querySelectorAll("button").forEach(x =>
@@ -833,7 +897,7 @@ function renderPnl() {
                "on $" + d.cost.toFixed(2) + " cost", d.roi >= 0 ? "green" : "red")
     + statCard("Win rate", d.win_rate.toFixed(1) + "%", d.wins + "W / " + d.losses + "L")
     + statCard("Claim", "$" + d.claim.toFixed(2), d.count + " settled");
-  const rows = d.breakdown || [];
+  const rows = (d.breakdown || []).slice().sort((a, b) => b.pnl - a.pnl);
   const maxAbs = Math.max(1, ...rows.map(p => Math.abs(p.pnl)));
   const box = $("pairs");
   box.innerHTML = rows.length ? "" :
@@ -844,7 +908,7 @@ function renderPnl() {
     if (!reduced) b.style.animation = "rise .5s var(--ease) both " + (i * 0.06) + "s";
     b.innerHTML = '<span class="nm"></span><span class="ct">' + p.count
       + ' trades · ' + p.wins + "W/" + p.losses + 'L</span>'
-      + '<span class="amt ' + (p.pnl >= 0 ? "green" : "red") + '">'
+      + '<span class="amt ' + (p.pnl >= 0 ? "green" : "red") + '">= '
       + money(p.pnl) + '</span><span class="chev">›</span>'
       + '<span class="bar ' + (p.pnl >= 0 ? "up" : "down") + '" style="width:0"></span>';
     b.querySelector(".nm").textContent = p.name.replace(" Up/Down", "");
@@ -907,7 +971,7 @@ function setupCard(cfg) {
       setTimeout(() => { try { w.scrollIntoView(
         {behavior: reduced ? "auto" : "smooth", block: "center"}); }
         catch(e) {} }, 80);
-      playSound("success"); toast("Card ready 📸", "ok");
+      playSound("generate"); toast("Card ready 📸", "ok");
     } catch (e) {
       toast(e.message, "error");
     } finally {
@@ -920,7 +984,7 @@ function setupCard(cfg) {
     try {
       await api(cfg.sendUrl, {method: "POST",
         body: JSON.stringify(cfg.sendBody())});
-      playSound("success"); toast("Photo sent to your bot chat ✈️", "ok");
+      playSound("send"); toast("Photo sent to your bot chat ✈️", "ok");
     } catch (e) { toast(e.message, "error"); }
     finally { btn.disabled = false; btn.textContent = "✈️ Send to chat"; }
   };
@@ -984,8 +1048,10 @@ function renderBot(st) {
   botState = st;
   const newest = st.recent_rounds && st.recent_rounds[0];
   if (newest && lastRoundId !== null && newest.id !== lastRoundId) {
-    if (newest.pnl > 0) playSound("win");
-    else if (newest.pnl < 0) playSound("loss");
+    if (newest.result === "UNFILLED" || newest.pnl === 0)
+      playSound("unfilled");
+    else if (newest.pnl > 0) playSound("win");
+    else playSound("loss");
   }
   if (newest) lastRoundId = newest.id;
   if (!botCardModeTouched) {
@@ -1044,7 +1110,7 @@ function renderBot(st) {
       const p = bp.per_pair[k];
       return '<div class="round-row"><span>' + k + '</span><span class="ct">'
         + p.wins + "W/" + p.losses + 'L · ' + p.rounds + ' rounds</span>'
-        + '<span class="amt ' + (p.pnl >= 0 ? "green" : "red") + '">'
+        + '<span class="amt ' + (p.pnl >= 0 ? "green" : "red") + '">= '
         + money(p.pnl) + "</span></div>";
     }).join("");
   $("botRounds").innerHTML = st.recent_rounds.length
@@ -1059,22 +1125,25 @@ function renderBot(st) {
     : '<p class="note">No bot rounds yet. Start Paper to begin.</p>';
   if (st.last_error) toast("⚠️ " + st.last_error, "error");
 }
-async function botAction(path, body, okMsg) {
+async function botAction(path, body, okMsg, soundName) {
   haptic("medium");
   try {
     renderBot(await botApi(path, body || {}));
+    if (soundName) playSound(soundName);
     if (okMsg) toast(okMsg, "ok");
   } catch (e) { toast(e.message, "error"); }
 }
 $("btnPaper").onclick = () =>
-  botAction("/api/auto/start", {mode: "paper"}, "Paper auto trade started 📄");
+  botAction("/api/auto/start", {mode: "paper"},
+    "Paper auto trade started 📄", "botStart");
 $("btnStop").onclick = () =>
-  botAction("/api/auto/stop", {}, "Auto trade stopped ⏹");
+  botAction("/api/auto/stop", {}, "Auto trade stopped ⏹", "botStop");
 $("btnLive").onclick = () => {
   const msg = "Start LIVE auto trade? Real money. $1/$2 stakes, "
     + "max $3 loss per round.";
   const go = () => botAction("/api/auto/start",
-    {mode: "live", confirm: true}, "LIVE auto trade started 🔴");
+    {mode: "live", confirm: true}, "LIVE auto trade started 🔴",
+    "liveAlert");
   if (tg && tg.showConfirm) tg.showConfirm(msg, ok => { if (ok) go(); });
   else if (confirm(msg)) go();
 };
@@ -1235,7 +1304,7 @@ function selectCalDay(iso) {
        + d.best_pair.name.replace(" Up/Down", "") + "</b> "
        + money(d.best_pair.pnl) : "")
     + "</div>"
-    + '<button class="big-btn" id="calCardBtn">📸 Card for this date</button>'
+    + '<button class="big-btn" id="calCardBtn" data-sound="none">📸 Card for this date</button>'
     + "</div>";
   $("calCardBtn").onclick = async () => {
     const btn = $("calCardBtn");
@@ -1252,7 +1321,7 @@ function selectCalDay(iso) {
       });
       const w = $("calCardWrap");
       w.classList.remove("show"); void w.offsetWidth; w.classList.add("show");
-      toast("Card ready 📸", "ok");
+      playSound("generate"); toast("Card ready 📸", "ok");
     } catch (e) { toast(e.message, "error"); }
     finally { btn.disabled = false; btn.textContent = "📸 Card for this date"; }
   };
@@ -1272,22 +1341,29 @@ $("calSendBtn").onclick = async () => {
   try {
     await api("/api/card/date/send",
       {method: "POST", body: JSON.stringify({date: calSel})});
-    toast("Photo sent to your bot chat ✈️", "ok");
+    playSound("send"); toast("Photo sent to your bot chat ✈️", "ok");
   } catch (e) { toast(e.message, "error"); }
   finally { btn.disabled = false; btn.textContent = "✈️ Send to chat"; }
 };
-let appSettings = {daily_report: true, paper_notifications: false, sound: true};
+let appSettings = {daily_report: true, paper_notifications: false,
+                   sound: true, sound_style: "soft"};
 function renderSettings() {
   $("setDailySwitch").className = "switch"
     + (appSettings.daily_report ? " on" : "");
   $("setPaperNotifySwitch").className = "switch"
     + (appSettings.paper_notifications ? " on" : "");
   $("setSoundSwitch").className = "switch" + (soundOn ? " on" : "");
+  syncSegs();
 }
 async function loadSettings() {
   try {
     const d = await (await api("/api/settings")).json();
     appSettings = d.settings || appSettings;
+    if (["soft", "arcade", "minimal"].includes(appSettings.sound_style)) {
+      soundStyle = appSettings.sound_style;
+      try { localStorage.setItem("pnlbot-sound-style", soundStyle); }
+      catch(e) {}
+    }
     if (typeof appSettings.sound === "boolean") {
       soundOn = appSettings.sound;
       try { localStorage.setItem("pnlbot-sound",
@@ -1314,7 +1390,7 @@ $("setSound").onclick = async () => {
   catch(e) {}
   appSettings.sound = soundOn;
   renderSettings();
-  if (soundOn) { ensureAudio(); playSound("switch"); }
+  if (soundOn) { ensureAudio(); playSound("toggleOn"); }
   haptic("light");
   toast("Sound " + (soundOn ? "ON 🔊" : "OFF 🔇"), "ok");
   try {
@@ -1325,6 +1401,24 @@ $("setSound").onclick = async () => {
     renderSettings();
   } catch(e) { /* local choice already saved */ }
 };
+document.querySelectorAll("#soundStyles button").forEach(b =>
+  b.onclick = async () => {
+    if (soundStyle === b.dataset.style) return;
+    soundStyle = b.dataset.style;
+    appSettings.sound_style = soundStyle;
+    try { localStorage.setItem("pnlbot-sound-style", soundStyle); }
+    catch(e) {}
+    haptic("light"); syncSegs();
+    ensureAudio(); playSound("generate");  // preview the new style
+    toast("Sound style: " + soundStyle, "ok");
+    try {
+      const d = await (await api("/api/settings",
+        {method: "POST",
+         body: JSON.stringify({settings: appSettings})})).json();
+      appSettings = d.settings || appSettings;
+      renderSettings(); syncSegs();
+    } catch(e) { /* local choice already saved */ }
+  });
 $("setDaily").onclick = () => toggleSetting("daily_report", "Daily report");
 $("setPaperNotify").onclick = () =>
   toggleSetting("paper_notifications", "Paper notifications");
@@ -1341,14 +1435,9 @@ async function loadHistory(reset) {
     '<div class="skl" style="min-height:74px"></div>'; }
   try {
     const q = "/api/history?range=" + histRange + "&filter=" + histFilter
-      + (histPair ? "&pair=" + encodeURIComponent(histPair) : "")
       + "&offset=" + histOffset + "&limit=50";
     const h = await (await api(q)).json();
     histTotal = h.total;
-    if (!histPairsLoaded) {
-      histPairsLoaded = true;
-      renderHistPairs(h.pairs || []);
-    }
     renderHistory(h, reset);
   } catch (e) {
     toast(e.message, "error");
@@ -1356,29 +1445,13 @@ async function loadHistory(reset) {
       '<p class="note">Could not load history — pull refresh ↻</p>';
   }
 }
-function renderHistPairs(pairs) {
-  const box = $("histPairs");
-  const all = [""].concat(pairs);
-  box.innerHTML = "";
-  all.forEach(name => {
-    const b = document.createElement("button");
-    b.className = "chip" + (histPair === name ? " active" : "");
-    b.textContent = name ? name.replace(" Up/Down", "") : "All pairs";
-    b.onclick = () => {
-      if (histPair === name) return;
-      histPair = name; haptic("light");
-      renderHistPairs(pairs); loadHistory(true);
-    };
-    box.appendChild(b);
-  });
-}
 function renderHistory(h, reset) {
   $("histCount").textContent = "Trades · " + h.total;
   $("histSub").textContent = "Every settled trade · after fees · Dhaka time"
     + (histFilter === "bot" ? " · bot trades only"
        : histFilter === "mine" ? " · your own trades" : "");
   const rowsHtml = h.rows.map((r, i) => {
-    const up = r.outcome === "Up";
+    const up = r.outcome === "Up", down = r.outcome === "Down";
     const badge = r.source === "bot"
       ? '<span class="badge bot">🤖 BOT' + (r.bot_pair ? " " + r.bot_pair : "")
         + (r.step ? " s" + r.step : "") + "</span>"
@@ -1387,8 +1460,8 @@ function renderHistory(h, reset) {
       : '<span class="badge mine">👤 MINE</span>';
     return '<div class="hist-row" style="animation-delay:'
       + Math.min(i, 12) * 0.035 + 's">'
-      + '<div class="ic ' + (up ? "up" : "down") + '">'
-      + (up ? "↑" : "↓") + "</div>"
+      + '<div class="ic ' + (up ? "up" : down ? "down" : "") + '">'
+      + (up ? "↑" : down ? "↓" : "●") + "</div>"
       + '<div><div class="nm">'
       + escapeHtml(r.pair.replace(" Up/Down", ""))
       + " " + escapeHtml(r.outcome || "") + badge + "</div>"
@@ -1426,7 +1499,7 @@ $("themeBtn").onclick = toggleTheme;
 $("setTheme").onclick = toggleTheme;
 async function refreshAll() {
   const b = $("refreshBtn");
-  b.classList.add("spinning"); haptic("light");
+  b.classList.add("spinning"); haptic("light"); playSound("refresh");
   Object.keys(cache).forEach(k => delete cache[k]);
   await load(true);
   loadBot();

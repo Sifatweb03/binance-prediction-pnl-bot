@@ -4,20 +4,20 @@ from decimal import Decimal
 
 # (title, pnl, cost, days_ago)
 _ROWS = [
-    ("BTC Up or Down 15m", "18.42", "40", 0.2),
-    ("BTC Up or Down 15m", "-12.00", "12", 0.5),
-    ("ETH Up or Down 15m", "9.75", "25", 0.8),
-    ("NVDA Up or Down", "22.10", "50", 1.5),
-    ("BTC Up or Down 15m", "31.60", "60", 2.4),
-    ("ETH Up or Down 15m", "-20.00", "20", 3.1),
-    ("NVDA Up or Down", "-15.00", "15", 4.6),
-    ("SOL Up or Down 1h", "7.35", "20", 6.2),
-    ("BTC Up or Down 15m", "-30.00", "30", 9.0),
-    ("ETH Up or Down 15m", "26.80", "55", 12.5),
-    ("NVDA Up or Down", "41.25", "80", 18.0),
-    ("BTC Up or Down 5m", "-10.00", "10", 25.0),
-    ("ETH Up or Down 1h", "13.90", "35", 40.0),
-    ("BTC Up or Down 15m", "55.00", "100", 55.0),
+    ("Bitcoin Up or Down - December 17, 2:00PM-2:15PM", "18.42", "40", 0.2),
+    ("Bitcoin Up or Down - December 17, 2:00PM-2:15PM", "-12.00", "12", 0.5),
+    ("Ethereum Up or Down - December 17, 2:00PM-2:15PM", "9.75", "25", 0.8),
+    ("NVIDIA Corporation Up or Down - December 17, 9:45AM-10:00AM ET", "22.10", "50", 1.5),
+    ("Bitcoin Up or Down - December 17, 2:00PM-2:15PM", "31.60", "60", 2.4),
+    ("Ethereum Up or Down - December 17, 2:00PM-2:15PM", "-20.00", "20", 3.1),
+    ("NVIDIA Corporation Up or Down - December 17, 9:45AM-10:00AM ET", "-15.00", "15", 4.6),
+    ("Solana Up or Down - December 16, 4PM ET", "7.35", "20", 6.2),
+    ("Bitcoin Up or Down - December 17, 2:00PM-2:15PM", "-30.00", "30", 9.0),
+    ("Ethereum Up or Down - December 17, 2:00PM-2:15PM", "26.80", "55", 12.5),
+    ("NVIDIA Corporation Up or Down - December 17, 9:45AM-10:00AM ET", "41.25", "80", 18.0),
+    ("Bitcoin Up or Down - December 15, 2:00PM-2:05PM", "-10.00", "10", 25.0),
+    ("Ethereum Up or Down - December 14, 4PM ET", "13.90", "35", 40.0),
+    ("Bitcoin Up or Down - December 17, 2:00PM-2:15PM", "55.00", "100", 55.0),
 ]
 
 
@@ -38,10 +38,10 @@ def mock_wallet():
     return {"available": D("128.40"), "total": D("131.40"),
             "currency": "USDT", "errors": [],
             "open": [
-                {"title": "BTC Up or Down 15m", "outcome": "Down",
+                {"title": "Bitcoin Up or Down - December 17, 2:00PM-2:15PM", "outcome": "Down",
                  "cost": D("1.00"), "value": D("1.42"),
                  "pnl": D("0.42"), "status": "OPEN"},
-                {"title": "ETH Up or Down 15m", "outcome": "Up",
+                {"title": "Ethereum Up or Down - December 17, 2:00PM-2:15PM", "outcome": "Up",
                  "cost": D("2.00"), "value": D("1.58"),
                  "pnl": D("-0.42"), "status": "OPEN"},
             ]}
