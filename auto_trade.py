@@ -74,6 +74,7 @@ filesystem is ephemeral, so state can reset on redeploy (README warns).
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -89,6 +90,67 @@ DEFAULTS_VERSION = 2
 ADVANCE_PAYOUT_RANGE = (1.00, 1.01)  # same-direction, current candle
 PAPER_START_BALANCE = 50.0
 DHAKA = timezone(timedelta(hours=6))
+
+ERROR_ALERT_DEDUPE_SEC = 30 * 60  # max 1 alert per same error / 30 min
+
+
+def sanitize_error_text(msg):
+    """Short, secret-free error text for Telegram alerts.
+
+    Strips URLs (query strings can carry signatures), bot-token
+    shapes, key=value secrets and long hex/base64 blobs; collapses
+    whitespace and truncates. Never include credentials in alerts.
+    """
+    text = str(msg)
+    text = re.sub(r"https?://\S+", "[url]", text)
+    text = re.sub(r"\b\d{6,}:[A-Za-z0-9_-]{20,}\b", "[token]", text)
+    text = re.sub(
+        r"(?i)\b(api[-_ ]?key|api[-_ ]?secret|secret|signature|"
+        r"token|password|private[-_ ]?key)\b\s*[:=]\s*\S+",
+        r"\1=[redacted]", text)
+    text = re.sub(r"\b[0-9a-fA-F]{32,}\b", "[redacted]", text)
+    text = re.sub(r"\b[A-Za-z0-9+/=_-]{40,}\b", "[redacted]", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:180]
+
+
+class ErrorAlerter:
+    """Deduped Telegram error alerts (max 1 per error per 30 min).
+
+    Sifat 2026-12-18: every bot error should reach the Binance
+    Predict Hub chat so Muse's error-watch cron can see it there
+    and fix it without him sending screenshots. Normal band
+    UNFILLED is not an error and never alerts here.
+    """
+
+    def __init__(self, notify, dedupe_sec=ERROR_ALERT_DEDUPE_SEC,
+                 clock=None):
+        self.notify = notify
+        self.dedupe_sec = dedupe_sec
+        self.clock = clock or time.time
+        self._sent = {}  # sanitized error -> last sent epoch
+
+    def alert(self, msg):
+        clean = sanitize_error_text(msg)
+        if not clean:
+            return False
+        now = self.clock()
+        last = self._sent.get(clean)
+        if last is not None and now - last < self.dedupe_sec:
+            return False
+        self._sent[clean] = now
+        # Bound memory: drop entries older than the dedupe window.
+        self._sent = {k: v for k, v in self._sent.items()
+                      if now - v < self.dedupe_sec}
+        when = datetime.fromtimestamp(now, DHAKA).strftime(
+            "%I:%M %p").lstrip("0")
+        try:
+            self.notify(f"⚠️ BOT ERROR · {clean} · {when} Dhaka")
+        except Exception as e:  # alerting must never break trading
+            print("error alert failed:", type(e).__name__, e)
+            return False
+        return True
+
 
 _BAND_5M = {"band": (1.70, 2.80), "retry_sec": 240, "early_sec": 120,
             "early_min_payout": 1.90}
@@ -667,6 +729,7 @@ class AutoTrader:
         self.paper_balance = PAPER_START_BALANCE
         self.live_errors = 0
         self.last_error = ""
+        self.error_alerter = ErrorAlerter(self.notify)
         self.feed_source = {}  # pair -> binance-past | spot-fallback
         self._client_cache = None
         # User settings (persisted): daily midnight report ON by
@@ -752,6 +815,7 @@ class AutoTrader:
             os.replace(tmp, self.state_file)
         except OSError as e:
             print("auto state save failed:", e)
+            self.error_alerter.alert(f"state save: {e}")
 
     # ---------- control ----------
     def live_available(self):
@@ -894,6 +958,8 @@ class AutoTrader:
                 self.tick(int(time.time() * 1000))
             except Exception as e:  # engine must not die silently
                 print("auto tick error:", type(e).__name__, e)
+                self._set_error(
+                    f"tick loop: {type(e).__name__}: {e}")
 
     def _client(self):
         if getattr(self, "_client_cache", None) is None:
@@ -903,8 +969,12 @@ class AutoTrader:
     def _set_error(self, msg):
         # Dedupe: identical repeated errors keep the first one, so
         # status/toast do not spam the same failure every tick.
-        if msg != self.last_error:
-            self.last_error = msg
+        # Every error also sends a deduped Telegram alert (max 1
+        # per same error per 30 min) for Muse's error-watch cron.
+        clean = sanitize_error_text(msg)
+        if clean != self.last_error:
+            self.last_error = clean
+        self.error_alerter.alert(clean)
 
     def _clear_feed_error(self, pair):
         if self.last_error.startswith((f"feed {pair}:",
@@ -1045,9 +1115,17 @@ class AutoTrader:
                 current["start_ms"] + cfg["tf_sec"] * 1000,
                 allow_low_payout=True)
         except Exception as e:
-            self.last_error = f"advance quote {pair}: {e}"
+            self._set_error(f"advance quote {pair}: {e}")
             return
-        same_payout = q_same["payout"] if q_same else None
+        if q_same is None:
+            # Current-candle market not found: error, alert (deduped);
+            # advance skipped, normal entry still tries.
+            self._set_error(
+                f"advance market matching {pair} {same_dir}: "
+                + (getattr(self._client(), "last_market_reason", "")
+                   or "market not found or ambiguous"))
+            return
+        same_payout = q_same["payout"]
         if advance_signal(pair, self.machines[pair], current,
                           now_ms, same_payout) != direction:
             return  # >1.01x / no quote: not ~99% certain, no advance
@@ -1072,10 +1150,9 @@ class AutoTrader:
             else:
                 fill = self._paper_entry(pair, rnd, stake, 0)
         except Exception as e:
-            self.last_error = f"advance entry {pair}: {e}"
+            self._set_error(f"advance entry {pair}: {e}")
             if rnd["mode"] == "live":
                 self.live_errors += 1
-                self._notify_safe(f"⚠️ Live advance entry error {pair}: {e}")
                 if self.live_errors >= 3:
                     self.stop("Auto-stopped after 3 live API errors.")
             return
@@ -1187,11 +1264,10 @@ class AutoTrader:
             else:
                 fill = self._paper_entry(pair, rnd, stake, elapsed)
         except Exception as e:
-            self.last_error = f"entry {pair}: {e}"
+            self._set_error(f"entry {pair}: {e}")
             rnd["unfilled_reason"] = f"API error: {str(e)[:100]}"
             if rnd["mode"] == "live":
                 self.live_errors += 1
-                self._notify_safe(f"⚠️ Live entry error {pair}: {e}")
                 if self.live_errors >= 3:
                     self.stop("Auto-stopped after 3 live API errors.")
             return
@@ -1238,7 +1314,7 @@ class AutoTrader:
                         pair, elapsed, q["payout"])
                 return None
             except Exception as e:
-                self.last_error = f"paper quote {pair}: {e}"
+                self._set_error(f"paper quote {pair}: {e}")
                 # fall through to simulated, labelled as such
         payout = simulated_payout(f"{rnd['id']}-s{rnd['step']}", pair)
         if not entry_allowed(pair, elapsed, payout):
@@ -1260,10 +1336,15 @@ class AutoTrader:
         end_ms = rnd["candle_start_ms"] + PAIRS[pair]["tf_sec"] * 1000
         q = client.quote_for(pair, rnd["direction"], stake, end_ms)
         if q is None:
-            # market not found/ambiguous: skip, never guess
+            # market not found/ambiguous: skip, never guess.
+            # This is an error (not a normal band UNFILLED), so it
+            # also sends a deduped Telegram error alert.
             rnd["unfilled_reason"] = (
                 getattr(client, "last_market_reason", "")
                 or "market not found or ambiguous")
+            self._set_error(
+                f"market matching {pair} {rnd['direction']}: "
+                f"{rnd['unfilled_reason']}")
             return None
         rnd["last_payout"] = q["payout"]
         if not entry_allowed(pair, elapsed, q["payout"]):

@@ -23,6 +23,17 @@ chat-এ photo পাঠানো, download/share), **Settings** (dark/light, re
 theme, তোমার পছন্দ মনে থাকে)। PnL card-এর ছবি সবসময় Binance-এর কালো
 style-এই হবে।
 
+
+## Bot error alerts
+
+Every bot error (feed, API, market matching, quote, order, tick
+loop, daily report, Telegram poll) sends a short English Telegram
+alert starting with `BOT ERROR` to the Binance Predict Hub chat,
+deduped to max 1 per same error per 30 minutes, with URLs/secrets
+stripped. Normal band UNFILLED is not an error and does not alert.
+Muse's error-watch cron reads these alerts in the chat and fixes
+the bot without screenshots.
+
 ## ⚠️ সবচেয়ে জরুরি কথা
 
 **API key, secret, bot token — কখনো chat-এ পাঠাবে না।**

@@ -2110,3 +2110,74 @@ class FeedResilienceTest(unittest.TestCase):
         clock[0] += 900  # next bucket: stale must not be served
         with self.assertRaises(FeedError):
             feed.current_candle("ETHUSDT", 900)
+
+
+class ErrorAlertTest(unittest.TestCase):
+    """Deduped Telegram error alerts (Sifat 2026-12-18)."""
+
+    def test_dedupe_30min_then_resend(self):
+        from auto_trade import ErrorAlerter
+        sent, clock = [], [1_700_000_000.0]
+        a = ErrorAlerter(sent.append, clock=lambda: clock[0])
+        self.assertTrue(a.alert("feed ETH1H: feed HTTP 500"))
+        self.assertFalse(a.alert("feed ETH1H: feed HTTP 500"))
+        clock[0] += 29 * 60
+        self.assertFalse(a.alert("feed ETH1H: feed HTTP 500"))
+        clock[0] += 2 * 60  # 31 min after first
+        self.assertTrue(a.alert("feed ETH1H: feed HTTP 500"))
+        self.assertEqual(len(sent), 2)
+        self.assertIn("BOT ERROR", sent[0])
+        self.assertIn("feed ETH1H: feed HTTP 500", sent[0])
+        # A different error alerts immediately.
+        self.assertTrue(a.alert("feed BTC15: feed HTTP 500"))
+
+    def test_sanitize_strips_secrets_and_urls(self):
+        from auto_trade import sanitize_error_text
+        out = sanitize_error_text(
+            "quote failed https://api.binance.com/sapi?signature="
+            "abcdef0123456789abcdef0123456789&timestamp=1 "
+            "apiKey=XYZSECRET123 token 123456789:AAEabcdefghijklmnopqrstuvwxyz123456")
+        self.assertNotIn("abcdef0123456789", out)
+        self.assertNotIn("XYZSECRET123", out)
+        self.assertNotIn("AAEabcdefghijklmnopqrstuvwxyz", out)
+        self.assertNotIn("api.binance.com", out)
+        self.assertLessEqual(len(out), 180)
+
+    def test_feed_error_alerts_once_via_set_error(self):
+        sent = []
+        t = make_trader(notify=sent.append)
+        t._set_error("feed ETH1H: feed HTTP 500")
+        t._set_error("feed ETH1H: feed HTTP 500")
+        errors = [m for m in sent if "BOT ERROR" in m]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(t.last_error, "feed ETH1H: feed HTTP 500")
+
+    def test_market_matching_alerts_but_band_unfilled_does_not(self):
+        sent = []
+        t = make_trader(notify=sent.append)
+
+        class NoMarket:
+            last_market_reason = "market not found or ambiguous"
+
+            def quote_for(self, *a, **k):
+                return None
+
+        t.live_client_factory = lambda: NoMarket()
+        t._client_cache = NoMarket()
+        rnd = {"id": "BTC15-1", "pair": "BTC15", "direction": "UP",
+               "step": 1, "candle_start_ms": 0, "mode": "live"}
+        self.assertIsNone(t._live_entry("BTC15", rnd, 1.0, 100))
+        self.assertTrue(any("market matching BTC15" in m
+                            for m in sent))
+
+        class BandQuote:
+            last_market_reason = ""
+
+            def quote_for(self, *a, **k):
+                return {"payout": 1.50, "quote_id": "q"}
+
+        sent.clear()
+        t._client_cache = BandQuote()
+        self.assertIsNone(t._live_entry("BTC15", rnd, 1.0, 100))
+        self.assertFalse(any("BOT ERROR" in m for m in sent))
+        self.assertIn("below", rnd["unfilled_reason"])

@@ -28,7 +28,7 @@ from mock_data import mock_positions
 from pnl import (DHAKA, RANGE_LABELS, aggregate, available_pairs,
                  day_summary, money)
 from pnl_card import render_bot_card, render_card
-from auto_trade import AutoTrader
+from auto_trade import AutoTrader, ErrorAlerter
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 ALLOWED_ID = os.environ.get("ALLOWED_TELEGRAM_USER_ID", "").strip()
@@ -67,6 +67,15 @@ def _notify(text):
                                     "text": text})
     except Exception as e:
         print("notify failed:", type(e).__name__, e)
+
+
+# Deduped Telegram error alerts (max 1 per same error per 30 min)
+# so Muse's error-watch cron sees bot errors in this chat.
+_ERROR_ALERTER = ErrorAlerter(_notify)
+
+
+def _error_alert(msg):
+    _ERROR_ALERTER.alert(msg)
 
 
 AUTO = AutoTrader(notify=_notify, demo=DEMO,
@@ -128,10 +137,12 @@ def send_report(chat_id, message_id=None):
             st["pair"] = None
         summary = aggregate(data, st["range"], pair=st["pair"])
     except BinanceError as e:
+        _error_alert(f"pnl api: {e}")
         tg("sendMessage", json={"chat_id": chat_id, "text": f"⚠️ {e}"})
         return
     except Exception as e:
         print("send_report error:", type(e).__name__, e, flush=True)
+        _error_alert(f"pnl report: {type(e).__name__}: {e}")
         tg("sendMessage", json={"chat_id": chat_id,
                                 "text": f"⚠️ Error: {type(e).__name__}: {e}"})
         return
@@ -150,6 +161,7 @@ def send_card(chat_id):
         # Card is always all pairs combined for the selected range.
         summary = aggregate(positions(), st["range"], pair=None)
     except BinanceError as e:
+        _error_alert(f"pnl card api: {e}")
         tg("sendMessage", json={"chat_id": chat_id, "text": f"⚠️ {e}"})
         return
     png = render_card(summary, demo=DEMO)
@@ -245,11 +257,13 @@ def _daily_report_loop():
                         send_daily_report(day)
                     except Exception as e2:
                         print("daily report retry failed:", e2)
-                        _notify(f"⚠️ Daily report for {day.isoformat()} "
-                                f"failed: {type(e2).__name__}: {e2}")
+                        _error_alert(
+                            f"daily report {day.isoformat()}: "
+                            f"{type(e2).__name__}: {e2}")
                 AUTO.mark_daily_report_sent(day.isoformat())
         except Exception as e:  # scheduler must never crash the bot
             print("daily scheduler error:", type(e).__name__, e)
+            _error_alert(f"daily scheduler: {type(e).__name__}: {e}")
         time.sleep(30)
 
 
@@ -461,6 +475,7 @@ def main():
                     handle_callback(update["callback_query"])
         except Exception as e:  # keep polling through network blips
             print("poll error:", e)
+            _error_alert(f"telegram poll: {type(e).__name__}: {e}")
             time.sleep(5)
 
 
