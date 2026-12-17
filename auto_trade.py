@@ -947,7 +947,9 @@ class AutoTrader:
         q = client.quote_for(pair, rnd["direction"], stake, end_ms)
         if q is None:
             # market not found/ambiguous: skip, never guess
-            rnd["unfilled_reason"] = "market not found or ambiguous"
+            rnd["unfilled_reason"] = (
+                getattr(client, "last_market_reason", "")
+                or "market not found or ambiguous")
             return None
         rnd["last_payout"] = q["payout"]
         if not entry_allowed(pair, elapsed, q["payout"]):

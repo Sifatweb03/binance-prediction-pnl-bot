@@ -1490,3 +1490,92 @@ class AdvanceEntryTest(unittest.TestCase):
         self.assertIn("BTC", t.active)
         self.assertTrue(t.active["BTC"]["advance"])
         t.stop()
+
+
+class MarketMatchingAllPairsTest(unittest.TestCase):
+    """All 12 pairs find their market in mocked Binance payloads."""
+
+    def _topics(self):
+        # Candle ending 2026-12-17 17:15 UTC = 12:15PM ET.
+        def topic(title, token_up, end_ms=None, start_ms=None,
+                  status="OPEN"):
+            m = {"title": title, "tradingStatus": status,
+                 "outcomes": [{"name": "Up", "tokenId": token_up},
+                              {"name": "Down",
+                               "tokenId": token_up + "-d"}]}
+            if end_ms:
+                m["endTime"] = end_ms
+            if start_ms:
+                m["startTime"] = start_ms
+            return {"marketTopicTitle": title, "markets": [m]}
+        end15 = 1797527700000   # 2026-12-17T17:15:00Z
+        return end15, [
+            topic("Bitcoin Up or Down - December 17, "
+                  "12:10PM-12:15PM ET", "btc5"),
+            topic("Ethereum Up or Down - December 17, "
+                  "12:10PM-12:15PM ET", "eth5"),
+            topic("Bitcoin Up or Down - December 17, "
+                  "12:00PM-12:15PM ET", "btc15"),
+            topic("Ethereum Up or Down - December 17, "
+                  "12:00PM-12:15PM ET", "eth15"),
+            topic("NVIDIA Corporation Up or Down - December 17, "
+                  "12:00PM-12:15PM ET", "nvda15"),
+            topic("Bitcoin Up or Down - December 17, 1PM ET", "btc1h"),
+            topic("Ethereum Up or Down - December 17, 1PM ET", "eth1h"),
+            topic("Solana Up or Down - December 17, "
+                  "12:00PM-12:15PM ET", "sol15"),
+            topic("Bitcoin Up or Down - December 17, "
+                  "12:00PM-12:15PM ET", "btc15-closed",
+                  status="CLOSED"),
+        ]
+
+    def test_all_12_pairs_both_directions(self):
+        from binance_client import find_market_candidates
+        from auto_trade import PAIRS
+        end15, topics = self._topics()
+        end1h = end15 + 45 * 60_000  # 18:00 UTC = 1PM ET
+        want = {"BTC": (end15, "btc5"), "BTC5M7": (end15, "btc5"),
+                "ETH5M7": (end15, "eth5"), "BTC15": (end15, "btc15"),
+                "ETH5": (end15, "eth15"), "ETH": (end15, "eth15"),
+                "ETH3": (end15, "eth15"), "NVDA15": (end15, "nvda15"),
+                "BTC1H": (end1h, "btc1h"), "BTC1H6": (end1h, "btc1h"),
+                "ETH1H": (end1h, "eth1h"), "ETH1H6": (end1h, "eth1h")}
+        self.assertEqual(set(want), set(PAIRS))
+        for pair, (end, token) in want.items():
+            for direction, suffix in (("UP", ""), ("DOWN", "-d")):
+                cands, dbg = find_market_candidates(
+                    topics, PAIRS[pair], direction, end)
+                self.assertEqual(len(cands), 1, (pair, direction, dbg))
+                self.assertEqual(cands[0][2], token + suffix)
+
+    def test_utc_title_and_epoch_fields(self):
+        from binance_client import find_market_candidates, \
+            parse_title_window
+        from auto_trade import PAIRS
+        end15, _ = self._topics()
+        # UTC title, no ET marker: 17:00-17:15 UTC.
+        topics = [{"title": "BTC Up or Down - December 17, "
+                            "5:00PM-5:15PM",
+                   "markets": [{"tradingStatus": "OPEN", "outcomes": [
+                       {"name": "Up", "tokenId": "u"},
+                       {"name": "Down", "tokenId": "d"}]}]}]
+        cands, _ = find_market_candidates(topics, PAIRS["BTC15"],
+                                          "UP", end15)
+        self.assertEqual(len(cands), 1)
+        self.assertEqual(parse_title_window(
+            "NVIDIA Corporation Up or Down - December 17, "
+            "12:00PM-12:15PM ET", end15),
+            (end15 - 900_000, end15))
+
+    def test_missing_and_ambiguous_skip(self):
+        from binance_client import find_market_candidates
+        from auto_trade import PAIRS
+        end15, topics = self._topics()
+        cands, dbg = find_market_candidates(
+            topics, PAIRS["NVDA15"], "DOWN", end15 + 900_000)
+        self.assertEqual(cands, [])
+        self.assertGreaterEqual(dbg["asset"], 1)
+        dup = topics + [topics[4]]
+        cands, _ = find_market_candidates(dup, PAIRS["NVDA15"],
+                                          "DOWN", end15)
+        self.assertEqual(len(cands), 2)  # caller skips: ambiguous

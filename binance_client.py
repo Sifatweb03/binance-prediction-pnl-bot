@@ -242,22 +242,85 @@ def _wallet_info(self):
                        "Account + SAS authorization in the Binance app.")
 
 
-def _market_topics(self):
-    topics, offset = [], 0
-    for _ in range(10):
-        data = self._signed_get(
-            "/sapi/v1/w3w/wallet/prediction/market/list",
-            {"l1Category": "crypto", "offset": offset, "limit": 100})
-        batch = []
-        if isinstance(data, dict):
-            batch = (data.get("marketTopics") or data.get("topics")
-                     or data.get("data") or [])
-        elif isinstance(data, list):
-            batch = data
-        topics.extend(batch)
-        offset += len(batch)
-        if not batch or not (isinstance(data, dict) and data.get("hasMore")):
-            break
+
+# --- Market matching (all 12 pairs, Sifat 2026-12-17) ---
+# Root cause of NVDA15 UNFILLED: topics were listed with
+# l1Category=crypto only, so stock markets (NVIDIA) never appeared.
+# Now: keyword search per asset + list across categories, title
+# time-window parsing (ET/UTC), detail fetch when outcomes missing.
+_SEARCH_KEYWORDS = {"BTC": ("Bitcoin Up or Down", "BTC Up or Down"),
+                    "ETH": ("Ethereum Up or Down", "ETH Up or Down"),
+                    "NVDA": ("NVIDIA Up or Down", "NVDA Up or Down")}
+_LIST_CATEGORIES = (None, "crypto", "stocks", "stock", "finance")
+
+
+def _topics_from(data):
+    if isinstance(data, dict):
+        for key in ("marketTopics", "topics", "data", "results",
+                    "markets"):
+            v = data.get(key)
+            if isinstance(v, list):
+                return v
+    if isinstance(data, list):
+        return data
+    return []
+
+
+def _market_topics(self, asset=None):
+    """Topics from keyword search + category lists, deduped, cached
+    20s per asset (entry retries every 10s; do not hammer the API).
+    Any single source failing is ignored if another succeeds."""
+    cache = getattr(self, "_topics_cache", None)
+    if cache is None:
+        cache = self._topics_cache = {}
+    now = time.time()
+    hit = cache.get(asset)
+    if hit and now - hit[0] < 20:
+        return hit[1]
+    topics, seen, errors = [], set(), []
+
+    def add(batch):
+        for t in batch:
+            if not isinstance(t, dict):
+                continue
+            key = str(t.get("marketTopicId") or t.get("id")
+                      or t.get("title") or t.get("marketTopicTitle")
+                      or id(t))
+            if key not in seen:
+                seen.add(key)
+                topics.append(t)
+
+    for kw in _SEARCH_KEYWORDS.get(asset, ()):
+        for param in ("keyword", "keywords", "query"):
+            try:
+                add(_topics_from(self._signed_get(
+                    "/sapi/v1/w3w/wallet/prediction/market/search",
+                    {param: kw, "offset": 0, "limit": 100})))
+                break
+            except Exception as e:
+                errors.append(f"search {kw}: {e}")
+    for cat in _LIST_CATEGORIES:
+        offset = 0
+        for _ in range(5):
+            params = {"offset": offset, "limit": 100}
+            if cat:
+                params["l1Category"] = cat
+            try:
+                data = self._signed_get(
+                    "/sapi/v1/w3w/wallet/prediction/market/list", params)
+            except Exception as e:
+                errors.append(f"list {cat}: {e}")
+                break
+            batch = _topics_from(data)
+            add(batch)
+            offset += len(batch)
+            if not batch or not (isinstance(data, dict)
+                                 and data.get("hasMore")):
+                break
+    if not topics and errors:
+        raise BinanceError("market list/search failed: "
+                           + "; ".join(errors)[:200])
+    cache[asset] = (now, topics)
     return topics
 
 
@@ -272,113 +335,249 @@ def _iter_markets(topic):
 
 
 def _title_of(topic, market):
-    return str(market.get("title") or market.get("marketTitle")
-               or topic.get("title") or topic.get("marketTopicTitle")
-               or topic.get("name") or "")
-
-
-def _end_ms_of(topic, market):
-    for src in (market, topic):
-        for key in ("endTime", "endDate", "closeTime", "expiryTime",
-                    "endTimestamp", "resolveTime"):
+    parts = []
+    for src in (topic, market):
+        for key in ("marketTopicTitle", "title", "marketTitle", "name"):
             v = src.get(key)
-            if v:
-                try:
-                    v = int(float(v))
-                except (TypeError, ValueError):
-                    continue
-                return v if v > 10 ** 12 else v * 1000
+            if v and str(v) not in parts:
+                parts.append(str(v))
+    # Longest part usually carries asset + window; join keeps both.
+    return " ".join(parts)
+
+
+def _epoch_ms(v):
+    try:
+        v = int(float(v))
+    except (TypeError, ValueError):
+        return None
+    if v <= 0:
+        return None
+    return v if v > 10 ** 12 else v * 1000
+
+
+def _field_ms(topic, market, keys):
+    for src in (market, topic):
+        for key in keys:
+            ms = _epoch_ms(src.get(key))
+            if ms:
+                return ms
     return None
 
 
-def _start_ms_of(topic, market):
-    for src in (market, topic):
-        for key in ("startTime", "startDate", "openTime", "startTimestamp"):
-            v = src.get(key)
-            if v:
-                try:
-                    v = int(float(v))
-                except (TypeError, ValueError):
-                    continue
-                return v if v > 10 ** 12 else v * 1000
-    return None
+_MONTHS = {m: i + 1 for i, m in enumerate(
+    ("january", "february", "march", "april", "may", "june", "july",
+     "august", "september", "october", "november", "december"))}
+_MONTHS.update({m[:3]: n for m, n in list(_MONTHS.items())})
 
 
-def _duration_ok(topic, market, title, tf_sec):
-    """Market duration must match the pair timeframe when knowable.
+def parse_title_window(title, candle_end_ms):
+    """(start_ms, end_ms) from a market title, or (None, None).
 
-    Needed because e.g. a BTC 5m market and a BTC 15m market can end
-    at the same time; end-time matching alone would be ambiguous.
-    Sources, in order: start/end fields, an explicit "15 minute" /
-    "1 hour" phrase, or a clock range in the title
-    ("1:15AM-1:20AM"). If none is available, return True and let the
-    exactly-one-candidate rule protect us (skip on ambiguity).
+    Handles "December 17, 12:00PM-12:15PM ET", "2:00AM-2:15AM"
+    (UTC), and hourly "December 17, 4PM ET" (= hour ending 4PM ET).
+    Year inferred as the one placing the window nearest the candle.
     """
-    start, end = _start_ms_of(topic, market), _end_ms_of(topic, market)
+    t = title.lower()
+    m = _re.search(r"(january|february|march|april|may|june|july|"
+                   r"august|september|october|november|december|"
+                   r"jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)"
+                   r"\s+(\d{1,2})(?:st|nd|rd|th)?", t)
+    if not m:
+        return None, None
+    month, day = _MONTHS[m.group(1)], int(m.group(2))
+    rest = t[m.end():]
+    tz_name = "America/New_York" if _re.search(r"\bet\b", rest) else "UTC"
+    rng = _re.search(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*[-–—]\s*"
+                     r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)", rest)
+    single = None if rng else _re.search(
+        r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", rest)
+    if not rng and not single:
+        return None, None
+
+    def hm(h, mi, ap):
+        return int(h) % 12 + (12 if ap == "pm" else 0), int(mi or 0)
+
+    if rng:
+        ap2 = rng.group(6)
+        ap1 = rng.group(3) or ap2
+        # "11:45-12:00PM" start is AM; flip if start >= end naively.
+        start_hm = hm(rng.group(1), rng.group(2), ap1)
+        end_hm = hm(rng.group(4), rng.group(5), ap2)
+        if not rng.group(3) and start_hm >= end_hm:
+            start_hm = hm(rng.group(1), rng.group(2),
+                          "am" if ap2 == "pm" else "pm")
+        span_min = ((end_hm[0] * 60 + end_hm[1])
+                    - (start_hm[0] * 60 + start_hm[1])) % (24 * 60)
+    else:
+        end_hm = hm(single.group(1), single.group(2), single.group(3))
+        start_hm = ((end_hm[0] - 1) % 24, end_hm[1])
+        span_min = 60
+    if not span_min:
+        return None, None
+    from datetime import datetime, timezone
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo(tz_name)
+    except Exception:
+        tz = timezone.utc
+    base_year = datetime.fromtimestamp(
+        candle_end_ms / 1000, timezone.utc).year
+    best = None
+    for year in (base_year - 1, base_year, base_year + 1):
+        try:
+            end_dt = datetime(year, month, day, end_hm[0], end_hm[1],
+                              tzinfo=tz)
+        except ValueError:
+            continue
+        end_ms = int(end_dt.timestamp() * 1000)
+        if best is None or abs(end_ms - candle_end_ms) < \
+                abs(best - candle_end_ms):
+            best = end_ms
+    if best is None:
+        return None, None
+    return best - span_min * 60_000, best
+
+
+def _window_of(topic, market, title, candle_end_ms):
+    end = _field_ms(topic, market,
+                    ("endTime", "endDate", "closeTime", "expiryTime",
+                     "endTimestamp", "resolveTime", "end"))
+    start = _field_ms(topic, market,
+                      ("startTime", "startDate", "openTime",
+                       "startTimestamp", "start"))
+    if end is None or start is None:
+        t_start, t_end = parse_title_window(title, candle_end_ms)
+        end = end if end is not None else t_end
+        start = start if start is not None else t_start
+    return start, end
+
+
+def _duration_ok(topic, market, title, tf_sec, candle_end_ms=0):
+    start, end = _window_of(topic, market, title, candle_end_ms)
     if start and end and end > start:
         return abs((end - start) / 1000 - tf_sec) <= 120
     m = _re.search(r"\b(\d+)\s*(m|min|mins|minute|minutes|h|hr|hour|hours)\b",
-                   title)
+                   title.lower())
     if m:
-        secs = int(m.group(1)) * (3600 if m.group(2).startswith("h") else 60)
+        secs = int(m.group(1)) * (3600 if m.group(2).startswith("h")
+                                  else 60)
         return secs == tf_sec
-    m = _re.search(r"(\d{1,2}):(\d{2})\s*(am|pm)?\s*[-–]\s*"
-                   r"(\d{1,2}):(\d{2})\s*(am|pm)", title)
-    if m:
-        def mins(h, mi, ap):
-            h = int(h) % 12 + (12 if ap == "pm" else 0)
-            return h * 60 + int(mi)
-        a = mins(m.group(1), m.group(2), m.group(3) or m.group(6))
-        b = mins(m.group(4), m.group(5), m.group(6))
-        diff = (b - a) % (24 * 60)
-        if diff:
-            return diff * 60 == tf_sec
-    return True
+    return True  # unknown: exactly-one rule protects us
 
 
 def _outcome_token(market, direction):
-    outcomes = market.get("outcomes") or []
-    want = direction.lower()  # up / down
+    outcomes = market.get("outcomes") or market.get("outcomeList") or []
+    want = direction.lower()
     matches = []
     for o in outcomes:
         if not isinstance(o, dict):
             continue
         name = str(o.get("name") or o.get("outcomeName")
-                   or o.get("title") or "").strip().lower()
-        token = o.get("tokenId") or o.get("onChainId") or o.get("id")
-        if name == want and token:
+                   or o.get("title") or o.get("label")
+                   or "").strip().lower()
+        token = (o.get("tokenId") or o.get("onChainId")
+                 or o.get("outcomeId") or o.get("id"))
+        if token and (name == want or name.startswith(want + " ")
+                      or name.endswith(" " + want)):
             matches.append(str(token))
     return matches[0] if len(matches) == 1 else None
 
 
-def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms):
-    """Find the exact market + quote. None = skip (never guess)."""
-    from auto_trade import PAIRS
-    cfg = PAIRS[pair_key]
+def find_market_candidates(topics, cfg, direction, candle_end_ms):
+    """Pure matcher. Returns (candidates, debug_counts).
+
+    Candidate = (topic, market, token). Exactly one required by
+    caller; zero/many -> skip with reason, never guess.
+    """
+    dbg = {"seen": 0, "asset": 0, "open": 0, "window": 0,
+           "titles": []}
     candidates = []
-    for topic in self._market_topics():
+    for topic in topics or []:
         if not isinstance(topic, dict):
             continue
         for t, m in _iter_markets(topic):
-            title = _title_of(t, m).lower()
-            if "up or down" not in title and "up/down" not in title:
+            title = _title_of(t, m)
+            low = title.lower()
+            dbg["seen"] += 1
+            if "up or down" not in low and "up/down" not in low:
                 continue
-            if not any(_re.search(rf"\b{name}\b", title)
+            if not any(_re.search(rf"\b{_re.escape(name)}\b", low)
                        for name in cfg["title_names"]):
                 continue
-            if str(m.get("tradingStatus") or "").upper() != "OPEN":
+            dbg["asset"] += 1
+            if len(dbg["titles"]) < 3:
+                dbg["titles"].append(title[:80])
+            status = str(m.get("tradingStatus")
+                         or t.get("tradingStatus") or "").upper()
+            if status != "OPEN":
                 continue
-            end_ms = _end_ms_of(t, m)
-            if end_ms is None or abs(end_ms - candle_end_ms) > 120_000:
-                continue  # must be THIS candle's market
-            if not _duration_ok(t, m, title, cfg["tf_sec"]):
-                continue  # same asset+end, wrong timeframe (5m vs 15m)
-            token = _outcome_token(m, direction)
-            if token:
-                candidates.append((t, m, token))
+            dbg["open"] += 1
+            start, end = _window_of(t, m, title, candle_end_ms)
+            if end is None or abs(end - candle_end_ms) > 120_000:
+                continue
+            if not _duration_ok(t, m, title, cfg["tf_sec"],
+                                candle_end_ms):
+                continue
+            dbg["window"] += 1
+            token = _outcome_token(m, direction) \
+                or _outcome_token(t, direction)
+            candidates.append((t, m, token))
+    return candidates, dbg
+
+
+def _detail_markets(self, topic):
+    tid = topic.get("marketTopicId") or topic.get("id") \
+        or topic.get("topicId")
+    if not tid:
+        return []
+    data = self._signed_get(
+        "/sapi/v1/w3w/wallet/prediction/market/detail",
+        {"marketTopicId": tid})
+    rows = _topics_from(data)
+    if isinstance(data, dict) and isinstance(data.get("markets"), list):
+        rows = [data]
+    out = []
+    for row in rows:
+        if isinstance(row, dict):
+            out.extend(m for _, m in _iter_markets(row))
+    return out
+
+
+def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms):
+    """Find the exact market + quote. None = skip (never guess).
+
+    Sets self.last_market_reason (short, for UNFILLED notification).
+    """
+    from auto_trade import PAIRS
+    cfg = PAIRS[pair_key]
+    topics = self._market_topics(cfg["asset"])
+    candidates, dbg = find_market_candidates(
+        topics, cfg, direction, candle_end_ms)
+    # Outcomes may only exist in market/detail: fill missing tokens.
+    filled = []
+    for t, m, token in candidates:
+        if not token:
+            try:
+                for dm in self._detail_markets(t):
+                    token = _outcome_token(dm, direction)
+                    if token:
+                        m = dm
+                        break
+            except Exception as e:
+                print(f"market detail {pair_key}: {e}")
+        if token:
+            filled.append((t, m, token))
+    candidates = filled
     if len(candidates) != 1:
-        print(f"market mapping {pair_key} {direction}: "
-              f"{len(candidates)} candidates, skipping")
+        if not candidates:
+            why = (f"no {cfg['asset']} market for this candle "
+                   f"(seen {dbg['seen']}, asset {dbg['asset']}, "
+                   f"open {dbg['open']}, window {dbg['window']})")
+        else:
+            why = f"{len(candidates)} matching markets (ambiguous)"
+        self.last_market_reason = why
+        print(f"market mapping {pair_key} {direction}: {why}; "
+              f"titles={dbg['titles']}")
         return None
     topic, market, token = candidates[0]
     wallet = self._wallet_info()
@@ -395,7 +594,6 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms):
     fee_shares = _dec(data.get("feeAmount")) / _WEI
     if amount_in <= 0 or amount_out <= 0:
         raise BinanceError("get-quote amounts missing; refusing to trade")
-    # Effective payout multiple after share-denominated BUY fee.
     payout = float((amount_out - fee_shares) / amount_in)
     return {"quote_id": str(data["quoteId"]), "token_id": token,
             "payout": payout, "average_price": data.get("averagePrice"),
@@ -435,6 +633,7 @@ def order_history(self, limit=50):
 BinancePredictionClient._signed_request = _signed_request
 BinancePredictionClient._wallet_info = _wallet_info
 BinancePredictionClient._market_topics = _market_topics
+BinancePredictionClient._detail_markets = _detail_markets
 BinancePredictionClient.quote_for = quote_for
 BinancePredictionClient.place_market_order = place_market_order
 BinancePredictionClient.order_history = order_history
