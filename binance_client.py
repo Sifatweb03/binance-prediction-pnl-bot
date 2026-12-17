@@ -438,3 +438,119 @@ BinancePredictionClient._market_topics = _market_topics
 BinancePredictionClient.quote_for = quote_for
 BinancePredictionClient.place_market_order = place_market_order
 BinancePredictionClient.order_history = order_history
+
+
+# ---------- wallet balance + open orders (read-only, defensive) ----------
+_BALANCE_KEYS = ("availableBalance", "available", "free", "balance",
+                 "usdtBalance", "availableUsdt", "cashBalance")
+_TOTAL_KEYS = ("totalBalance", "total", "equity", "totalEquity",
+               "walletBalance", "netAsset")
+
+
+def _first_dec(d, keys):
+    for k in keys:
+        if isinstance(d, dict) and d.get(k) is not None:
+            v = _dec(d.get(k))
+            return v
+    return None
+
+
+def normalize_wallet(w):
+    """Balance fields from one wallet/list entry (names unverified).
+
+    Accepts flat balance fields or an assets[]/balances[] list with a
+    USDT entry. Returns available/total as Decimal or None when the
+    response carries no balance field at all (never invents a number).
+    """
+    if not isinstance(w, dict):
+        return {"available": None, "total": None, "currency": "USDT"}
+    available = _first_dec(w, _BALANCE_KEYS)
+    total = _first_dec(w, _TOTAL_KEYS)
+    for key in ("assets", "balances", "assetList", "tokens"):
+        rows = w.get(key)
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            asset = str(row.get("asset") or row.get("symbol")
+                        or row.get("currency") or "").upper()
+            if asset not in ("USDT", "USD", ""):
+                continue
+            if available is None:
+                available = _first_dec(row, _BALANCE_KEYS + ("amount",))
+            if total is None:
+                total = _first_dec(row, _TOTAL_KEYS)
+            if available is not None:
+                break
+    if total is None:
+        total = available
+    return {"available": available, "total": total, "currency": "USDT"}
+
+
+def normalize_open_order(o):
+    """One active-order / open-position row, defensive field aliases."""
+    if not isinstance(o, dict):
+        return None
+    title = (o.get("marketTopicTitle") or o.get("marketTitle")
+             or o.get("title") or o.get("market") or "Open position")
+    outcome = (o.get("outcomeName") or o.get("outcome")
+               or o.get("side") or "")
+    cost = _first_dec(o, ("totalCost", "cost", "amountIn", "amount",
+                          "stake", "filledAmount"))
+    value = _first_dec(o, ("currentValue", "value", "claimAmount",
+                           "estimatedValue", "markValue"))
+    pnl = _first_dec(o, ("unrealizedPnl", "pnl", "profit"))
+    if pnl is None and cost is not None and value is not None:
+        pnl = value - cost
+    return {"title": str(title), "outcome": str(outcome),
+            "cost": cost, "value": value, "pnl": pnl,
+            "status": str(o.get("status") or o.get("orderStatus")
+                          or "OPEN")}
+
+
+def _wallet_summary(self):
+    """Prediction wallet balance + open orders (active orders list).
+
+    Balance comes from wallet/list fields when present; open rows
+    from order/list (active orders). Either part failing is reported
+    in "errors" instead of raising, so the app can still show the
+    other part. No verified open-position endpoint exists in the
+    docs we have, so active orders are labelled as such upstream.
+    """
+    out = {"available": None, "total": None, "currency": "USDT",
+           "open": [], "errors": []}
+    try:
+        data = self._signed_get(
+            "/sapi/v1/w3w/wallet/prediction/wallet/list")
+        wallets = []
+        if isinstance(data, dict):
+            wallets = data.get("wallets") or data.get("data") or []
+        elif isinstance(data, list):
+            wallets = data
+        for w in wallets:
+            if isinstance(w, dict) and (w.get("walletAddress")
+                                        or w.get("address")):
+                out.update(normalize_wallet(w))
+                break
+    except Exception as e:
+        out["errors"].append(f"balance: {e}")
+    try:
+        wallet = self._wallet_info()
+        data = self._signed_get(
+            "/sapi/v1/w3w/wallet/prediction/order/list",
+            {"walletAddress": wallet["walletAddress"], "limit": 50})
+        rows = []
+        if isinstance(data, dict):
+            rows = (data.get("orders") or data.get("data")
+                    or data.get("positions") or [])
+        elif isinstance(data, list):
+            rows = data
+        out["open"] = [r for r in (normalize_open_order(o) for o in rows)
+                       if r]
+    except Exception as e:
+        out["errors"].append(f"open orders: {e}")
+    return out
+
+
+BinancePredictionClient.wallet_summary = _wallet_summary

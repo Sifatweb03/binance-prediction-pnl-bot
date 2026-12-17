@@ -287,7 +287,8 @@ def compute_stats(positions, range_key="all", now_ms=None):
             "best_day": best_day, "worst_day": worst_day,
             "top_pair_all": top_pair("all"),
             "top_pair_range": top_pair(range_key),
-            "range": range_key, "trading_days": len(by_day)}
+            "range": range_key, "trading_days": len(by_day),
+            "risk": compute_risk(ordered, by_day)}
 
 
 def calendar_month(positions, year, month):
@@ -319,3 +320,248 @@ def calendar_month(positions, year, month):
             "first_weekday": first_weekday, "total": month_total,
             "wins": month_wins, "losses": month_losses,
             "count": month_count}
+
+
+# ---------- trade history (settled + bot-ledger identification) ----------
+# Bot pair key -> settled-history pair name it trades.
+BOT_PAIR_DISPLAY = {
+    "BTC15": "BTC 15m Up/Down", "ETH5": "ETH 15m Up/Down",
+    "ETH1H": "ETH 1h Up/Down", "BTC": "BTC 5m Up/Down",
+    "ETH": "ETH 15m Up/Down", "ETH3": "ETH 15m Up/Down",
+    "BTC1H": "BTC 1h Up/Down",
+}
+_BOT_TF_MS = {"BTC15": 900_000, "ETH5": 900_000, "ETH1H": 3_600_000,
+              "BTC": 300_000, "ETH": 900_000, "ETH3": 900_000,
+              "BTC1H": 3_600_000}
+
+
+def _outcome_label(raw):
+    s = str(raw or "").strip().lower()
+    if s.startswith("up"):
+        return "Up"
+    if s.startswith("down"):
+        return "Down"
+    return str(raw or "").strip().title()
+
+
+def match_bot_positions(positions, bot_rounds):
+    """Best-effort match LIVE bot fills to settled positions.
+
+    A settled position is labelled bot only when pair name, Up/Down
+    outcome and cost (~stake) agree and its settled time falls inside
+    the round window. Greedy closest-match, each position used once.
+    Returns {position_index: {bot_pair, step, mode}}.
+    """
+    matched = {}
+    used = set()
+    names = [pair_name(p["title"], p.get("market_title", ""))
+             for p in positions]
+    for rnd in bot_rounds or []:
+        if rnd.get("mode") != "live":
+            continue
+        pair = rnd.get("pair")
+        want_name = BOT_PAIR_DISPLAY.get(pair)
+        if not want_name:
+            continue
+        tf = _BOT_TF_MS.get(pair, 900_000)
+        started = rnd.get("started_ms") or 0
+        finished = rnd.get("finished_ms") or started
+        fills = rnd.get("fills") or []
+        for fi, fill in enumerate(fills):
+            stake = Decimal(str(fill.get("stake", 0)))
+            if stake <= 0:
+                continue
+            # Expected settle: last fill ~ finished, earlier fills one
+            # timeframe apart before it.
+            expected = finished - tf * (len(fills) - 1 - fi)
+            best, best_score = None, None
+            for i, p in enumerate(positions):
+                if i in used or names[i] != want_name:
+                    continue
+                if _outcome_label(p.get("outcome")) != \
+                        _outcome_label(rnd.get("direction")):
+                    continue
+                if abs(p["cost"] - stake) > Decimal("0.10"):
+                    continue
+                settled = p.get("settled_ms") or 0
+                if not (started - 2 * tf <= settled
+                        <= finished + 3_600_000):
+                    continue
+                score = abs(settled - expected) / 1000.0 \
+                    + float(abs(p["cost"] - stake)) * 3600
+                if best_score is None or score < best_score:
+                    best, best_score = i, score
+            if best is not None:
+                used.add(best)
+                matched[best] = {"bot_pair": pair,
+                                 "step": fill.get("step", fi + 1),
+                                 "mode": "live"}
+    return matched
+
+
+def history_rows(positions, bot_rounds, range_key="1d", filter_key="all",
+                 pair=None, offset=0, limit=50, now_ms=None):
+    """Trade history rows, newest first, paginated.
+
+    filter_key: all | bot | mine. Settled positions are account-wide;
+    matched live fills are labelled bot, the rest mine. Paper bot
+    rounds (not in Binance settled history) appear as clearly
+    labelled PAPER rows in bot/all filters; they are never summed
+    with settled PnL anywhere.
+    """
+    now_ms = now_ms or int(time.time() * 1000)
+    if range_key not in RANGES:
+        range_key = "1d"
+    if filter_key not in ("all", "bot", "mine"):
+        filter_key = "all"
+    cutoff = range_cutoff_ms(range_key, now_ms)
+    matched = match_bot_positions(positions, bot_rounds)
+    rows = []
+    for i, p in enumerate(positions):
+        settled = p.get("settled_ms") or 0
+        if settled and settled < cutoff:
+            continue
+        name = pair_name(p["title"], p.get("market_title", ""))
+        if pair and name != pair:
+            continue
+        m = matched.get(i)
+        source = "bot" if m else "mine"
+        if filter_key != "all" and source != filter_key:
+            continue
+        rows.append({
+            "t": settled, "pair": name,
+            "outcome": _outcome_label(p.get("outcome")),
+            "cost": p["cost"], "claim": p.get("claim") or Decimal(0),
+            "pnl": p["pnl"], "source": source,
+            "bot_pair": m["bot_pair"] if m else None,
+            "step": m["step"] if m else None,
+            "mode": "live" if m else None,
+        })
+    if filter_key in ("all", "bot"):
+        for rnd in bot_rounds or []:
+            if rnd.get("mode") != "paper":
+                continue
+            finished = rnd.get("finished_ms") or 0
+            if finished < cutoff:
+                continue
+            name = BOT_PAIR_DISPLAY.get(rnd.get("pair"), rnd.get("pair"))
+            if pair and name != pair:
+                continue
+            staked = sum((Decimal(str(f.get("stake", 0)))
+                          for f in rnd.get("fills", [])), Decimal(0))
+            if staked <= 0:
+                continue
+            pnl = Decimal(str(rnd.get("pnl", 0)))
+            rows.append({
+                "t": finished, "pair": name,
+                "outcome": _outcome_label(rnd.get("direction")),
+                "cost": staked, "claim": staked + pnl, "pnl": pnl,
+                "source": "bot", "bot_pair": rnd.get("pair"),
+                "step": None, "mode": "paper",
+            })
+    rows.sort(key=lambda r: r["t"], reverse=True)
+    total = len(rows)
+    offset = max(0, int(offset or 0))
+    limit = max(1, min(200, int(limit or 50)))
+    page = rows[offset:offset + limit]
+    pairs = sorted({pair_name(p["title"], p.get("market_title", ""))
+                    for p in positions}
+                   | {BOT_PAIR_DISPLAY[r["pair"]]
+                      for r in (bot_rounds or [])
+                      if r.get("pair") in BOT_PAIR_DISPLAY})
+    return {"rows": page, "total": total, "offset": offset,
+            "limit": limit, "has_more": offset + limit < total,
+            "range": range_key, "filter": filter_key, "pairs": pairs}
+
+
+def compute_risk(ordered, by_day=None):
+    """Drawdown / risk stats from settled cumulative PnL (after fees).
+
+    ordered: positions sorted by settled_ms. Max drawdown is the
+    largest peak-to-trough fall of cumulative PnL; % is relative to
+    that peak (None when the peak was <= 0, where % is meaningless).
+    Recovery = trough date -> first date cumulative reaches the old
+    peak again (None = not recovered yet). Losing-day streak counts
+    consecutive Dhaka calendar days each with negative PnL.
+    """
+    if by_day is None:
+        by_day = defaultdict(lambda: Decimal(0))
+        for p in ordered:
+            by_day[_settled_date(p)] += p["pnl"]
+    cum = Decimal(0)
+    peak = Decimal(0)
+    peak_date = None
+    max_dd = Decimal(0)
+    dd_peak = Decimal(0)
+    dd_peak_date = dd_trough_date = None
+    trough_cum = None
+    daily_cum = {}
+    for p in ordered:
+        cum += p["pnl"]
+        d = _settled_date(p)
+        daily_cum[d] = cum
+        if cum > peak:
+            peak, peak_date = cum, d
+        dd = peak - cum
+        if dd > max_dd:
+            max_dd, dd_peak = dd, peak
+            dd_peak_date, dd_trough_date = peak_date, d
+            trough_cum = cum
+    current_dd = peak - cum if ordered else Decimal(0)
+    # Recovery after the max-drawdown trough.
+    recovery_days = None
+    recovered = max_dd == 0
+    if max_dd > 0 and dd_trough_date is not None:
+        run = Decimal(0)
+        for p in ordered:
+            run += p["pnl"]
+            d = _settled_date(p)
+            if d >= dd_trough_date and run >= dd_peak:
+                recovery_days = (d - dd_trough_date).days
+                recovered = True
+                break
+    # Longest losing streaks.
+    lose_cur = lose_best = 0
+    for p in ordered:
+        if p["pnl"] < 0:
+            lose_cur += 1
+            lose_best = max(lose_best, lose_cur)
+        elif p["pnl"] > 0:
+            lose_cur = 0
+    lose_day_best = lose_day_cur = 0
+    prev_day = None
+    for d in sorted(by_day):
+        if by_day[d] < 0:
+            if prev_day is not None and (d - prev_day).days == 1 \
+                    and lose_day_cur > 0:
+                lose_day_cur += 1
+            else:
+                lose_day_cur = 1
+            lose_day_best = max(lose_day_best, lose_day_cur)
+        else:
+            lose_day_cur = 0
+        prev_day = d
+    # Daily drawdown series for the mini chart (dd <= 0).
+    series = []
+    run_peak = Decimal(0)
+    for d in sorted(daily_cum):
+        c = daily_cum[d]
+        run_peak = max(run_peak, c)
+        series.append({"date": d.isoformat(), "cum": c,
+                       "dd": c - run_peak})
+    def pct(dd, base):
+        return float(dd / base * 100) if base and base > 0 else None
+    return {
+        "max_drawdown": max_dd, "max_drawdown_pct": pct(max_dd, dd_peak),
+        "peak_date": dd_peak_date.isoformat() if dd_peak_date else None,
+        "trough_date": (dd_trough_date.isoformat()
+                        if dd_trough_date else None),
+        "current_drawdown": current_dd,
+        "current_drawdown_pct": pct(current_dd, peak),
+        "peak_pnl": peak, "cum_pnl": cum,
+        "recovered": recovered, "recovery_days": recovery_days,
+        "longest_losing_streak": lose_best,
+        "current_losing_streak": lose_cur,
+        "longest_losing_days": lose_day_best,
+        "dd_series": series[-120:],
+    }

@@ -434,8 +434,14 @@ def main():
     print(f"Bot starting. demo={DEMO} allowed_id_set={bool(ALLOWED_ID)}")
     if WEBAPP_URL:
         from webapp import start_webapp_thread
+        def _wallet():
+            if DEMO:
+                from mock_data import mock_wallet
+                return mock_wallet()
+            return BinancePredictionClient().wallet_summary()
         start_webapp_thread(positions, demo=DEMO, token=TOKEN,
-                            allowed_id=ALLOWED_ID, auto=AUTO)
+                            allowed_id=ALLOWED_ID, auto=AUTO,
+                            get_wallet=_wallet)
     else:
         print("WEBAPP_URL not set — Mini App button hidden, "
               "buttons-only mode.")

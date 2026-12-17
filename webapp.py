@@ -16,7 +16,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlparse, parse_qs
 
 from pnl import (RANGE_LABELS, aggregate, available_pairs,
-                 calendar_month, compute_stats, day_summary)
+                 calendar_month, compute_stats, day_summary,
+                 history_rows)
 from pnl_card import render_bot_card, render_card
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -98,13 +99,42 @@ def _stats_json(st):
     def pair(p):
         return None if not p else {"name": p["name"], "pnl": _dec(p["pnl"]),
                                    "count": p["count"]}
+    risk = st.get("risk") or {}
+    def rdec(k):
+        v = risk.get(k)
+        return None if v is None else round(float(v), 2)
     return {"current_streak": st["current_streak"],
             "best_streak": st["best_streak"],
             "best_day": day(st["best_day"]),
             "worst_day": day(st["worst_day"]),
             "top_pair_all": pair(st["top_pair_all"]),
             "top_pair_range": pair(st["top_pair_range"]),
-            "range": st["range"], "trading_days": st["trading_days"]}
+            "range": st["range"], "trading_days": st["trading_days"],
+            "risk": {
+                "max_drawdown": rdec("max_drawdown"),
+                "max_drawdown_pct": (None if risk.get(
+                    "max_drawdown_pct") is None else round(
+                    risk["max_drawdown_pct"], 1)),
+                "peak_date": risk.get("peak_date"),
+                "trough_date": risk.get("trough_date"),
+                "current_drawdown": rdec("current_drawdown"),
+                "current_drawdown_pct": (None if risk.get(
+                    "current_drawdown_pct") is None else round(
+                    risk["current_drawdown_pct"], 1)),
+                "peak_pnl": rdec("peak_pnl"),
+                "cum_pnl": rdec("cum_pnl"),
+                "recovered": risk.get("recovered"),
+                "recovery_days": risk.get("recovery_days"),
+                "longest_losing_streak":
+                    risk.get("longest_losing_streak"),
+                "current_losing_streak":
+                    risk.get("current_losing_streak"),
+                "longest_losing_days": risk.get("longest_losing_days"),
+                "dd_series": [{"date": s["date"],
+                               "cum": _dec(s["cum"]),
+                               "dd": _dec(s["dd"])}
+                              for s in risk.get("dd_series", [])],
+            }}
 
 
 def _calendar_json(cal):
@@ -122,7 +152,37 @@ def _calendar_json(cal):
                      for d in cal["days"]]}
 
 
-def make_handler(get_positions, demo, token, allowed_id, auto=None):
+def _history_json(h):
+    return {"rows": [{"t": r["t"], "pair": r["pair"],
+                      "outcome": r["outcome"], "cost": _dec(r["cost"]),
+                      "claim": _dec(r["claim"]), "pnl": _dec(r["pnl"]),
+                      "source": r["source"],
+                      "bot_pair": r["bot_pair"], "step": r["step"],
+                      "mode": r["mode"]} for r in h["rows"]],
+            "total": h["total"], "offset": h["offset"],
+            "limit": h["limit"], "has_more": h["has_more"],
+            "range": h["range"], "filter": h["filter"],
+            "pairs": h["pairs"]}
+
+
+def _wallet_json(w, bot_active):
+    def num(v):
+        return None if v is None else round(float(v), 2)
+    return {"available": num(w.get("available")),
+            "total": num(w.get("total")),
+            "currency": w.get("currency") or "USDT",
+            "open": [{"title": o["title"], "outcome": o["outcome"],
+                      "cost": num(o.get("cost")),
+                      "value": num(o.get("value")),
+                      "pnl": num(o.get("pnl")),
+                      "status": o.get("status") or "OPEN"}
+                     for o in w.get("open", [])],
+            "bot_active": bot_active,
+            "errors": w.get("errors", [])}
+
+
+def make_handler(get_positions, demo, token, allowed_id, auto=None,
+                 get_wallet=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -292,6 +352,47 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None):
                             "application/json")
                         return
                     self._send_png(png)
+                elif url.path == "/api/history":
+                    if not self._authed():
+                        self._send(403, b'{"error":"unauthorized"}',
+                                   "application/json")
+                        return
+                    def _int(name, default):
+                        try:
+                            return int((qs.get(name) or [default])[0])
+                        except (TypeError, ValueError):
+                            return default
+                    rounds = auto.rounds if auto is not None else []
+                    h = history_rows(
+                        get_positions(), rounds,
+                        range_key=(qs.get("range") or ["1d"])[0],
+                        filter_key=(qs.get("filter") or ["all"])[0],
+                        pair=(qs.get("pair") or [""])[0] or None,
+                        offset=_int("offset", 0),
+                        limit=_int("limit", 50))
+                    self._send(200, json.dumps(
+                        _history_json(h)).encode(), "application/json")
+                elif url.path == "/api/wallet":
+                    if not self._authed():
+                        self._send(403, b'{"error":"unauthorized"}',
+                                   "application/json")
+                        return
+                    bot_active = (auto.status()["active"]
+                                  if auto is not None else [])
+                    if get_wallet is None:
+                        w = {"available": None, "total": None,
+                             "open": [],
+                             "errors": ["wallet unavailable"]}
+                    else:
+                        try:
+                            w = get_wallet()
+                        except Exception as e:
+                            print("wallet error:", type(e).__name__, e)
+                            w = {"available": None, "total": None,
+                                 "open": [], "errors": [str(e)]}
+                    self._send(200, json.dumps(
+                        _wallet_json(w, bot_active)).encode(),
+                        "application/json")
                 elif url.path == "/api/settings":
                     if not self._authed():
                         self._send(403, b'{"error":"unauthorized"}',
@@ -446,10 +547,16 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None):
     return Handler
 
 
-def start_webapp_thread(get_positions, demo=False, token="", allowed_id="", auto=None):
+def start_webapp_thread(get_positions, demo=False, token="", allowed_id="",
+                        auto=None, get_wallet=None):
     port = int(os.environ.get("PORT", "8080"))
+    if get_wallet is None and demo:
+        from mock_data import mock_wallet
+        get_wallet = mock_wallet
     server = ThreadingHTTPServer(
-        ("0.0.0.0", port), make_handler(get_positions, demo, token, allowed_id, auto=auto))
+        ("0.0.0.0", port), make_handler(get_positions, demo, token,
+                                        allowed_id, auto=auto,
+                                        get_wallet=get_wallet))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"Mini App server listening on port {port} (demo={demo})")
     return server

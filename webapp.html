@@ -220,14 +220,36 @@ font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden}
 #calCardWrap{display:none;margin-top:14px}
 #calCardWrap.show{display:block;animation:cardIn .65s var(--spring) both}
 #calCardImg{width:100%;border-radius:19px;display:block;box-shadow:0 26px 56px rgba(0,0,0,.55)}
+.hist-row{display:flex;align-items:center;gap:10px;background:var(--panel);
+border:1px solid var(--border);border-radius:16px;padding:13px 15px;margin-bottom:8px;
+animation:rise .45s var(--ease) both}
+.hist-row .ic{width:38px;height:38px;border-radius:12px;flex:none;display:flex;
+align-items:center;justify-content:center;font-weight:800;font-size:15px}
+.hist-row .ic.up{background:rgba(14,203,129,.15);color:var(--green)}
+.hist-row .ic.down{background:rgba(246,70,93,.15);color:var(--red)}
+.hist-row .nm{font-weight:750;font-size:15px}
+.hist-row .ct{color:var(--gray);font-size:12px;margin-top:2px;line-height:1.5}
+.hist-row .amt{margin-left:auto;text-align:right;font-weight:800;
+font-variant-numeric:tabular-nums;white-space:nowrap}
+.hist-row .amt .ct{font-weight:600}
+.badge{display:inline-block;font-size:10px;font-weight:800;letter-spacing:.6px;
+padding:2px 8px;border-radius:999px;vertical-align:2px;margin-left:6px}
+.badge.bot{background:rgba(240,185,11,.18);color:var(--gold)}
+.badge.mine{background:var(--panel2);color:var(--gray)}
+.badge.paper{background:rgba(146,154,165,.2);color:var(--gray)}
+.badge.live{background:rgba(246,70,93,.18);color:var(--red)}
+.wallet-open{display:flex;align-items:center;gap:9px;padding:11px 0;
+border-top:1px solid var(--border);font-size:14.5px}
+.wallet-open .amt{margin-left:auto;font-weight:800;font-variant-numeric:tabular-nums}
+#ddChart{width:100%;height:74px;display:block;margin-top:10px}
 nav.bottom{position:fixed;left:50%;transform:translateX(-50%);bottom:0;z-index:40;
 width:100%;max-width:560px;display:flex;padding:10px 14px calc(10px + env(safe-area-inset-bottom));
 background:var(--nav);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
 border-top:1px solid var(--border);animation:navUp .6s var(--spring) both .25s}
 @keyframes navUp{from{transform:translate(-50%,110%)}to{transform:translate(-50%,0)}}
-nav.bottom button{flex:1;background:none;border:0;color:var(--gray);cursor:pointer;
+nav.bottom button{flex:1;min-width:0;background:none;border:0;color:var(--gray);cursor:pointer;
 display:flex;flex-direction:column;align-items:center;gap:3px;padding:7px 0 3px;
-font-size:11px;font-weight:700;border-radius:14px;position:relative;transition:color .3s}
+font-size:10.5px;font-weight:700;border-radius:14px;position:relative;transition:color .3s}
 nav.bottom button svg{width:24px;height:24px;transition:transform .38s var(--spring)}
 nav.bottom button:active svg{transform:scale(.8)}
 nav.bottom button.active{color:var(--gold)}
@@ -282,10 +304,24 @@ transition-duration:.01ms!important}}
 <div class="meta" id="homeMeta"></div>
 </div>
 <nav class="seg" id="homeRanges"><span class="thumb"></span>
-<button data-range="1d">1D</button><button data-range="7d" class="active">7D</button>
+<button data-range="1d" class="active">1D</button><button data-range="7d">7D</button>
 <button data-range="30d">30D</button><button data-range="all">All</button></nav>
-<div class="grid" id="homeStats"></div>
+<div class="hero" id="walletCard" style="margin-top:18px;padding:20px 22px">
+<div class="lb">💰 Prediction Wallet
+<button class="icon-btn" id="walletRefresh" aria-label="Refresh wallet"
+style="float:right;width:34px;height:34px;font-size:15px;margin-top:-6px">↻</button></div>
+<div class="total" id="walletBal" style="font-size:38px">— <small>USDT</small></div>
+<div class="meta" id="walletMeta">Loading balance…</div>
+<div id="walletOpen"></div>
+</div>
+<div class="grid" id="homeStats" style="margin-top:18px"></div>
 <div><h2>Stats · after fees</h2><div class="grid" id="homeExtraStats"></div></div>
+<div><h2>Drawdown / Risk · all time</h2>
+<div class="grid" id="homeRiskStats"></div>
+<div class="hero" style="margin-top:10px;padding:16px 18px">
+<div class="lb">Drawdown chart · by day</div>
+<svg id="ddChart" viewBox="0 0 480 74" preserveAspectRatio="none"></svg>
+<div class="meta" id="ddMeta"></div></div></div>
 <div><h2>Quick actions</h2>
 <div class="btn-row">
 <button class="big-btn" style="margin-top:0" data-goto="card">📸 PnL Card</button>
@@ -298,7 +334,7 @@ transition-duration:.01ms!important}}
 <section class="view" id="view-pnl"><div class="stagger">
 <div><h1>PnL Breakdown</h1><div class="sub" id="pnlSub">Per-pair profit · tap a pair for detail</div></div>
 <nav class="seg" id="pnlRanges"><span class="thumb"></span>
-<button data-range="1d">1D</button><button data-range="7d" class="active">7D</button>
+<button data-range="1d" class="active">1D</button><button data-range="7d">7D</button>
 <button data-range="30d">30D</button><button data-range="all">All</button></nav>
 <div class="grid" id="pnlStats"></div>
 <div><h2>Pairs</h2><div id="pairs"></div></div>
@@ -312,6 +348,23 @@ transition-duration:.01ms!important}}
 <div id="calCardWrap"><img id="calCardImg" alt="PnL card for selected date">
 <button class="big-btn" id="calSendBtn">✈️ Send to chat</button></div>
 </div>
+</div></section>
+
+<section class="view" id="view-history"><div class="stagger">
+<div><h1>Trade History</h1><div class="sub" id="histSub">Every settled trade · after fees · Dhaka time</div></div>
+<nav class="seg" id="histFilters" style="margin-top:0"><span class="thumb"></span>
+<button data-filter="all" class="active">All</button>
+<button data-filter="bot">🤖 Bot</button>
+<button data-filter="mine">👤 My trades</button></nav>
+<nav class="seg" id="histRanges"><span class="thumb"></span>
+<button data-range="1d" class="active">1D</button><button data-range="7d">7D</button>
+<button data-range="30d">30D</button><button data-range="all">All</button></nav>
+<div><h2>Pair</h2><div class="chips" id="histPairs"></div></div>
+<div><h2 id="histCount">Trades</h2><div id="histList"></div>
+<button class="ghost-btn" id="histMore" style="display:none">Load more ↓</button>
+<p class="note">🤖 Bot = trades matched to the bot ledger (live) plus paper
+bot rounds, labelled PAPER. 👤 My trades = settled trades not placed by
+the bot. Paper rounds are never added to Prediction PnL.</p></div>
 </div></section>
 
 <section class="view" id="view-bot"><div class="stagger">
@@ -375,6 +428,8 @@ this bot placed; Prediction PnL is account-wide. The two are never added togethe
 <div>
 <button class="switch-row" id="setTheme"><span>🌙 Dark mode</span>
 <span class="switch on" id="setThemeSwitch"></span></button>
+<button class="switch-row" id="setSound"><span>🔊 Sound</span>
+<span class="switch on" id="setSoundSwitch"></span></button>
 <button class="switch-row" id="setRefresh"><span>↻ Refresh data now</span><span>›</span></button>
 <button class="switch-row" id="setDaily"><span>📅 Daily report · midnight</span>
 <span class="switch on" id="setDailySwitch"></span></button>
@@ -401,6 +456,7 @@ Only you can open this app — Telegram login is verified on every request.
 <nav class="bottom" id="bottomNav">
 <button data-view="home" class="active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>Home</button>
 <button data-view="pnl"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg>PnL</button>
+<button data-view="history"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>History</button>
 <button data-view="bot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M8 4h8"/><circle cx="9" cy="14" r="1" fill="currentColor"/><circle cx="15" cy="14" r="1" fill="currentColor"/></svg>Bot</button>
 <button data-view="card"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Card</button>
 <button data-view="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5 5l2.1 2.1M16.9 16.9 19 19M19 5l-2.1 2.1M7.1 16.9 5 19"/></svg>Settings</button>
@@ -418,8 +474,57 @@ const money = v => (v > 0 ? "+" : v < 0 ? "-" : "") + "$" + Math.abs(v).toFixed(
 const headers = () => initData ? {"X-Telegram-Init-Data": initData} : {};
 const haptic = s => { try { tg && tg.HapticFeedback.impactOccurred(s || "light"); } catch(e) {} };
 const notify = t => { try { tg && tg.HapticFeedback.notificationOccurred(t); } catch(e) {} };
-let view = "home", range = "7d", cardRange = "7d";
+/* ---------- sound system (WebAudio, no files, on/off) ---------- */
+let soundOn = true;
+try { soundOn = localStorage.getItem("pnlbot-sound") !== "off"; } catch(e) {}
+let audioCtx = null;
+function ensureAudio() {
+  if (!soundOn) return null;
+  try {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      audioCtx = new AC();
+    }
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    return audioCtx;
+  } catch(e) { return null; }
+}
+function tone(freq, at, dur, gain) {
+  const ctx = ensureAudio(); if (!ctx) return;
+  const o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = "sine"; o.frequency.value = freq;
+  const t0 = ctx.currentTime + (at || 0);
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(gain || 0.055, t0 + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + (dur || 0.09));
+  o.connect(g); g.connect(ctx.destination);
+  o.start(t0); o.stop(t0 + (dur || 0.09) + 0.03);
+}
+function playSound(name) {
+  if (!soundOn) return;
+  try {
+    if (name === "tap") tone(660, 0, 0.055, 0.035);
+    else if (name === "switch") { tone(523, 0, 0.07, 0.04);
+      tone(784, 0.055, 0.09, 0.045); }
+    else if (name === "success") { tone(659, 0, 0.09, 0.05);
+      tone(880, 0.07, 0.11, 0.05); }
+    else if (name === "win") { tone(784, 0, 0.1, 0.055);
+      tone(988, 0.08, 0.1, 0.055); tone(1175, 0.16, 0.16, 0.06); }
+    else if (name === "loss") { tone(392, 0, 0.12, 0.05);
+      tone(311, 0.1, 0.18, 0.05); }
+    else if (name === "error") tone(220, 0, 0.16, 0.05);
+  } catch(e) {}
+}
+document.addEventListener("pointerdown", e => {
+  ensureAudio();
+  const b = e.target.closest && e.target.closest("button");
+  if (b && b.id !== "setSound") playSound("tap");
+}, {passive: true});
+let view = "home", range = "1d", cardRange = "7d";
 let botCardRange = "1d", botCardMode = "live", botCardModeTouched = false;
+let histRange = "1d", histFilter = "all", histPair = "", histOffset = 0;
+let histTotal = 0, histPairsLoaded = false;
 let data = null, todayData = null, botState = null;
 let shownTotal = 0, shownRoi = 0;
 const cache = {};
@@ -444,7 +549,7 @@ function countUp(el, from, to, fmt, dur) {
 }
 function goto(v) {
   if (v === view) { scrollTo({top: 0, behavior: reduced ? "auto" : "smooth"}); return; }
-  view = v; haptic("light");
+  view = v; haptic("light"); playSound("switch");
   document.querySelectorAll(".view").forEach(s =>
     s.classList.toggle("show", s.id === "view-" + v));
   document.querySelectorAll("#bottomNav button").forEach(b =>
@@ -452,6 +557,8 @@ function goto(v) {
   scrollTo(0, 0);
   requestAnimationFrame(moveAllThumbs);
   if (v === "bot") loadBot();
+  if (v === "history") loadHistory(true);
+  if (v === "home") loadWallet();
 }
 document.querySelectorAll("#bottomNav button").forEach(b =>
   b.onclick = () => goto(b.dataset.view));
@@ -479,7 +586,9 @@ function syncSegs() {
   [["homeRanges", range, "range"], ["pnlRanges", range, "range"],
    ["cardRanges", cardRange, "range"],
    ["botCardRanges", botCardRange, "range"],
-   ["botCardModes", botCardMode, "mode"]]
+   ["botCardModes", botCardMode, "mode"],
+   ["histRanges", histRange, "range"],
+   ["histFilters", histFilter, "filter"]]
   .forEach(([id, val, attr]) => {
     const seg = $(id);
     seg.querySelectorAll("button").forEach(x =>
@@ -492,6 +601,10 @@ bindSeg("pnlRanges", () => range, v => { range = v; load(); });
 bindSeg("cardRanges", () => cardRange, v => { cardRange = v; hideCard(); });
 bindSeg("botCardRanges", () => botCardRange,
         v => { botCardRange = v; hideBotCard(); });
+bindSeg("histRanges", () => histRange,
+        v => { histRange = v; loadHistory(true); });
+bindSeg("histFilters", () => histFilter,
+        v => { histFilter = v; loadHistory(true); }, "filter");
 bindSeg("botCardModes", () => botCardMode,
         v => { botCardMode = v; botCardModeTouched = true; hideBotCard(); },
         "mode");
@@ -523,7 +636,7 @@ async function load(force) {
     [renderHome, renderPnl].forEach(fn => {
       try { fn(); } catch (e) { console.error(fn.name, e); }
     });
-    loadStats(); loadCalendar();
+    loadStats(); loadCalendar(); loadWallet();
   } catch (e) {
     toast(e.message, "error");
     $("homeSub").textContent = "Could not load — tap refresh ↻";
@@ -806,7 +919,7 @@ function setupCard(cfg) {
       setTimeout(() => { try { w.scrollIntoView(
         {behavior: reduced ? "auto" : "smooth", block: "center"}); }
         catch(e) {} }, 80);
-      toast("Card ready 📸", "ok");
+      playSound("success"); toast("Card ready 📸", "ok");
     } catch (e) {
       toast(e.message, "error");
     } finally {
@@ -819,7 +932,7 @@ function setupCard(cfg) {
     try {
       await api(cfg.sendUrl, {method: "POST",
         body: JSON.stringify(cfg.sendBody())});
-      toast("Photo sent to your bot chat ✈️", "ok");
+      playSound("success"); toast("Photo sent to your bot chat ✈️", "ok");
     } catch (e) { toast(e.message, "error"); }
     finally { btn.disabled = false; btn.textContent = "✈️ Send to chat"; }
   };
@@ -878,8 +991,15 @@ async function loadBot() {
   try { renderBot(await botApi("/api/auto/status")); }
   catch (e) { toast(e.message, "error"); }
 }
+let lastRoundId = null;
 function renderBot(st) {
   botState = st;
+  const newest = st.recent_rounds && st.recent_rounds[0];
+  if (newest && lastRoundId !== null && newest.id !== lastRoundId) {
+    if (newest.pnl > 0) playSound("win");
+    else if (newest.pnl < 0) playSound("loss");
+  }
+  if (newest) lastRoundId = newest.id;
   if (!botCardModeTouched) {
     // Default Bot Card to LIVE result if any live round exists.
     botCardMode = st.bot_pnl_live.rounds > 0 ? "live" : "paper";
@@ -998,6 +1118,54 @@ function renderStats() {
     + statCard("⭐ Most profitable pair", tp ? money(tp.pnl) : "—",
                tp ? tp.name.replace(" Up/Down", "") + " · all time" : "",
                tp && tp.pnl >= 0 ? "green" : "red");
+  renderRisk(st.risk);
+}
+function renderRisk(r) {
+  const box = $("homeRiskStats"); if (!box) return;
+  if (!r) { box.innerHTML = ""; return; }
+  const ddPct = r.max_drawdown_pct == null ? ""
+    : " · " + r.max_drawdown_pct.toFixed(1) + "% from peak";
+  const curPct = r.current_drawdown_pct == null ? ""
+    : " · " + r.current_drawdown_pct.toFixed(1) + "%";
+  box.innerHTML =
+    statCard("📉 Max Drawdown", "-$" + (r.max_drawdown || 0).toFixed(2),
+             (r.peak_date ? fmtDate(r.peak_date) + " → "
+              + fmtDate(r.trough_date) : "no drawdown") + ddPct, "red")
+    + statCard("Current Drawdown",
+               r.current_drawdown > 0
+                 ? "-$" + r.current_drawdown.toFixed(2) : "$0.00",
+               r.current_drawdown > 0
+                 ? "below peak" + curPct : "at peak 🏆",
+               r.current_drawdown > 0 ? "red" : "green")
+    + statCard("🔴 Losing streak", (r.longest_losing_streak || 0) + " trades",
+               "longest · " + (r.longest_losing_days || 0)
+               + " losing days in a row", "red")
+    + statCard("Recovery",
+               r.max_drawdown === 0 ? "—"
+                 : r.recovered ? r.recovery_days + " days"
+                 : "Not recovered yet",
+               r.max_drawdown === 0 ? "no drawdown yet"
+                 : r.recovered ? "trough → back to peak"
+                 : "still below old peak",
+               r.recovered ? "green" : "red");
+  const svg = $("ddChart"), s = r.dd_series || [];
+  if (!s.length) { svg.innerHTML = ""; $("ddMeta").textContent = ""; return; }
+  const W = 480, H = 74, P = 6;
+  const min = Math.min(0, ...s.map(x => x.dd));
+  const X = i => s.length === 1 ? W / 2 : P + i / (s.length - 1) * (W - 2 * P);
+  const Y = v => 8 + (0 - v) / (Math.abs(min) || 1) * (H - 18);
+  const line = s.map((x, i) => (i ? "L" : "M") + X(i).toFixed(1)
+    + " " + Y(x.dd).toFixed(1)).join(" ");
+  svg.innerHTML =
+    '<line x1="0" x2="' + W + '" y1="' + Y(0) + '" y2="' + Y(0)
+    + '" stroke="rgba(128,128,128,.4)" stroke-dasharray="4 5"/>'
+    + '<path d="' + line + ' L' + X(s.length - 1) + " " + Y(0)
+    + " L" + X(0) + " " + Y(0) + ' Z" fill="rgba(246,70,93,.16)"/>'
+    + '<path d="' + line + '" fill="none" stroke="#F6465D" '
+    + 'stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>';
+  $("ddMeta").innerHTML = "Peak cumulative <b>" + money(r.peak_pnl || 0)
+    + "</b> · now <b>" + money(r.cum_pnl || 0) + "</b> · "
+    + fmtDate(s[0].date) + " → " + fmtDate(s[s.length - 1].date);
 }
 let calMonth = null, calData = null, calSel = null, calDir = 0;
 function dhakaMonth() {
@@ -1118,17 +1286,23 @@ $("calSendBtn").onclick = async () => {
   } catch (e) { toast(e.message, "error"); }
   finally { btn.disabled = false; btn.textContent = "✈️ Send to chat"; }
 };
-let appSettings = {daily_report: true, paper_notifications: false};
+let appSettings = {daily_report: true, paper_notifications: false, sound: true};
 function renderSettings() {
   $("setDailySwitch").className = "switch"
     + (appSettings.daily_report ? " on" : "");
   $("setPaperNotifySwitch").className = "switch"
     + (appSettings.paper_notifications ? " on" : "");
+  $("setSoundSwitch").className = "switch" + (soundOn ? " on" : "");
 }
 async function loadSettings() {
   try {
     const d = await (await api("/api/settings")).json();
     appSettings = d.settings || appSettings;
+    if (typeof appSettings.sound === "boolean") {
+      soundOn = appSettings.sound;
+      try { localStorage.setItem("pnlbot-sound",
+        soundOn ? "on" : "off"); } catch(e) {}
+    }
     renderSettings();
   } catch (e) { console.error("settings", e); }
 }
@@ -1144,9 +1318,177 @@ async function toggleSetting(key, label) {
     toast(label + (appSettings[key] ? " ON" : " OFF"), "ok");
   } catch (e) { toast(e.message, "error"); }
 }
+$("setSound").onclick = async () => {
+  soundOn = !soundOn;
+  try { localStorage.setItem("pnlbot-sound", soundOn ? "on" : "off"); }
+  catch(e) {}
+  appSettings.sound = soundOn;
+  renderSettings();
+  if (soundOn) { ensureAudio(); playSound("switch"); }
+  haptic("light");
+  toast("Sound " + (soundOn ? "ON 🔊" : "OFF 🔇"), "ok");
+  try {
+    const d = await (await api("/api/settings",
+      {method: "POST",
+       body: JSON.stringify({settings: appSettings})})).json();
+    appSettings = d.settings || appSettings;
+    renderSettings();
+  } catch(e) { /* local choice already saved */ }
+};
 $("setDaily").onclick = () => toggleSetting("daily_report", "Daily report");
 $("setPaperNotify").onclick = () =>
   toggleSetting("paper_notifications", "Paper notifications");
+
+/* ---------- wallet balance + open positions ---------- */
+let walletBusy = false;
+async function loadWallet() {
+  if (walletBusy) return;
+  walletBusy = true;
+  const btn = $("walletRefresh");
+  if (btn) btn.classList.add("spinning");
+  try {
+    const w = await (await api("/api/wallet")).json();
+    renderWallet(w);
+  } catch (e) {
+    $("walletMeta").textContent = "Balance unavailable — tap ↻";
+    toast(e.message, "error");
+  } finally {
+    walletBusy = false;
+    if (btn) btn.classList.remove("spinning");
+  }
+}
+function renderWallet(w) {
+  const bal = $("walletBal");
+  if (w.available == null) {
+    bal.innerHTML = "— <small>USDT</small>";
+    $("walletMeta").textContent =
+      "Balance not returned by Binance API — check Prediction wallet in the app";
+  } else {
+    bal.className = "total " + (w.available >= 0 ? "green" : "red");
+    bal.style.fontSize = "38px";
+    countUp(bal, 0, w.available,
+      v => v.toFixed(2) + " <small>USDT</small>", 650);
+    $("walletMeta").innerHTML = "Available"
+      + (w.total != null && w.total !== w.available
+         ? " · Total <b>$" + w.total.toFixed(2) + "</b>" : "")
+      + " · Prediction wallet";
+  }
+  const open = w.open || [], botActive = w.bot_active || [];
+  let html = "";
+  if (open.length) {
+    html += '<h2 style="margin:16px 0 4px">Open positions / orders ('
+      + open.length + ")</h2>" + open.map(o =>
+      '<div class="wallet-open"><span>' + (o.outcome === "Down" ? "🔽"
+        : o.outcome === "Up" ? "🔼" : "◆") + " "
+      + escapeHtml(String(o.title).replace(" Up/Down", ""))
+      + (o.outcome ? " · " + escapeHtml(o.outcome) : "")
+      + '<div class="ct" style="color:var(--gray);font-size:12px">'
+      + (o.cost != null ? "Cost $" + o.cost.toFixed(2) : "")
+      + (o.value != null ? " · Value $" + o.value.toFixed(2) : "")
+      + "</div></span>"
+      + (o.pnl != null ? '<span class="amt '
+         + (o.pnl >= 0 ? "green" : "red") + '">' + money(o.pnl)
+         + "</span>" : "") + "</div>").join("");
+  }
+  if (botActive.length) {
+    html += '<h2 style="margin:16px 0 4px">Bot open rounds</h2>'
+      + botActive.map(a =>
+        '<div class="wallet-open"><span>🤖 ' + a.pair + " "
+        + a.direction + " · step " + a.step
+        + ' <span class="ct" style="color:var(--gray);font-size:12px">('
+        + a.mode + " · " + a.state.replace(/_/g, " ") + ")</span></span></div>"
+        ).join("");
+  }
+  if (!open.length && !botActive.length)
+    html = '<div class="meta">No open positions right now</div>';
+  if (w.errors && w.errors.length)
+    html += '<div class="meta">⚠️ ' + escapeHtml(w.errors.join(" · "))
+      + "</div>";
+  $("walletOpen").innerHTML = html;
+}
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c =>
+    ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;",
+      "'": "&#39;"}[c]));
+}
+$("walletRefresh").onclick = () => { haptic("light"); loadWallet(); };
+
+/* ---------- trade history ---------- */
+function fmtHistTime(t) {
+  if (!t) return "—";
+  return new Intl.DateTimeFormat("en-US", {timeZone: TZ,
+    month: "short", day: "numeric", hour: "numeric",
+    minute: "2-digit"}).format(t);
+}
+async function loadHistory(reset) {
+  if (reset) { histOffset = 0; $("histList").innerHTML =
+    '<div class="skl" style="min-height:74px"></div>'; }
+  try {
+    const q = "/api/history?range=" + histRange + "&filter=" + histFilter
+      + (histPair ? "&pair=" + encodeURIComponent(histPair) : "")
+      + "&offset=" + histOffset + "&limit=50";
+    const h = await (await api(q)).json();
+    histTotal = h.total;
+    if (!histPairsLoaded) {
+      histPairsLoaded = true;
+      renderHistPairs(h.pairs || []);
+    }
+    renderHistory(h, reset);
+  } catch (e) {
+    toast(e.message, "error");
+    if (reset) $("histList").innerHTML =
+      '<p class="note">Could not load history — pull refresh ↻</p>';
+  }
+}
+function renderHistPairs(pairs) {
+  const box = $("histPairs");
+  const all = [""].concat(pairs);
+  box.innerHTML = "";
+  all.forEach(name => {
+    const b = document.createElement("button");
+    b.className = "chip" + (histPair === name ? " active" : "");
+    b.textContent = name ? name.replace(" Up/Down", "") : "All pairs";
+    b.onclick = () => {
+      if (histPair === name) return;
+      histPair = name; haptic("light");
+      renderHistPairs(pairs); loadHistory(true);
+    };
+    box.appendChild(b);
+  });
+}
+function renderHistory(h, reset) {
+  $("histCount").textContent = "Trades · " + h.total;
+  $("histSub").textContent = "Every settled trade · after fees · Dhaka time"
+    + (histFilter === "bot" ? " · bot trades only"
+       : histFilter === "mine" ? " · your own trades" : "");
+  const rowsHtml = h.rows.map((r, i) => {
+    const up = r.outcome === "Up";
+    const badge = r.source === "bot"
+      ? '<span class="badge bot">🤖 BOT' + (r.bot_pair ? " " + r.bot_pair : "")
+        + (r.step ? " s" + r.step : "") + "</span>"
+        + (r.mode === "paper" ? '<span class="badge paper">PAPER</span>'
+           : '<span class="badge live">LIVE</span>')
+      : '<span class="badge mine">👤 MINE</span>';
+    return '<div class="hist-row" style="animation-delay:'
+      + Math.min(i, 12) * 0.035 + 's">'
+      + '<div class="ic ' + (up ? "up" : "down") + '">'
+      + (up ? "↑" : "↓") + "</div>"
+      + '<div><div class="nm">'
+      + escapeHtml(r.pair.replace(" Up/Down", ""))
+      + " " + escapeHtml(r.outcome || "") + badge + "</div>"
+      + '<div class="ct">' + fmtHistTime(r.t)
+      + " · Cost $" + (r.cost || 0).toFixed(2)
+      + " → Claim $" + (r.claim || 0).toFixed(2) + "</div></div>"
+      + '<div class="amt ' + (r.pnl >= 0 ? "green" : "red") + '">'
+      + money(r.pnl) + "</div></div>";
+  }).join("");
+  if (reset) $("histList").innerHTML = rowsHtml
+    || '<p class="note">No trades in this filter / period.</p>';
+  else $("histList").insertAdjacentHTML("beforeend", rowsHtml);
+  histOffset += h.rows.length;
+  $("histMore").style.display = h.has_more ? "block" : "none";
+}
+$("histMore").onclick = () => { haptic("light"); loadHistory(false); };
 
 /* ---------- theme + refresh ---------- */
 let theme = null;
@@ -1171,7 +1513,8 @@ async function refreshAll() {
   b.classList.add("spinning"); haptic("light");
   Object.keys(cache).forEach(k => delete cache[k]);
   await load(true);
-  loadBot();
+  loadBot(); loadWallet();
+  if (view === "history") loadHistory(true);
   b.classList.remove("spinning");
   toast("Refreshed ↻", "ok");
 }

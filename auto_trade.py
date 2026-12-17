@@ -237,7 +237,8 @@ class AutoTrader:
         # default; paper trade notifications OFF (spam), live trade
         # notifications always ON.
         self.settings = {"daily_report": True,
-                         "paper_notifications": False}
+                         "paper_notifications": False,
+                         "sound": True}
         self.daily_report_last_sent = ""  # YYYY-MM-DD reported
         self._load_state()
         self._thread = None

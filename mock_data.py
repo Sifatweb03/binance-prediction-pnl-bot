@@ -30,3 +30,18 @@ def mock_positions():
         "is_winner": Decimal(pnl) > 0,
         "settled_ms": now - int(days * 86400_000),
     } for title, pnl, cost, days in _ROWS]
+
+
+def mock_wallet():
+    """Demo wallet balance + open positions (not real money)."""
+    from decimal import Decimal as D
+    return {"available": D("128.40"), "total": D("131.40"),
+            "currency": "USDT", "errors": [],
+            "open": [
+                {"title": "BTC Up or Down 15m", "outcome": "Down",
+                 "cost": D("1.00"), "value": D("1.42"),
+                 "pnl": D("0.42"), "status": "OPEN"},
+                {"title": "ETH Up or Down 15m", "outcome": "Up",
+                 "cost": D("2.00"), "value": D("1.58"),
+                 "pnl": D("-0.42"), "status": "OPEN"},
+            ]}

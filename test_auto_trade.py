@@ -188,7 +188,13 @@ class ApiTest(unittest.TestCase):
                        "Bot Trade Card", "/api/auto/card", "homeExtraStats",
                        "calGrid", "calPrev", "calNext", "setDaily",
                        "setPaperNotify", "/api/stats", "/api/calendar",
-                       "/api/settings", "Win streak", "Calendar"):
+                       "/api/settings", "Win streak", "Calendar",
+                       "view-history", "histList", "histFilters",
+                       "/api/history", "/api/wallet", "walletCard",
+                       "walletOpen", "homeRiskStats", "ddChart",
+                       "Max Drawdown", "setSound", "playSound",
+                       "pnlbot-sound", 'range = "1d"',
+                       'class="view show" id="view-home"'):
             self.assertIn(needle, html)
 
     def test_profit_series_and_card_png_demo(self):
@@ -277,7 +283,9 @@ class ApiAuthTest(unittest.TestCase):
                                 {"date": "2026-12-17"}),
                                ("/api/settings", None),
                                ("/api/settings",
-                                {"settings": {"daily_report": False}})):
+                                {"settings": {"daily_report": False}}),
+                               ("/api/history", None),
+                               ("/api/wallet", None)):
                 data = json.dumps(body).encode() if body is not None else None
                 r = urllib.request.Request(
                     "http://127.0.0.1:18098" + path, data=data,
@@ -796,3 +804,130 @@ class StatsCalendarApiTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HistoryWalletRiskTest(unittest.TestCase):
+    def _setup(self):
+        from datetime import datetime
+        from decimal import Decimal
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("Asia/Dhaka")
+        def ms(d, h=12, mi=0):
+            return int(datetime(2026, 12, d, h, mi,
+                                tzinfo=tz).timestamp() * 1000)
+        def pos(title, outcome, pnl, cost, t):
+            return {"title": title, "market_title": "",
+                    "outcome": outcome, "pnl": Decimal(pnl),
+                    "cost": Decimal(cost),
+                    "claim": Decimal(cost) + Decimal(pnl),
+                    "settled_ms": t}
+        positions = [
+            pos("BTC Up or Down 15m", "Down", "0.92", "1", ms(17, 14, 15)),
+            pos("BTC Up or Down 15m", "Up", "-5", "5", ms(17, 15)),
+            pos("ETH Up or Down 15m", "Up", "3", "4", ms(16)),
+        ]
+        rounds = [
+            {"id": "BTC15-1", "pair": "BTC15", "direction": "DOWN",
+             "mode": "live", "result": "WIN", "pnl": 0.92,
+             "fills": [{"step": 1, "stake": 1.0, "payout": 1.92}],
+             "started_ms": ms(17, 14), "finished_ms": ms(17, 14, 15)},
+            {"id": "ETH5-1", "pair": "ETH5", "direction": "UP",
+             "mode": "paper", "result": "WIN", "pnl": 0.9,
+             "fills": [{"step": 1, "stake": 1.0, "payout": 1.9}],
+             "started_ms": ms(17, 13), "finished_ms": ms(17, 13, 15)},
+        ]
+        return positions, rounds, ms(17, 16)
+
+    def test_history_bot_mine_matching_and_pagination(self):
+        from pnl import history_rows
+        positions, rounds, now = self._setup()
+        h = history_rows(positions, rounds, "all", "all", now_ms=now)
+        # 3 settled + 1 paper bot row
+        self.assertEqual(h["total"], 4)
+        bot = history_rows(positions, rounds, "all", "bot", now_ms=now)
+        self.assertEqual(bot["total"], 2)  # live matched + paper
+        modes = sorted(r["mode"] for r in bot["rows"])
+        self.assertEqual(modes, ["live", "paper"])
+        live_row = [r for r in bot["rows"] if r["mode"] == "live"][0]
+        self.assertEqual(live_row["bot_pair"], "BTC15")
+        self.assertEqual(live_row["outcome"], "Down")
+        mine = history_rows(positions, rounds, "all", "mine",
+                            now_ms=now)
+        self.assertEqual(mine["total"], 2)
+        self.assertTrue(all(r["source"] == "mine" for r in mine["rows"]))
+        # Range + pair filter + pagination
+        today = history_rows(positions, rounds, "1d", "all",
+                             now_ms=now)
+        self.assertEqual(today["total"], 3)  # Dec16 row excluded
+        pair = history_rows(positions, rounds, "all", "all",
+                            pair="BTC 15m Up/Down", now_ms=now)
+        self.assertEqual(pair["total"], 2)
+        page = history_rows(positions, rounds, "all", "all",
+                            offset=0, limit=2, now_ms=now)
+        self.assertEqual(len(page["rows"]), 2)
+        self.assertTrue(page["has_more"])
+        # newest first
+        self.assertGreaterEqual(h["rows"][0]["t"], h["rows"][-1]["t"])
+
+    def test_drawdown_and_recovery(self):
+        from datetime import datetime
+        from decimal import Decimal
+        from zoneinfo import ZoneInfo
+        from pnl import compute_stats
+        tz = ZoneInfo("Asia/Dhaka")
+        def ms(d):
+            return int(datetime(2026, 12, d, 12,
+                                tzinfo=tz).timestamp() * 1000)
+        # cum: +10, +4, -2 (dd 12 from peak 10), +3, +11 (recovered)
+        pnls = [("10", 10), ("-6", 11), ("-6", 12), ("5", 13),
+                ("8", 15)]
+        positions = [{"title": "BTC Up or Down 15m", "market_title": "",
+                      "outcome": "Up", "pnl": Decimal(v),
+                      "cost": Decimal("10"),
+                      "claim": Decimal("10") + Decimal(v),
+                      "settled_ms": ms(d)} for v, d in pnls]
+        r = compute_stats(positions, "all")["risk"]
+        self.assertEqual(float(r["max_drawdown"]), 12.0)
+        self.assertAlmostEqual(r["max_drawdown_pct"], 120.0)
+        self.assertEqual(r["peak_date"], "2026-12-10")
+        self.assertEqual(r["trough_date"], "2026-12-12")
+        self.assertTrue(r["recovered"])
+        self.assertEqual(r["recovery_days"], 3)  # Dec12 -> Dec15
+        self.assertEqual(float(r["current_drawdown"]), 0.0)
+        self.assertEqual(r["longest_losing_streak"], 2)
+        self.assertEqual(r["longest_losing_days"], 2)
+        self.assertEqual(len(r["dd_series"]), 5)
+        # Not recovered variant
+        r2 = compute_stats(positions[:4], "all")["risk"]
+        self.assertFalse(r2["recovered"])
+        self.assertIsNone(r2["recovery_days"])
+        self.assertEqual(float(r2["current_drawdown"]), 7.0)
+
+    def test_wallet_parsing(self):
+        from binance_client import normalize_open_order, normalize_wallet
+        w = normalize_wallet({"walletAddress": "0x1",
+                              "availableBalance": "42.50",
+                              "totalBalance": "50"})
+        self.assertEqual(float(w["available"]), 42.5)
+        self.assertEqual(float(w["total"]), 50.0)
+        w = normalize_wallet({"assets": [
+            {"asset": "BNB", "free": "1"},
+            {"asset": "USDT", "free": "7.25"}]})
+        self.assertEqual(float(w["available"]), 7.25)
+        w = normalize_wallet({"walletAddress": "0x1"})
+        self.assertIsNone(w["available"])  # never invent a balance
+        o = normalize_open_order({"marketTitle": "BTC Up or Down 15m",
+                                  "outcomeName": "Down",
+                                  "totalCost": "1",
+                                  "currentValue": "1.42"})
+        self.assertEqual(float(o["pnl"]), 0.42)
+        self.assertEqual(o["outcome"], "Down")
+
+    def test_sound_setting_default_on_and_persist(self):
+        trader = make_trader(demo=True)
+        self.assertTrue(trader.settings["sound"])
+        trader.set_settings({"sound": False})
+        self.assertFalse(trader.settings["sound"])
+        trader2 = AutoTrader(state_file=trader.state_file,
+                             notify=lambda t: None, demo=True)
+        self.assertFalse(trader2.settings["sound"])
