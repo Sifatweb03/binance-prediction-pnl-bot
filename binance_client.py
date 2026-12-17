@@ -455,7 +455,7 @@ def _window_of(topic, market, title, candle_end_ms):
 def _duration_ok(topic, market, title, tf_sec, candle_end_ms=0):
     start, end = _window_of(topic, market, title, candle_end_ms)
     if start and end and end > start:
-        return abs((end - start) / 1000 - tf_sec) <= 120
+        return abs((end - start) / 1000 - tf_sec) <= 60
     m = _re.search(r"\b(\d+)\s*(m|min|mins|minute|minutes|h|hr|hour|hours)\b",
                    title.lower())
     if m:
@@ -513,7 +513,12 @@ def find_market_candidates(topics, cfg, direction, candle_end_ms):
                 continue
             dbg["open"] += 1
             start, end = _window_of(t, m, title, candle_end_ms)
-            if end is None or abs(end - candle_end_ms) > 120_000:
+            # Exact candle window only (5m markets sit 300s apart;
+            # a loose tolerance risks matching an expiring candle).
+            if end is None or abs(end - candle_end_ms) > 10_000:
+                continue
+            if start is not None and abs(
+                    start - (candle_end_ms - cfg["tf_sec"] * 1000)) > 60_000:
                 continue
             if not _duration_ok(t, m, title, cfg["tf_sec"],
                                 candle_end_ms):
@@ -543,62 +548,166 @@ def _detail_markets(self, topic):
     return out
 
 
-def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms):
+# --- Quote sanity (96.00x bug, Sifat 2026-12-17 23:25) ---
+# BTC5M7 Down quoted payout 96.00x: either an expiring/wrong market
+# (Down priced ~1% near resolution) or quote unit mismatch. A real
+# entry payout for our bands is ~1.7-3.0x; anything >10x (or <=1x,
+# or inconsistent with averagePrice) is treated as a wrong market:
+# never ordered, next candidate / fresh re-search tried instead.
+MAX_SANE_PAYOUT = 10.0
+
+
+def _norm_price(v):
+    """averagePrice as a 0-1 probability, whatever scale Binance
+    sends (0.52, 52 percent, or 0.52e18 wei). None if unusable."""
+    d = _dec(v)
+    if d <= 0:
+        return None
+    if d > 10 ** 12:
+        d = d / _WEI
+    elif d > 1:
+        d = d / 100 if d <= 100 else None
+        if d is None:
+            return None
+    return float(d) if 0 < d < 1 else None
+
+
+def parse_quote(data, stake_usdt):
+    """Validate a get-quote reply; return payout fields.
+
+    Raises BinanceError on insane/inconsistent quotes. Amount units
+    are detected against the requested stake (wei 1e18 expected;
+    1e6 / plain also accepted) so a unit change cannot fake a
+    payout. Cross-check: payout ~= (1/averagePrice) after fee drag.
+    """
+    if not isinstance(data, dict) or not data.get("quoteId"):
+        raise BinanceError(f"get-quote returned no quoteId: {data!r:.200}")
+    raw_in = _dec(data.get("amountIn"))
+    raw_out = _dec(data.get("amountOut"))
+    raw_fee = _dec(data.get("feeAmount"))
+    if raw_in <= 0 or raw_out <= 0:
+        raise BinanceError("get-quote amounts missing; refusing to trade")
+    scale = None
+    for cand in (_WEI, 10 ** 6, 1):
+        if abs(float(raw_in / cand) - stake_usdt) <= max(0.01, stake_usdt * 0.01):
+            scale = cand
+            break
+    if scale is None:
+        raise BinanceError(
+            f"quote sanity: amountIn={data.get('amountIn')} does not "
+            f"match stake ${stake_usdt:g} in any known unit; skipped")
+    amount_in = float(raw_in / scale)
+    amount_out = float(raw_out / scale)
+    fee_shares = float(raw_fee / scale)
+    payout = (amount_out - fee_shares) / amount_in
+    avg = _norm_price(data.get("averagePrice"))
+    detail = (f"payout {payout:.2f}x avgPrice={data.get('averagePrice')} "
+              f"amountIn={amount_in:g} amountOut={amount_out:g} "
+              f"fee={fee_shares:g}")
+    if not (1.0 < payout <= MAX_SANE_PAYOUT):
+        raise BinanceError(f"quote sanity rejected {detail}; "
+                           "wrong/expired market suspected, no order")
+    if avg:
+        implied = (1.0 / avg) * max(0.0, (amount_out - fee_shares)) / amount_out
+        if implied <= 0 or abs(payout - implied) / implied > 0.20:
+            raise BinanceError(
+                f"quote sanity rejected {detail} implied {implied:.2f}x "
+                "from averagePrice; inconsistent quote, no order")
+    return {"quote_id": str(data["quoteId"]), "payout": payout,
+            "average_price": data.get("averagePrice"),
+            "amount_in": amount_in, "amount_out": amount_out,
+            "fee_shares": fee_shares}
+
+
+def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
+              now_ms=None):
     """Find the exact market + quote. None = skip (never guess).
 
     Sets self.last_market_reason (short, for UNFILLED notification).
+    Insane quotes (>10x / inconsistent averagePrice) are treated as
+    a wrong/expired market: next candidate is tried, then one fresh
+    re-search; an order is placed only on exactly one sane quote.
     """
     from auto_trade import PAIRS
     cfg = PAIRS[pair_key]
-    topics = self._market_topics(cfg["asset"])
-    candidates, dbg = find_market_candidates(
-        topics, cfg, direction, candle_end_ms)
-    # Outcomes may only exist in market/detail: fill missing tokens.
-    filled = []
-    for t, m, token in candidates:
-        if not token:
-            try:
-                for dm in self._detail_markets(t):
-                    token = _outcome_token(dm, direction)
-                    if token:
-                        m = dm
-                        break
-            except Exception as e:
-                print(f"market detail {pair_key}: {e}")
-        if token:
-            filled.append((t, m, token))
-    candidates = filled
-    if len(candidates) != 1:
-        if not candidates:
+    now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    if candle_end_ms <= now_ms:
+        self.last_market_reason = (
+            f"market window already expired (candle ended "
+            f"{(now_ms - candle_end_ms) // 1000}s ago); skipped")
+        return None
+    wallet = self._wallet_info()
+    last_sanity = ""
+    for attempt in range(2):
+        if attempt:
+            cache = getattr(self, "_topics_cache", None)
+            if cache is not None:
+                cache.pop(cfg["asset"], None)  # fresh re-search
+        topics = self._market_topics(cfg["asset"])
+        candidates, dbg = find_market_candidates(
+            topics, cfg, direction, candle_end_ms)
+        filled, seen_tokens = [], set()
+        for t, m, token in candidates:
+            if not token:
+                try:
+                    for dm in self._detail_markets(t):
+                        token = _outcome_token(dm, direction)
+                        if token:
+                            m = dm
+                            break
+                except Exception as e:
+                    print(f"market detail {pair_key}: {e}")
+            if token and token not in seen_tokens:
+                seen_tokens.add(token)
+                filled.append((t, m, token))
+        if not filled:
             why = (f"no {cfg['asset']} market for this candle "
                    f"(seen {dbg['seen']}, asset {dbg['asset']}, "
                    f"open {dbg['open']}, window {dbg['window']})")
-        else:
-            why = f"{len(candidates)} matching markets (ambiguous)"
-        self.last_market_reason = why
-        print(f"market mapping {pair_key} {direction}: {why}; "
-              f"titles={dbg['titles']}")
-        return None
-    topic, market, token = candidates[0]
-    wallet = self._wallet_info()
-    data = self._signed_request(
-        "POST", "/sapi/v1/w3w/wallet/prediction/trade/get-quote",
-        {"walletAddress": wallet["walletAddress"], "tokenId": token,
-         "side": "BUY", "orderType": "MARKET",
-         "amountIn": str(int(round(stake_usdt * _WEI))),
-         "slippageBps": 100, "chainId": "56"})
-    if not isinstance(data, dict) or not data.get("quoteId"):
-        raise BinanceError(f"get-quote returned no quoteId: {data!r:.200}")
-    amount_in = _dec(data.get("amountIn")) / _WEI
-    amount_out = _dec(data.get("amountOut")) / _WEI
-    fee_shares = _dec(data.get("feeAmount")) / _WEI
-    if amount_in <= 0 or amount_out <= 0:
-        raise BinanceError("get-quote amounts missing; refusing to trade")
-    payout = float((amount_out - fee_shares) / amount_in)
-    return {"quote_id": str(data["quoteId"]), "token_id": token,
-            "payout": payout, "average_price": data.get("averagePrice"),
-            "market_title": _title_of(topic, market),
-            "wallet": wallet, "raw": data}
+            self.last_market_reason = why
+            print(f"market mapping {pair_key} {direction}: {why}; "
+                  f"titles={dbg['titles']}")
+            if attempt == 0 and last_sanity:
+                continue
+            return None
+        sane = []
+        for topic, market, token in filled[:3]:
+            title = _title_of(topic, market)
+            w_start, w_end = _window_of(topic, market, title,
+                                        candle_end_ms)
+            data = self._signed_request(
+                "POST", "/sapi/v1/w3w/wallet/prediction/trade/get-quote",
+                {"walletAddress": wallet["walletAddress"],
+                 "tokenId": token, "side": "BUY", "orderType": "MARKET",
+                 "amountIn": str(int(round(stake_usdt * _WEI))),
+                 "slippageBps": 100, "chainId": "56"})
+            try:
+                q = parse_quote(data, stake_usdt)
+            except BinanceError as e:
+                from datetime import datetime, timezone
+                fmt = lambda ms: (datetime.fromtimestamp(
+                    ms / 1000, timezone.utc).strftime("%H:%M")
+                    if ms else "?")
+                last_sanity = (f"{e} · market '{title[:70]}' window "
+                               f"{fmt(w_start)}-{fmt(w_end)} UTC")
+                print(f"quote sanity {pair_key} {direction}: "
+                      f"{last_sanity}")
+                continue
+            q.update({"token_id": token, "market_title": title,
+                      "window_start_ms": w_start,
+                      "window_end_ms": w_end,
+                      "wallet": wallet, "raw": data})
+            sane.append(q)
+        if len(sane) == 1:
+            return sane[0]
+        if len(sane) > 1:
+            self.last_market_reason = (
+                f"{len(sane)} matching markets with sane quotes "
+                "(ambiguous); skipped")
+            return None
+        # Zero sane quotes: loop once with a fresh re-search.
+    self.last_market_reason = last_sanity or "no sane quote; skipped"
+    return None
 
 
 def place_market_order(self, quote, stake_usdt):

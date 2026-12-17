@@ -166,6 +166,9 @@ def entry_block_reason(pair_key, elapsed_sec, payout):
     lo, hi = cfg["band"]
     if payout is None:
         return "no payout quote"
+    if payout > 10.0 or payout <= 1.0:
+        return (f"quote sanity rejected payout {payout:.2f}x "
+                "(wrong/expired market suspected); no order")
     if payout < lo:
         return f"payout {payout:.2f}x below {lo:.2f}x band"
     if payout > hi:

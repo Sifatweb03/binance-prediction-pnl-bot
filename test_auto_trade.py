@@ -1579,3 +1579,92 @@ class MarketMatchingAllPairsTest(unittest.TestCase):
         cands, _ = find_market_candidates(dup, PAIRS["NVDA15"],
                                           "DOWN", end15)
         self.assertEqual(len(cands), 2)  # caller skips: ambiguous
+
+
+class QuoteSanityTest(unittest.TestCase):
+    """96.00x bug: insane quotes rejected, sane ~1.9x accepted,
+    expired/wrong-window markets never matched."""
+
+    END = 1797527700000  # 2026-12-17T17:15:00Z, 12:15PM ET
+
+    def _topic(self, title, token="btc5"):
+        return {"marketTopicTitle": title, "markets": [
+            {"title": title, "tradingStatus": "OPEN",
+             "outcomes": [{"name": "Up", "tokenId": token},
+                          {"name": "Down", "tokenId": token + "-d"}]}]}
+
+    def _client(self, topics_seq, quotes):
+        from binance_client import BinancePredictionClient
+        c = BinancePredictionClient.__new__(BinancePredictionClient)
+        seq = list(topics_seq)
+        c._market_topics = lambda asset: seq.pop(0) if len(seq) > 1 else seq[0]
+        c._wallet_info = lambda: {"walletAddress": "0xabc",
+                                  "walletId": "1"}
+        pending = list(quotes)
+        c._signed_request = lambda m, p, params=None: pending.pop(0)
+        return c
+
+    def _quote(self, payout, avg=None, stake=1):
+        wei = 10 ** 18
+        return {"quoteId": "q1", "amountIn": str(int(stake * wei)),
+                "amountOut": str(int(payout * stake * wei)),
+                "feeAmount": "0",
+                "averagePrice": avg if avg is not None else 1 / payout}
+
+    def test_96x_rejected_then_research_sane_accepted(self):
+        bad = [self._topic("Bitcoin Up or Down - December 17, "
+                           "12:10PM-12:15PM ET", "wrong")]
+        good = [self._topic("Bitcoin Up or Down - December 17, "
+                            "12:10PM-12:15PM ET", "btc5")]
+        c = self._client([bad, good],
+                         [self._quote(96.0), self._quote(1.92)])
+        q = c.quote_for("BTC5M7", "DOWN", 1, self.END,
+                        now_ms=self.END - 240_000)
+        self.assertIsNotNone(q)
+        self.assertAlmostEqual(q["payout"], 1.92, places=2)
+        self.assertEqual(q["token_id"], "btc5-d")
+
+    def test_96x_only_skips_with_detail_reason(self):
+        topics = [self._topic("Bitcoin Up or Down - December 17, "
+                              "12:10PM-12:15PM ET")]
+        c = self._client([topics],
+                         [self._quote(96.0), self._quote(96.0)])
+        q = c.quote_for("BTC5M7", "DOWN", 1, self.END,
+                        now_ms=self.END - 240_000)
+        self.assertIsNone(q)
+        self.assertIn("96.00x", c.last_market_reason)
+        self.assertIn("Bitcoin Up or Down", c.last_market_reason)
+        self.assertIn("UTC", c.last_market_reason)
+
+    def test_correct_19x_accepted_first_try(self):
+        topics = [self._topic("Bitcoin Up or Down - December 17, "
+                              "12:10PM-12:15PM ET")]
+        c = self._client([topics], [self._quote(1.90)])
+        q = c.quote_for("BTC5M7", "DOWN", 1, self.END,
+                        now_ms=self.END - 240_000)
+        self.assertAlmostEqual(q["payout"], 1.90, places=2)
+
+    def test_average_price_inconsistent_rejected(self):
+        from binance_client import parse_quote, BinanceError
+        with self.assertRaises(BinanceError):
+            parse_quote(self._quote(1.92, avg=0.99), 1)
+        # Percent / wei scaled averagePrice cross-checks fine.
+        q = parse_quote(self._quote(1.92, avg=52.08), 1)
+        self.assertAlmostEqual(q["payout"], 1.92, places=2)
+
+    def test_expired_candle_and_wrong_window_not_matched(self):
+        from binance_client import find_market_candidates
+        from auto_trade import PAIRS
+        topics = [self._topic("Bitcoin Up or Down - December 17, "
+                              "12:10PM-12:15PM ET")]
+        c = self._client([topics], [])
+        q = c.quote_for("BTC5M7", "DOWN", 1, self.END,
+                        now_ms=self.END + 1000)
+        self.assertIsNone(q)
+        self.assertIn("expired", c.last_market_reason)
+        # Previous 5m candle (expiring) must not match this candle.
+        prev = [self._topic("Bitcoin Up or Down - December 17, "
+                            "12:05PM-12:10PM ET", "prev")]
+        cands, _ = find_market_candidates(prev, PAIRS["BTC5M7"],
+                                          "DOWN", self.END)
+        self.assertEqual(cands, [])
