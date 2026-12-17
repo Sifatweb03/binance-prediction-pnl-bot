@@ -438,7 +438,7 @@ function statCard(lb, vl, sm, cls) {
 function renderHome() {
   const d = data, up = d.total >= 0;
   $("demoTag").style.display = d.demo ? "inline-block" : "none";
-  $("homeSub").textContent = d.label + " · All Pairs · settled profit";
+  $("homeSub").textContent = d.label + " · All Pairs · settled profit · after fees";
   $("homeLabel").textContent = "Total Profit · " + d.label;
   $("homeTotal").className = "total " + (up ? "green" : "red");
   countUp($("homeTotal"), shownTotal, d.total,
@@ -546,7 +546,7 @@ function openSheet(p) {
   const roi = p.cost > 0 ? p.pnl / p.cost * 100 : 0;
   $("sheetBody").innerHTML =
     "<h1 style='font-size:23px'>" + p.name.replace(" Up/Down", "") + "</h1>"
-    + '<div class="sub">' + data.label + " · settled profit</div>"
+    + '<div class="sub">' + data.label + " · settled profit · after fees</div>"
     + '<div class="total ' + (p.pnl >= 0 ? "green" : "red")
     + '" style="font-size:42px">' + money(p.pnl) + " <small>USDT</small></div>"
     + '<div class="grid" style="margin-top:18px">'
