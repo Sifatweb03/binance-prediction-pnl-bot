@@ -3149,3 +3149,118 @@ class DetailTimelineNextTest(unittest.TestCase):
         rec = _past_state(c)["tracked"][("ETH", 900, start)]
         self.assertEqual(rec["tokens"], {"UP": "nu", "DOWN": "nd"})
         self.assertIn("timeline", c.last_detail_keys)
+
+
+class EarlySellPnlTest(unittest.TestCase):
+    def _orders(self, sell_usdt="5.07", sell_shares="6"):
+        return [
+            {"side": "BUY", "status": "FILLED",
+             "marketTopicTitle": "NVIDIA Corporation Up or Down - "
+                                 "December 18, 12:00PM-12:15PM ET",
+             "marketTitle": "NVIDIA Corporation Up or Down",
+             "outcome": "Up", "marketTopicId": 111, "marketId": 222,
+             "filledUsdtAmount": "3", "filledShareQty": "6",
+             "createTime": 1797570000000},
+            {"side": "SELL", "status": "FILLED",
+             "marketTopicTitle": "NVIDIA Corporation Up or Down - "
+                                 "December 18, 12:00PM-12:15PM ET",
+             "marketTitle": "NVIDIA Corporation Up or Down",
+             "outcome": "Up", "marketTopicId": 111, "marketId": 222,
+             "filledUsdtAmount": sell_usdt,
+             "filledShareQty": sell_shares,
+             "terminalTime": 1797570600000},
+        ]
+
+    def test_fully_sold_missing_from_settled_is_added(self):
+        from decimal import Decimal
+        from binance_client import merge_sold_positions
+        from pnl import aggregate, history_rows
+        rows = merge_sold_positions([], self._orders())
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["pnl"], Decimal("2.07"))
+        self.assertEqual(rows[0]["cost"], Decimal("3"))
+        self.assertEqual(rows[0]["claim"], Decimal("5.07"))
+        self.assertTrue(rows[0]["sold"])
+        agg = aggregate(rows, "all", now_ms=1797571000000)
+        self.assertEqual(agg["total"], Decimal("2.07"))
+        self.assertEqual(agg["pairs"][0]["name"], "NVDA 15m")
+        hist = history_rows(rows, [], "all", "all",
+                            now_ms=1797571000000)
+        self.assertTrue(hist["rows"][0]["sold"])
+
+    def test_partial_sell_plus_settled_remainder_no_double(self):
+        from decimal import Decimal
+        from binance_client import merge_sold_positions, normalize_position
+        settled = [normalize_position({
+            "marketTopicTitle": "NVIDIA Corporation Up or Down - "
+                                "December 18, 12:00PM-12:15PM ET",
+            "marketTitle": "NVIDIA Corporation Up or Down",
+            "outcomeName": "Up", "marketTopicId": 111, "marketId": 222,
+            "totalCost": "3", "claimAmount": "3",
+            "realizedPnl": "0", "shares": "3",
+            "settledDate": 1797570900000})]
+        # Sold half for 2.535 (basis 1.5); remainder claim 3.
+        rows = merge_sold_positions(
+            settled, self._orders(sell_usdt="2.535", sell_shares="3"))
+        total_pnl = sum(r["pnl"] for r in rows)
+        total_cost = sum(r["cost"] for r in rows)
+        total_claim = sum(r["claim"] for r in rows)
+        self.assertEqual(total_pnl, Decimal("2.535"))
+        self.assertEqual(total_cost, Decimal("3"))
+        self.assertEqual(total_claim, Decimal("5.535"))
+
+    def test_settled_already_including_sell_not_doubled(self):
+        from decimal import Decimal
+        from binance_client import merge_sold_positions, normalize_position
+        settled = [normalize_position({
+            "marketTopicTitle": "NVIDIA Corporation Up or Down - "
+                                "December 18, 12:00PM-12:15PM ET",
+            "outcomeName": "Up", "marketTopicId": 111, "marketId": 222,
+            "totalCost": "3", "claimAmount": "0",
+            "realizedPnl": "2.07", "settledDate": 1797570900000})]
+        rows = merge_sold_positions(settled, self._orders())
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["pnl"], Decimal("2.07"))
+
+    def test_fully_sold_settled_loss_replaced(self):
+        from decimal import Decimal
+        from binance_client import merge_sold_positions, normalize_position
+        settled = [normalize_position({
+            "marketTopicTitle": "NVIDIA Corporation Up or Down - "
+                                "December 18, 12:00PM-12:15PM ET",
+            "outcomeName": "Up", "marketTopicId": 111, "marketId": 222,
+            "totalCost": "3", "claimAmount": "0",
+            "realizedPnl": "-3", "settledDate": 1797570900000})]
+        rows = merge_sold_positions(settled, self._orders())
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["pnl"], Decimal("2.07"))
+
+    def test_client_merges_and_falls_back(self):
+        from decimal import Decimal
+        from binance_client import BinancePredictionClient
+        c = BinancePredictionClient.__new__(BinancePredictionClient)
+        c._wallet_address = "0xabc"
+        calls = []
+
+        def fake(path, params=None):
+            calls.append(path)
+            if "settled-history" in path:
+                return {"totalCount": 0, "positions": []}
+            return {"total": 2, "orders": self._orders()}
+        c._signed_get = fake
+        rows = c.settled_positions()
+        self.assertEqual(rows[0]["pnl"], Decimal("2.07"))
+        self.assertTrue(any("order/history" in p for p in calls))
+
+        def boom(path, params=None):
+            if "settled-history" in path:
+                return {"totalCount": 1, "positions": [{
+                    "marketTopicTitle": "Bitcoin Up or Down",
+                    "outcomeName": "Up", "totalCost": "1",
+                    "claimAmount": "2", "realizedPnl": "1",
+                    "settledDate": 1797570900000}]}
+            raise RuntimeError("order history down")
+        c._signed_get = boom
+        rows = c.settled_positions()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["pnl"], Decimal("1"))

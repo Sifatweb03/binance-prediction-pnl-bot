@@ -522,7 +522,7 @@ def match_bot_positions(positions, bot_rounds):
             expected = finished - tf * (len(fills) - 1 - fi)
             best, best_score = None, None
             for i, p in enumerate(positions):
-                if i in used or names[i] != want_name:
+                if i in used or names[i] != want_name or p.get("sold"):
                     continue
                 if _outcome_label(p.get("outcome")) != \
                         _outcome_label(rnd.get("direction")):
@@ -583,6 +583,7 @@ def history_rows(positions, bot_rounds, range_key="1d", filter_key="all",
             "bot_pair": m["bot_pair"] if m else None,
             "step": m["step"] if m else None,
             "mode": "live" if m else None,
+            "sold": bool(p.get("sold")),
         })
     if filter_key in ("all", "bot"):
         for rnd in bot_rounds or []:

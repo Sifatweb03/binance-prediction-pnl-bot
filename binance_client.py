@@ -20,9 +20,14 @@ Verified from Binance public docs / official connector references (2026-12-17):
 UNVERIFIED (flagged, handled defensively):
 - Exact field names inside wallet/list response `wallets[]`
   (we accept walletAddress / address / wallet_address).
-- Whether settled-history includes profit from positions sold BEFORE
-  settlement. If Binance only lists resolved positions, early-sell
-  profit may be missing. First live run must be compared with the app.
+- Settled-history misses positions sold BEFORE settlement (confirmed
+  live 2026-12-18: NVDA bought $3, sold $5.07, +$2.07 absent).
+  Early-sell PnL is therefore rebuilt from order/history
+  (GET .../order/history; orders[] carry side, outcome,
+  filledUsdtAmount, filledShareQty, marketTopicId, marketId,
+  createTime/terminalTime) and merged without double-counting
+  settled rows. filledUsdtAmount is treated as net cash in/out
+  (app showed sold-bought = total PnL exactly).
 - startDate/endDate format: assumed yyyy-MM-dd (same as transfer/list).
   We therefore fetch without date params and filter locally by
   settledDate, so a wrong date format cannot break totals.
@@ -108,7 +113,13 @@ class BinancePredictionClient:
         )
 
     def settled_positions(self, max_pages=50):
-        """All settled positions, paged 100 at a time."""
+        """Settled positions + early-sell positions, paged 100 at a time.
+
+        Settled-history alone misses profit from positions sold before
+        settlement, so filled SELL orders from order/history are merged
+        in (see merge_sold_positions). If order/history fails, settled
+        rows alone are returned rather than breaking PnL entirely.
+        """
         wallet = self.wallet_address()
         out, offset = [], 0
         for _ in range(max_pages):
@@ -127,7 +138,35 @@ class BinancePredictionClient:
             offset += len(positions)
             if not positions or (total is not None and offset >= int(total)):
                 break
-        return [normalize_position(p) for p in out]
+        settled = [normalize_position(p) for p in out]
+        try:
+            orders = self._order_history_all(wallet, max_pages=max_pages)
+        except Exception as e:  # keep settled PnL working
+            self.last_sold_error = str(e)[:200]
+            return settled
+        self.last_sold_error = None
+        return merge_sold_positions(settled, orders)
+
+    def _order_history_all(self, wallet, max_pages=50):
+        out, offset = [], 0
+        for _ in range(max_pages):
+            data = self._signed_get(
+                "/sapi/v1/w3w/wallet/prediction/order/history",
+                {"walletAddress": wallet, "offset": offset, "limit": 100},
+            )
+            orders, total = [], None
+            if isinstance(data, dict):
+                orders = data.get("orders") or data.get("data") or []
+                total = data.get("total")
+                if total is None:
+                    total = data.get("totalCount")
+            elif isinstance(data, list):
+                orders = data
+            out.extend(orders)
+            offset += len(orders)
+            if not orders or (total is not None and offset >= int(total)):
+                break
+        return out
 
 
 def normalize_position(p):
@@ -143,13 +182,169 @@ def normalize_position(p):
     return {
         "title": str(title),
         "market_title": str(p.get("marketTitle") or ""),
-        "outcome": str(p.get("outcomeName") or p.get("finalOutcome") or ""),
+        "outcome": str(p.get("outcomeName") or p.get("outcome")
+                       or p.get("finalOutcome") or ""),
         "pnl": _dec(pnl_raw),
         "cost": _dec(p.get("totalCost")),
         "claim": _dec(p.get("claimAmount")),
         "is_winner": bool(p.get("isWinner")),
-        "settled_ms": int(settled) if str(settled).isdigit() else 0,
+        "settled_ms": _time_ms(settled),
+        "shares": _amount_dec(p.get("shares")),
+        "market_topic_id": str(p.get("marketTopicId") or ""),
+        "market_id": str(p.get("marketId") or ""),
+        "sold": False,
     }
+
+
+def _amount_dec(value):
+    """Decimal amount; wei-scale values (>1e9) are scaled down."""
+    v = _dec(value)
+    if abs(v) > Decimal("1000000000"):
+        v = v / Decimal(10 ** 18)
+    return v
+
+
+def _time_ms(value):
+    if value in (None, ""):
+        return 0
+    s = str(value).strip()
+    if s.replace(".", "", 1).isdigit():
+        n = float(s)
+        if n < 10_000_000_000:  # seconds
+            n *= 1000
+        return int(n)
+    try:
+        from datetime import datetime
+        return int(datetime.fromisoformat(
+            s.replace("Z", "+00:00")).timestamp() * 1000)
+    except ValueError:
+        return 0
+
+
+_BAD_ORDER_STATUS = ("CANCEL", "REJECT", "FAIL", "EXPIRE",
+                     "OPEN", "PENDING", "NEW")
+
+
+def _order_key(title, market_title, outcome, topic_id, market_id):
+    if topic_id or market_id:
+        return ("id", str(topic_id), str(market_id),
+                str(outcome or "").strip().lower())
+    return ("title", str(title or "").strip().lower(),
+            str(market_title or "").strip().lower(),
+            str(outcome or "").strip().lower())
+
+
+def merge_sold_positions(settled, orders):
+    """Add early-sell PnL from order/history to settled positions.
+
+    Orders are grouped by market+outcome. Sold shares get a
+    proportional cost basis from filled BUY orders; sold PnL =
+    proceeds - cost basis. Double-count guards:
+    - settled row already includes sell proceeds in its PnL -> skip;
+    - fully sold but a settled row still books the whole cost as a
+      loss (claim ~0) -> replace that row with the sold result;
+    - partial sell + settled remainder -> settled cost is reduced
+      to the remainder basis when it still carries the full buy
+      cost, and the sold portion is added as its own row.
+    """
+    groups = {}
+    for o in orders or []:
+        if not isinstance(o, dict):
+            continue
+        status = str(o.get("status") or o.get("orderStatus") or "").upper()
+        if any(b in status for b in _BAD_ORDER_STATUS):
+            continue
+        side = str(o.get("side") or o.get("tradeSide") or "").upper()
+        if side not in ("BUY", "SELL"):
+            continue
+        usdt = _amount_dec(o.get("filledUsdtAmount")
+                           or o.get("filledAmount")
+                           or o.get("amount"))
+        shares = _amount_dec(o.get("filledShareQty")
+                             or o.get("filledShares")
+                             or o.get("shareQty"))
+        if usdt <= 0:
+            continue
+        title = (o.get("marketTopicTitle") or o.get("marketTitle")
+                 or o.get("title") or "Unknown market")
+        market_title = str(o.get("marketTitle") or "")
+        outcome = str(o.get("outcome") or o.get("outcomeName") or "")
+        key = _order_key(title, market_title, outcome,
+                         o.get("marketTopicId"), o.get("marketId"))
+        g = groups.setdefault(key, {
+            "title": str(title), "market_title": market_title,
+            "outcome": outcome, "buy_cost": Decimal(0),
+            "buy_shares": Decimal(0), "sell_proceeds": Decimal(0),
+            "sell_shares": Decimal(0), "sell_ms": 0,
+            "market_topic_id": str(o.get("marketTopicId") or ""),
+            "market_id": str(o.get("marketId") or ""),
+        })
+        if side == "BUY":
+            g["buy_cost"] += usdt
+            g["buy_shares"] += shares
+        else:
+            g["sell_proceeds"] += usdt
+            g["sell_shares"] += shares
+            g["sell_ms"] = max(g["sell_ms"], _time_ms(
+                o.get("terminalTime") or o.get("modifyTime")
+                or o.get("createTime") or o.get("createdTime")))
+    result = [dict(p) for p in settled]
+    tol = Decimal("0.02")
+    for key, g in groups.items():
+        if g["sell_proceeds"] <= 0 or g["buy_cost"] <= 0:
+            continue
+        if g["buy_shares"] > 0 and g["sell_shares"] > 0:
+            frac = min(g["sell_shares"] / g["buy_shares"], Decimal(1))
+        else:
+            frac = Decimal(1)
+        basis = g["buy_cost"] * frac
+        sold_pnl = g["sell_proceeds"] - basis
+        match_idx = None
+        for i, p in enumerate(result):
+            if p.get("sold"):
+                continue
+            pk = _order_key(p.get("title"), p.get("market_title"),
+                            p.get("outcome"),
+                            p.get("market_topic_id"),
+                            p.get("market_id"))
+            # ID keys must agree on whichever IDs both sides carry;
+            # title keys must match exactly.
+            if key[0] == "id" and pk[0] == "id":
+                ids_ok = all(not a or not b or a == b
+                              for a, b in zip(key[1:3], pk[1:3]))
+                if ids_ok and key[3] == pk[3] and (key[1] or key[2]):
+                    match_idx = i
+                    break
+            elif pk == key:
+                match_idx = i
+                break
+        sold_row = {
+            "title": g["title"], "market_title": g["market_title"],
+            "outcome": g["outcome"], "pnl": sold_pnl, "cost": basis,
+            "claim": g["sell_proceeds"],
+            "is_winner": sold_pnl > 0, "settled_ms": g["sell_ms"],
+            "shares": g["sell_shares"],
+            "market_topic_id": g["market_topic_id"],
+            "market_id": g["market_id"], "sold": True,
+        }
+        if match_idx is None:
+            result.append(sold_row)
+            continue
+        p = result[match_idx]
+        total_pnl = g["sell_proceeds"] + p["claim"] - g["buy_cost"]
+        if abs(p["pnl"] - total_pnl) <= tol:
+            continue  # settled PnL already includes the sell
+        if frac >= Decimal("0.999") and p["claim"] <= tol:
+            result[match_idx] = sold_row  # sold out; settled loss bogus
+            continue
+        # Partial sell: if settled cost still carries the full buy
+        # cost, trim it to the remainder basis so total cost is the
+        # buy cost once, not buy + sold basis.
+        if abs(p["cost"] - g["buy_cost"]) <= tol and frac < 1:
+            p["cost"] = g["buy_cost"] - basis
+            p["pnl"] = p["claim"] - p["cost"]
+        result.append(sold_row)
+    return result
 
 
 # ---------------------------------------------------------------------------
