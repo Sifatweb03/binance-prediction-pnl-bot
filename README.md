@@ -30,8 +30,11 @@ Bot errors (feed, API, market matching, quote, order, tick loop,
 daily report, Telegram poll) are NOT sent to Telegram. They are
 recorded (sanitized, deduped, timestamped) and exposed read-only
 at `GET /healthz` with uptime, mode, pairs ON, last tick, feed
-source and `last_advance`/`advance_by_pair` (pair, certainty
-payout/price, source, decision) — no secrets, balances, PnL,
+source, `last_advance`/`advance_by_pair` (pair, certainty
+payout/price, source, decision), `tick_duration_ms`/`tick_max_ms`,
+`past_markets` tracked/settled counts and `last_market_debug`
+(sanitized structured candidate fields on market no-match) — no
+secrets, balances, PnL,
 stakes or user ids. Muse's
 error-watch cron fetches /healthz and fixes the bot. Trade
 entry/result notifications are unchanged. Normal band UNFILLED
@@ -151,9 +154,17 @@ normal entry-ই হবে। Advance place হলে normal trigger duplicate
 candle উল্টে গেলে (flip) trade cancel হয় না — ledger/notification-এ
 note থাকে, round চলতে থাকে।
 **Candle colour / Past Markets:** candle-এর রঙ আসল open price দিয়ে
-হিসাব হয়। Binance **Past Markets**-এর settled result API-তে পাওয়া
-গেলে সেটাই authoritative (spot-এর রঙ override করে); না পেলে
-spot/Yahoo fallback — status-এ `feed_source` দেখায় কোনটা চলছে।
+হিসাব হয়। Binance **Past Markets** result শুধু `market/detail`-এ
+আসে (`outcomes[].winner`, resolved-এর পর) — bot চলতি + পরের
+candle-এর market topic id আগেই মনে রাখে, candle close-এর পর
+detail পড়ে winner নেয়, cache করে, delay হলে retry করে। সেটাই
+authoritative (spot-এর রঙ override করে, দেরিতে এলে run counting
+re-sync হয়, duplicate signal হয় না); না পেলে spot/Yahoo fallback
+— status-এ `feed_source` দেখায় কোনটা চলছে।
+**Market matching:** structured field আগে (symbol, outcomes,
+start/end epoch, duration, status, topic/market id), title শুধু
+fallback। Next-candle market আগেই prefetch/cache হয়, tick 5s
+(entry quote check আগের মতোই ~10s throttle)।
 Restart/Start/pair ON-এর পর history শুধু sync হয়, পুরনো candle
 দিয়ে signal fire হয় না — নতুন candle close হলেই কেবল signal।
 **Feed resilience (2026-12-18):** candle native interval-এ আসে

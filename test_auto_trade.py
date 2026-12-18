@@ -2623,3 +2623,355 @@ class GzipResponsiveSanityRetryTest(unittest.TestCase):
         self.assertEqual(calls[1], True)  # fresh re-search
         self.assertEqual(t.active["ETH"]["state"], "awaiting_settle")
         t.stop()
+
+
+class PastDetailFeedTest(unittest.TestCase):
+    """Past Markets via market/detail winner (2026-12-18).
+
+    List/search never carries the winner; bot must remember the
+    OPEN candle topic id, then read outcomes[].winner from detail
+    after close, cache it, retry on resolution delay.
+    """
+
+    END = 1797527700000  # 2026-12-17T17:15:00Z
+    START = END - TF
+
+    def _client(self, detail_seq):
+        from binance_client import BinancePredictionClient
+        c = BinancePredictionClient.__new__(BinancePredictionClient)
+        title = ("Ethereum Up or Down - December 17, "
+                 "12:00PM-12:15PM ET")
+        topics = [{"marketTopicId": "topic-eth15",
+                   "marketTopicTitle": title,
+                   "markets": [{"marketId": "m-eth15",
+                                "title": title,
+                                "tradingStatus": "OPEN",
+                                "symbol": "ETHUSDT",
+                                "startTime": self.START,
+                                "endTime": self.END,
+                                "outcomes": [
+                                    {"name": "Up", "tokenId": "u"},
+                                    {"name": "Down",
+                                     "tokenId": "d"}]}]}]
+        c._market_topics = lambda asset: topics
+        seq = list(detail_seq)
+        calls = []
+
+        def signed_get(path, params=None):
+            calls.append((path, dict(params or {})))
+            return seq.pop(0) if len(seq) > 1 else seq[0]
+        c._signed_get = signed_get
+        c._detail_calls = calls
+        return c
+
+    def _detail(self, winner=None, status="RESOLVED"):
+        outcomes = [{"name": "Up", "tokenId": "u"},
+                    {"name": "Down", "tokenId": "d"}]
+        if winner:
+            for o in outcomes:
+                o["winner"] = (o["name"] == winner)
+        return {"marketTopicId": "topic-eth15",
+                "markets": [{"marketId": "m-eth15",
+                             "title": "Ethereum Up or Down",
+                             "status": status,
+                             "symbol": "ETHUSDT",
+                             "startTime": self.START,
+                             "endTime": self.END,
+                             "outcomes": outcomes}]}
+
+    def test_track_then_detail_winner_cached(self):
+        from auto_trade import PAIRS
+        c = self._client([self._detail(winner="Down")])
+        # Before close: discovery remembers topic, no detail yet.
+        out = c.past_candles(PAIRS["ETH"], self.END - 60_000)
+        self.assertEqual(out, [])
+        self.assertEqual(c._detail_calls, [])
+        state = c._past_markets_state
+        self.assertIn(("ETH", 900, self.START), state["tracked"])
+        # After close: detail winner Down -> red authoritative.
+        out = c.past_candles(PAIRS["ETH"], self.END + 5_000)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["colour"], "red")
+        self.assertEqual(out[0]["source"], "binance-past")
+        self.assertEqual(len(c._detail_calls), 1)
+        self.assertEqual(c._detail_calls[0][1]["marketTopicId"],
+                         "topic-eth15")
+        # Cached: no second detail fetch.
+        out2 = c.past_candles(PAIRS["ETH"], self.END + 30_000)
+        self.assertEqual(out2, out)
+        self.assertEqual(len(c._detail_calls), 1)
+
+    def test_detail_delay_retries_throttled_then_winner(self):
+        from auto_trade import PAIRS
+        c = self._client([self._detail(winner=None, status="OPEN"),
+                          self._detail(winner="Up")])
+        c.past_candles(PAIRS["ETH"], self.END - 60_000)
+        out = c.past_candles(PAIRS["ETH"], self.END + 5_000)
+        self.assertEqual(out, [])  # not resolved yet: spot fallback
+        self.assertEqual(len(c._detail_calls), 1)
+        # Throttled: immediate re-check does not refetch detail.
+        c.past_candles(PAIRS["ETH"], self.END + 10_000)
+        self.assertEqual(len(c._detail_calls), 1)
+        # After retry interval: winner arrives.
+        out = c.past_candles(PAIRS["ETH"], self.END + 25_000)
+        self.assertEqual(out[0]["colour"], "green")
+        self.assertEqual(len(c._detail_calls), 2)
+
+    def test_price_alone_is_not_a_winner(self):
+        from binance_client import detail_winner_candle
+        from auto_trade import PAIRS
+        rows = [{"markets": [{"title": "Ethereum Up or Down",
+                              "symbol": "ETHUSDT",
+                              "startTime": self.START,
+                              "endTime": self.END,
+                              "outcomes": [
+                                  {"name": "Up", "price": 0.995},
+                                  {"name": "Down",
+                                   "price": 0.005}]}]}]
+        self.assertIsNone(detail_winner_candle(
+            rows, PAIRS["ETH"], self.START))
+
+    def test_engine_correction_resync_no_duplicate(self):
+        # Spot fed green+red (no signal); Past Markets corrects the
+        # latest candle to green -> run completes, one round only.
+        t = make_trader()
+        t.set_pairs({"BTC15": True})
+        t.start_paper()
+        base = 1_700_000_100_000 - (1_700_000_100_000 % TF)
+        spot = [candle(base, "green"), candle(base + TF, "red")]
+        t.tick(base + 2 * TF + 60_000,
+               candles_by_pair={"BTC15": spot})
+        self.assertNotIn("BTC15", t.active)
+        corrected = [candle(base, "green"),
+                     dict(candle(base + TF, "green"),
+                          source="binance-past")]
+        t.tick(base + 2 * TF + 120_000,
+               candles_by_pair={"BTC15": corrected})
+        self.assertIn("BTC15", t.active)
+        self.assertEqual(t.active["BTC15"]["direction"], "DOWN")
+        # Repeat tick: no duplicate round/fill.
+        t.tick(base + 2 * TF + 180_000,
+               candles_by_pair={"BTC15": corrected})
+        self.assertEqual(len(t.active["BTC15"]["fills"]), 1)
+        self.assertEqual(t.rounds, [])
+        t.stop()
+
+
+class StructuredMatchingTest(unittest.TestCase):
+    """Market recognition: structured fields first, title fallback."""
+
+    END = 1797527700000
+
+    def _topic(self, **market_kw):
+        m = {"outcomes": [{"name": "Up", "tokenId": "u"},
+                          {"name": "Down", "tokenId": "d"}]}
+        m.update(market_kw)
+        return {"marketTopicId": "tid-1", "markets": [m]}
+
+    def test_structured_only_no_title_no_status(self):
+        from binance_client import find_market_candidates
+        from auto_trade import PAIRS
+        topic = self._topic(symbol="ETHUSDT", marketId="m1",
+                            startTime=self.END - TF,
+                            endTime=self.END, interval="15m")
+        cands, dbg = find_market_candidates(
+            [topic], PAIRS["ETH"], "DOWN", self.END)
+        self.assertEqual(len(cands), 1, dbg)
+        self.assertEqual(cands[0][2], "d")
+        self.assertEqual(dbg["candidates"][0]["topic_id"], "tid-1")
+        self.assertEqual(dbg["candidates"][0]["window_source"],
+                         "structured")
+        self.assertEqual(dbg["candidates"][0]["duration_sec"], 900)
+
+    def test_structured_symbol_overrides_misleading_title(self):
+        from binance_client import find_market_candidates
+        from auto_trade import PAIRS
+        topic = self._topic(
+            title="Bitcoin Up or Down - December 17, "
+                  "12:00PM-12:15PM ET",
+            symbol="SOLUSDT", tradingStatus="OPEN",
+            startTime=self.END - TF, endTime=self.END)
+        cands, _ = find_market_candidates(
+            [topic], PAIRS["BTC15"], "UP", self.END)
+        self.assertEqual(cands, [])
+
+    def test_status_aliases_and_resolved_rejected(self):
+        from binance_client import find_market_candidates
+        from auto_trade import PAIRS
+        for status, want in (("TRADING", 1), ("OPEN", 1),
+                             ("RESOLVED", 0), ("CLOSED", 0)):
+            topic = self._topic(symbol="BTCUSDT", status=status,
+                                startTime=self.END - TF,
+                                endTime=self.END)
+            cands, _ = find_market_candidates(
+                [topic], PAIRS["BTC15"], "UP", self.END)
+            self.assertEqual(len(cands), want, status)
+
+    def test_5m_15m_1h_separation_same_end(self):
+        from binance_client import find_market_candidates
+        from auto_trade import PAIRS
+        topics = []
+        for tf_sec, token in ((300, "5m"), (900, "15m"),
+                              (3600, "1h")):
+            topics.append({"marketTopicId": f"t-{token}",
+                           "markets": [{
+                               "symbol": "BTCUSDT",
+                               "tradingStatus": "OPEN",
+                               "duration": tf_sec,
+                               # Listing start early for all: end +
+                               # structured duration must separate.
+                               "startTime": self.END - 7200_000,
+                               "endTime": self.END,
+                               "outcomes": [
+                                   {"name": "Up", "tokenId": token},
+                                   {"name": "Down",
+                                    "tokenId": token + "-d"}]}]})
+        for pair, token in (("BTC5M7", "5m"), ("BTC15", "15m"),
+                            ("BTC1H6", "1h")):
+            cands, dbg = find_market_candidates(
+                topics, PAIRS[pair], "UP", self.END)
+            self.assertEqual(len(cands), 1, (pair, dbg))
+            self.assertEqual(cands[0][2], token)
+
+    def test_n_variants_share_market_distinct_pairs(self):
+        # Same market serves N variants; pairs stay distinct in
+        # the engine (separate machines/guards).
+        from binance_client import find_market_candidates
+        from auto_trade import PAIRS
+        topic = self._topic(symbol="ETHUSDT",
+                            tradingStatus="OPEN",
+                            startTime=self.END - TF,
+                            endTime=self.END)
+        for pair in ("ETH", "ETH3", "ETH5"):
+            cands, _ = find_market_candidates(
+                [topic], PAIRS[pair], "UP", self.END)
+            self.assertEqual(len(cands), 1, pair)
+            self.assertEqual(cands[0][2], "u")
+
+    def test_nvda_structured_and_title(self):
+        from binance_client import find_market_candidates
+        from auto_trade import PAIRS
+        structured = self._topic(symbol="NVDA",
+                                 tradingStatus="OPEN",
+                                 startTime=self.END - TF,
+                                 endTime=self.END)
+        cands, _ = find_market_candidates(
+            [structured], PAIRS["NVDA15"], "UP", self.END)
+        self.assertEqual(len(cands), 1)
+        titled = {"marketTopicId": "t-nvda", "markets": [{
+            "title": "NVIDIA Corporation Up or Down - "
+                     "December 17, 12:00PM-12:15PM ET",
+            "tradingStatus": "OPEN",
+            "outcomes": [{"name": "Up", "tokenId": "u"},
+                         {"name": "Down", "tokenId": "d"}]}]}
+        cands, _ = find_market_candidates(
+            [titled], PAIRS["NVDA15"], "DOWN", self.END)
+        self.assertEqual(len(cands), 1)
+
+    def test_no_match_debug_sanitized_in_health(self):
+        from binance_client import BinancePredictionClient
+        c = BinancePredictionClient.__new__(BinancePredictionClient)
+        topic = self._topic(symbol="ETHUSDT", marketId="m-eth",
+                            tradingStatus="OPEN",
+                            startTime=self.END - 2 * TF,
+                            endTime=self.END - TF)
+        c._market_topics = lambda asset: [topic]
+        c._wallet_info = lambda: {"walletAddress": "0xabc",
+                                  "walletId": "1"}
+        q = c.quote_for("ETH", "DOWN", 1, self.END,
+                        now_ms=self.END - 60_000)
+        self.assertIsNone(q)
+        dbg = c.last_market_debug
+        self.assertEqual(dbg["candidates"][0]["topic_id"], "tid-1")
+        self.assertEqual(dbg["candidates"][0]["market_id"], "m-eth")
+        self.assertEqual(dbg["candidates"][0]["end_ms"],
+                         self.END - TF)
+        self.assertNotIn("tokenId", str(dbg))
+
+
+class AdvanceFailureModesTest(unittest.TestCase):
+    """Advance audit: -9000, window mismatch, sanity reject,
+    no-liquidity integration, step2 normal after advance."""
+
+    def setUp(self):
+        os.environ["PAPER_USE_QUOTES"] = "1"
+
+    def tearDown(self):
+        os.environ.pop("PAPER_USE_QUOTES", None)
+
+    def test_no_liquidity_certainty_fires_advance(self):
+        class Client(_AdvanceQuoteClient):
+            def certainty_payout(self, pair, direction, stake,
+                                 end_ms):
+                return {"payout": 1.005, "price": None,
+                        "source": "no-liquidity"}
+        client = Client(next_payout=2.10)
+        t = make_trader(live_client_factory=lambda: client)
+        helper = AdvanceEntryTest()
+        entry = helper.find_entry("BTC15", TF, lambda p: True)
+        helper.drive_advance(t, entry)
+        self.assertIn("BTC15", t.active)
+        self.assertTrue(t.active["BTC15"]["advance"])
+        self.assertEqual(t.last_advance["source"], "no-liquidity")
+        self.assertEqual(t.last_advance["decision"], "fired")
+        t.stop()
+
+    def test_advance_sanity_reject_retries_then_fills(self):
+        # Next-candle quote sanity-rejected (None + reason) on
+        # first tick; retry before candle start fills. Certainty
+        # quoted once only.
+        client = _AdvanceQuoteClient(same_payout=1.0096,
+                                     next_payout=None)
+        client.last_market_reason = (
+            "quote sanity rejected payout 29.04x "
+            "(wrong/expired market suspected); no order")
+        t = make_trader(live_client_factory=lambda: client)
+        helper = AdvanceEntryTest()
+        entry = helper.find_entry("BTC15", TF, lambda p: True)
+        closed = helper.drive_advance(t, entry)
+        self.assertNotIn("BTC15", t.active)
+        self.assertEqual(t.last_advance["decision"],
+                         "entry_skipped")
+        client.next_payout = 2.10
+        current = {"start_ms": entry - TF, "open_px": 100.0,
+                   "close_px": 100.3}
+        t.tick(entry - 20_000, candles_by_pair={"BTC15": closed},
+               current_by_pair={"BTC15": current})
+        self.assertIn("BTC15", t.active)
+        self.assertTrue(t.active["BTC15"]["advance"])
+        certainty_calls = [c for c in client.calls if c[3]]
+        self.assertEqual(len(certainty_calls), 1)
+        t.stop()
+
+    def test_certainty_window_mismatch_no_advance(self):
+        # Current-candle market window does not match (wrong
+        # candle listed): certainty returns None, no advance,
+        # structured debug recorded.
+        from binance_client import BinancePredictionClient
+        c = BinancePredictionClient.__new__(BinancePredictionClient)
+        end = 1797527700000
+        topic = {"marketTopicId": "t-wrong", "markets": [{
+            "symbol": "ETHUSDT", "tradingStatus": "OPEN",
+            "startTime": end - 2 * TF, "endTime": end - TF,
+            "outcomes": [{"name": "Up", "tokenId": "u",
+                          "price": 0.995},
+                         {"name": "Down", "tokenId": "d"}]}]}
+        c._market_topics = lambda asset: [topic]
+        c._wallet_info = lambda: {"walletAddress": "0xabc",
+                                  "walletId": "1"}
+        cert = c.certainty_payout("ETH", "UP", 1, end,
+                                  now_ms=end - 30_000)
+        self.assertIsNone(cert)
+        self.assertEqual(
+            c.last_market_debug["candidates"][0]["topic_id"],
+            "t-wrong")
+
+    def test_tick_duration_in_health(self):
+        t = make_trader(demo=True)
+        t.tick(1_700_000_100_000, candles_by_pair={})
+        h = t.health()
+        self.assertIsNotNone(h["tick_duration_ms"])
+        self.assertIsNotNone(h["tick_max_ms"])
+        self.assertIn("past_markets", h)
+        self.assertIn("last_market_debug", h)
+        t.stop()

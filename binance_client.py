@@ -547,18 +547,34 @@ def parse_title_window(title, candle_end_ms):
     return windows[0] if windows else (None, None)
 
 
+_END_KEYS = ("endTime", "endDate", "closeTime", "expiryTime",
+             "expirationTime", "endTimestamp", "resolveTime",
+             "tradingEndTime", "marketEndTime", "settlementTime",
+             "end_time", "end_date", "close_time", "expiry_time",
+             "expiration_time", "trading_end_time",
+             "market_end_time", "settlement_time", "end")
+_START_KEYS = ("startTime", "startDate", "openTime",
+               "startTimestamp", "tradingStartTime",
+               "marketStartTime", "start_time", "start_date",
+               "open_time", "trading_start_time",
+               "market_start_time", "start")
+
+
+def _structured_window(topic, market):
+    """(start_ms, end_ms) from structured epoch/ISO fields only.
+
+    Either side may be None. This is the PRIMARY window source;
+    title parsing is fallback only (market recognition audit
+    2026-12-18: title formats kept breaking matching).
+    """
+    return (_field_ms(topic, market, _START_KEYS),
+            _field_ms(topic, market, _END_KEYS))
+
+
 def _window_candidates(topic, market, title, candle_end_ms):
-    """Plausible (start, end) windows: epoch/ISO fields first,
-    else every title interpretation (bare titles: UTC + ET)."""
-    end = _field_ms(topic, market,
-                    ("endTime", "endDate", "closeTime", "expiryTime",
-                     "expirationTime", "endTimestamp", "resolveTime",
-                     "end_time", "end_date", "close_time",
-                     "expiry_time", "expiration_time", "end"))
-    start = _field_ms(topic, market,
-                      ("startTime", "startDate", "openTime",
-                       "startTimestamp", "start_time", "start_date",
-                       "open_time", "start"))
+    """Plausible (start, end) windows: structured fields first,
+    title only to fill a missing side / when no fields at all."""
+    start, end = _structured_window(topic, market)
     if end is not None or start is not None:
         if end is None or start is None:
             for t_start, t_end in parse_title_windows(
@@ -570,6 +586,126 @@ def _window_candidates(topic, market, title, candle_end_ms):
     return parse_title_windows(title, candle_end_ms)
 
 
+def _structured_duration_sec(topic, market):
+    """Candle duration from structured interval fields, or None.
+
+    Accepts 900 / 900000 (sec/ms), "15m", "15min", "1h", "900s".
+    """
+    for src in (market, topic):
+        if not isinstance(src, dict):
+            continue
+        for key in ("durationSec", "durationSeconds", "duration",
+                    "interval", "timeframe", "timeFrame", "period",
+                    "candleInterval", "marketDuration"):
+            v = src.get(key)
+            if v is None:
+                continue
+            if isinstance(v, (int, float)) and v > 0:
+                return int(v / 1000) if v >= 60_000 else int(v)
+            m = _re.fullmatch(r"\s*(\d+)\s*(s|sec|m|min|h|hr)?\s*",
+                              str(v).lower())
+            if m:
+                n = int(m.group(1))
+                unit = m.group(2) or "s"
+                if unit in ("m", "min"):
+                    return n * 60
+                if unit in ("h", "hr"):
+                    return n * 3600
+                return n // 1000 if n >= 60_000 else n
+    return None
+
+
+def _market_id(topic, market):
+    for src in (market, topic):
+        if isinstance(src, dict):
+            for key in ("marketId", "id", "market_id"):
+                if src.get(key):
+                    return str(src[key])
+    return None
+
+
+def _status_of(topic, market):
+    """Trading status from any structured alias, upper or ''."""
+    for src in (market, topic):
+        if not isinstance(src, dict):
+            continue
+        for key in ("tradingStatus", "trading_status",
+                    "marketStatus", "status", "state"):
+            v = src.get(key)
+            if v:
+                return str(v).strip().upper()
+    return ""
+
+
+_OPEN_STATUSES = ("OPEN", "TRADING", "ACTIVE", "LIVE", "STARTED")
+
+
+def _asset_matches(topic, market, cfg, title_low):
+    """Asset from structured symbol fields first, title fallback."""
+    names = tuple(cfg["title_names"]) + (cfg["asset"].lower(),)
+    for src in (market, topic):
+        if not isinstance(src, dict):
+            continue
+        for key in ("symbol", "asset", "baseAsset", "underlying",
+                    "underlyingAsset", "ticker", "coin",
+                    "assetSymbol"):
+            v = str(src.get(key) or "").strip().lower()
+            if not v:
+                continue
+            # BTCUSDT / BTC/USDT / bitcoin -> asset match; a
+            # structured symbol for ANOTHER asset rejects outright
+            # (title must not override structured identity).
+            base = _re.split(r"[^a-z]", v)[0]
+            if base in names or v in names or \
+                    any(v.startswith(n) for n in names):
+                return True
+            return False
+    return any(_re.search(rf"\b{_re.escape(name)}\b", title_low)
+               for name in cfg["title_names"])
+
+
+def _is_updown(topic, market, title_low):
+    """Up/Down market: structured outcomes first, title fallback."""
+    for src in (market, topic):
+        if not isinstance(src, dict):
+            continue
+        outcomes = src.get("outcomes") or src.get("outcomeList") \
+            or []
+        names = set()
+        for o in outcomes:
+            if isinstance(o, dict):
+                name = str(o.get("name") or o.get("outcomeName")
+                           or o.get("title") or o.get("label")
+                           or "").strip().lower()
+                if name:
+                    names.add(name.split()[0])
+        if names:
+            return "up" in names and "down" in names
+    return "up or down" in title_low or "up/down" in title_low
+
+
+def _candidate_debug(topic, market, cfg, title):
+    """Sanitized structured fields for /healthz no-match diagnosis.
+
+    IDs/status/window only — no tokens, no secrets, title clipped.
+    """
+    start, end = _structured_window(topic, market)
+    clean = _re.sub(r"https?://\S+", "[url]", title)
+    clean = _re.sub(r"\b[A-Za-z0-9+/=_-]{32,}\b", "[redacted]",
+                    clean)
+    return {
+        "topic_id": (_topic_id(topic) or "")[:32] or None,
+        "market_id": (_market_id(topic, market) or "")[:32] or None,
+        "status": _status_of(topic, market) or None,
+        "start_ms": start, "end_ms": end,
+        "window_source": "structured" if (start or end) else "title",
+        "duration_sec": _structured_duration_sec(topic, market),
+        "symbol": str(market.get("symbol") or topic.get("symbol")
+                      or "")[:16] or None,
+        "title": clean[:64],
+    }
+
+
 def _window_of(topic, market, title, candle_end_ms):
     windows = _window_candidates(topic, market, title, candle_end_ms)
     if not windows:
@@ -579,6 +715,9 @@ def _window_of(topic, market, title, candle_end_ms):
 
 
 def _duration_ok(topic, market, title, tf_sec, candle_end_ms=0):
+    dur = _structured_duration_sec(topic, market)
+    if dur:
+        return dur == tf_sec
     start, end = _window_of(topic, market, title, candle_end_ms)
     if start and end and end > start:
         return abs((end - start) / 1000 - tf_sec) <= 60
@@ -616,7 +755,7 @@ def find_market_candidates(topics, cfg, direction, candle_end_ms):
     caller; zero/many -> skip with reason, never guess.
     """
     dbg = {"seen": 0, "asset": 0, "open": 0, "window": 0,
-           "titles": []}
+           "titles": [], "candidates": []}
     candidates = []
     for topic in topics or []:
         if not isinstance(topic, dict):
@@ -625,15 +764,23 @@ def find_market_candidates(topics, cfg, direction, candle_end_ms):
             title = _title_of(t, m)
             low = title.lower()
             dbg["seen"] += 1
-            if "up or down" not in low and "up/down" not in low:
+            # Structured identity first (symbol + Up/Down
+            # outcomes); title only when fields are absent.
+            if not _is_updown(t, m, low):
                 continue
-            if not any(_re.search(rf"\b{_re.escape(name)}\b", low)
-                       for name in cfg["title_names"]):
+            if not _asset_matches(t, m, cfg, low):
                 continue
             dbg["asset"] += 1
-            status = str(m.get("tradingStatus")
-                         or t.get("tradingStatus") or "").upper()
-            if status != "OPEN":
+            if len(dbg["candidates"]) < 6:
+                dbg["candidates"].append(
+                    _candidate_debug(t, m, cfg, title))
+            status = _status_of(t, m)
+            # Explicit non-open status rejects. MISSING status no
+            # longer rejects: list payloads may omit tradingStatus
+            # (recognition failures with open=0), and the exact
+            # window + exactly-one + quote-sanity guards still
+            # protect the order.
+            if status and status not in _OPEN_STATUSES:
                 continue
             dbg["open"] += 1
             if len(dbg["titles"]) < 4:
@@ -651,7 +798,12 @@ def find_market_candidates(topics, cfg, direction, candle_end_ms):
                     continue
                 if start is not None and abs(
                         start - (candle_end_ms
-                                 - cfg["tf_sec"] * 1000)) > 60_000:
+                                 - cfg["tf_sec"] * 1000)) > 60_000 \
+                        and _structured_duration_sec(t, m) \
+                        != cfg["tf_sec"]:
+                    # Structured start may be listing time, not
+                    # candle start; exact end + structured duration
+                    # == timeframe still identifies the candle.
                     continue
                 matched = True
                 break
@@ -667,19 +819,39 @@ def find_market_candidates(topics, cfg, direction, candle_end_ms):
     return candidates, dbg
 
 
-def _detail_markets(self, topic):
+def _topic_id(topic):
+    if not isinstance(topic, dict):
+        return None
     tid = topic.get("marketTopicId") or topic.get("id") \
         or topic.get("topicId")
-    if not tid:
+    return str(tid) if tid else None
+
+
+def _detail_rows(self, topic_id):
+    """Raw market/detail rows for one topic id.
+
+    Binance docs: after resolution the detail payload carries
+    outcomes[].winner and status RESOLVED — this is the Past
+    Markets result source (list/search does not carry it).
+    """
+    if not topic_id:
         return []
     data = self._signed_get(
         "/sapi/v1/w3w/wallet/prediction/market/detail",
-        {"marketTopicId": tid})
-    rows = _topics_from(data)
+        {"marketTopicId": topic_id})
     if isinstance(data, dict) and isinstance(data.get("markets"), list):
-        rows = [data]
+        return [data]
+    rows = _topics_from(data)
+    if rows:
+        return rows
+    if isinstance(data, dict) and data:
+        return [data]
+    return []
+
+
+def _detail_markets(self, topic):
     out = []
-    for row in rows:
+    for row in _detail_rows(self, _topic_id(topic)):
         if isinstance(row, dict):
             out.extend(m for _, m in _iter_markets(row))
     return out
@@ -827,15 +999,25 @@ def outcome_price_for(self, pair_key, direction, candle_end_ms,
     """
     from auto_trade import PAIRS
     cfg = PAIRS[pair_key]
-    topics = self._market_topics(cfg["asset"])
+    topics = _topics_for_cfg(
+        self, cfg, self._market_topics(cfg["asset"]))
     candidates, dbg = find_market_candidates(
         topics, cfg, direction, candle_end_ms)
     if len(candidates) != 1:
         self.last_market_reason = (
             f"outcome price: {len(candidates)} matching markets "
             f"(seen {dbg['seen']}, window {dbg['window']}); skipped")
+        self.last_market_debug = {
+            "pair": pair_key, "direction": direction,
+            "candle_end_ms": candle_end_ms, "counts": {
+                k: dbg[k] for k in ("seen", "asset", "open",
+                                    "window")},
+            "candidates": dbg.get("candidates", [])}
         return None
     topic, market, _token = candidates[0]
+    _remember_market(self, cfg, topic,
+                     candle_end_ms - cfg["tf_sec"] * 1000,
+                     market=market)
     price = _outcome_price(market, direction) \
         or _outcome_price(topic, direction)
     if price:
@@ -934,6 +1116,34 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
             f"{(now_ms - candle_end_ms) // 1000}s ago); skipped")
         return None
     wallet = self._wallet_info()
+    # Fast path: prefetched candidate token (past-market discovery
+    # remembers current+next markets before close). One quote call,
+    # no topic scan. Sanity reject falls through to full search;
+    # liquidity/API errors propagate exactly as the slow path.
+    cached_token, cached_rec = _cached_candidate_token(
+        self, cfg, direction, candle_end_ms)
+    if cached_token:
+        data = self._signed_request(
+            "POST", "/sapi/v1/w3w/wallet/prediction/trade/get-quote",
+            {"walletAddress": wallet["walletAddress"],
+             "tokenId": cached_token, "side": "BUY",
+             "orderType": "MARKET",
+             "amountIn": str(int(round(stake_usdt * _WEI))),
+             "slippageBps": 100, "chainId": "56"})
+        try:
+            q = parse_quote(data, stake_usdt,
+                            allow_low_payout=allow_low_payout)
+            q.update({"token_id": cached_token,
+                      "market_title": cached_rec.get("title", ""),
+                      "window_start_ms": candle_end_ms
+                      - cfg["tf_sec"] * 1000,
+                      "window_end_ms": candle_end_ms,
+                      "wallet": wallet, "raw": data,
+                      "cached_candidate": True})
+            return q
+        except BinanceError as e:
+            print(f"quote sanity cached {pair_key} {direction}: {e}")
+            # fall through to full search / fresh re-search
     last_sanity = ""
     rejected_tokens = set()
     for attempt in range(3):
@@ -941,7 +1151,8 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
             cache = getattr(self, "_topics_cache", None)
             if cache is not None:
                 cache.pop(cfg["asset"], None)  # fresh re-search
-        topics = self._market_topics(cfg["asset"])
+        topics = _topics_for_cfg(
+            self, cfg, self._market_topics(cfg["asset"]))
         candidates, dbg = find_market_candidates(
             topics, cfg, direction, candle_end_ms)
         filled, seen_tokens = [], set()
@@ -968,6 +1179,12 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
                 # (advance next-candle window parse, 2026-12-18).
                 why += " titles: " + " | ".join(dbg["titles"])
             self.last_market_reason = last_sanity or why
+            self.last_market_debug = {
+                "pair": pair_key, "direction": direction,
+                "candle_end_ms": candle_end_ms, "counts": {
+                    k: dbg[k] for k in ("seen", "asset", "open",
+                                        "window")},
+                "candidates": dbg.get("candidates", [])}
             print(f"market mapping {pair_key} {direction}: {why}")
             if attempt < 2 and (last_sanity or fresh_retry):
                 # Next-candle market may list late (advance entry
@@ -977,6 +1194,12 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
             return None
         sane = []
         for topic, market, token in filled[:6]:
+            # Remember current/next candle market ids so the Past
+            # Markets result can be read from detail after close
+            # (advance certainty + entry quotes both land here).
+            _remember_market(self, cfg, topic,
+                             candle_end_ms - cfg["tf_sec"] * 1000,
+                             market=market)
             title = _title_of(topic, market)
             w_start, w_end = _window_of(topic, market, title,
                                         candle_end_ms)
@@ -1040,11 +1263,17 @@ def place_market_order(self, quote, stake_usdt):
 
 
 # --- Past Markets authoritative outcomes (Sifat 2026-12-17) ---
-# Binance app "Past Markets" shows settled Up/Down results. The same
-# market list/search/detail payloads may carry closed topics with a
-# winning outcome; parse defensively (field names unverified). Only
-# an unambiguous winner + exact candle window is accepted; anything
-# else is ignored and the engine falls back to spot/Yahoo candles.
+# Binance app "Past Markets" shows settled Up/Down results.
+# Confirmed 2026-12-18 from Binance docs: the winner is returned
+# ONLY by market/detail after resolution (outcomes[].winner,
+# status RESOLVED) — list/search never carried it, which is why
+# feed_source was always spot-fallback. So: remember the current
+# + next candle market topic ids while they are OPEN (discovery
+# in past_candles + every quote/price lookup), then after candle
+# close fetch detail and read the winner. Settled results are
+# cached; detail delay retries throttled; missing winner falls
+# back to spot/Yahoo. Only an unambiguous explicit winner +
+# exact candle window is accepted, never guessed.
 _WINNER_KEYS = ("winningOutcome", "winnerOutcome", "finalOutcome",
                 "resolvedOutcome", "winningOutcomeName", "result",
                 "outcome", "winner")
@@ -1137,10 +1366,294 @@ def past_candles_from_topics(topics, cfg, now_ms):
     return [found[k] for k in sorted(found) if k not in conflicts]
 
 
+def _explicit_winning_direction(topic, market):
+    """Winner from EXPLICIT fields only (detail payload).
+
+    outcomes[].winner / isWinner / won, winningOutcome string, or
+    winnerId. No price heuristic: a 0.99 price before resolution
+    is not a settled result.
+    """
+    for src in (market, topic):
+        if not isinstance(src, dict):
+            continue
+        for key in ("winningOutcome", "winnerOutcome",
+                    "finalOutcome", "resolvedOutcome",
+                    "winningOutcomeName"):
+            d = _direction_of(src.get(key))
+            if d:
+                return d
+        win_id = src.get("winningOutcomeId") or src.get("winnerId")
+        outcomes = src.get("outcomes") or src.get("outcomeList") \
+            or []
+        winners = []
+        for o in outcomes:
+            if not isinstance(o, dict):
+                continue
+            name = o.get("name") or o.get("outcomeName") \
+                or o.get("title") or o.get("label")
+            d = _direction_of(name)
+            if not d:
+                continue
+            flag = None
+            for key in ("winner", "isWinner", "won", "isWinning"):
+                if key in o:
+                    flag = o[key]
+                    break
+            oid = o.get("outcomeId") or o.get("id") \
+                or o.get("tokenId")
+            if flag is True or str(flag).lower() == "true" \
+                    or (win_id and oid
+                        and str(oid) == str(win_id)):
+                winners.append(d)
+        if len(set(winners)) == 1:
+            return winners[0]
+        if len(set(winners)) > 1:
+            return None  # conflicting explicit winners: never guess
+    return None
+
+
+def detail_winner_candle(rows, cfg, start_ms, market_id=None):
+    """Settled candle from market/detail rows, or None. Pure.
+
+    The topic was tracked by exact window while OPEN, so a single
+    explicit-winner Up/Down market in its detail is that candle;
+    with several markets, market_id / exact structured-or-title
+    window must single one out. Conflicts -> None (spot fallback).
+    """
+    tf_ms = cfg["tf_sec"] * 1000
+    end_ms = start_ms + tf_ms
+    found, conflicts = {}, set()
+    markets = []
+    for row in rows or []:
+        if isinstance(row, dict):
+            markets.extend(_iter_markets(row))
+    for t, m in markets:
+        title = _title_of(t, m)
+        low = title.lower()
+        if not _is_updown(t, m, low):
+            continue
+        if not _asset_matches(t, m, cfg, low):
+            continue
+        direction = _explicit_winning_direction(t, m)
+        if not direction:
+            continue
+        # Window check: structured fields first, title fallback.
+        # No window info at all is OK only via tracked topic id +
+        # single-market rule below.
+        windows = _window_candidates(t, m, title, end_ms)
+        window_ok = any(
+            end is not None and abs(end - end_ms) <= 10_000
+            for _s, end in windows)
+        has_window = any(end is not None for _s, end in windows)
+        if has_window and not window_ok:
+            continue
+        if market_id and _market_id(t, m) \
+                and str(_market_id(t, m)) != str(market_id):
+            continue
+        colour = "green" if direction == "UP" else "red"
+        key = _market_id(t, m) or title
+        if key in found and found[key] != colour:
+            conflicts.add(key)
+        found[key] = colour
+    colours = {c for k, c in found.items() if k not in conflicts}
+    if len(colours) != 1:
+        return None
+    return {"start_ms": start_ms, "colour": colours.pop(),
+            "open_px": 0.0, "close_px": 0.0,
+            "source": "binance-past"}
+
+
+# Detail retry cadence: resolution can lag candle close; poll the
+# tracked topic at most every 15s, give up after max(30min, 3x tf)
+# (spot colour already fed by then; engine correction handles a
+# late authoritative colour for run counting).
+PAST_DETAIL_RETRY_MS = 15_000
+PAST_DISCOVERY_RETRY_MS = 20_000
+
+
+def _past_state(self):
+    state = getattr(self, "_past_markets_state", None)
+    if state is None:
+        state = self._past_markets_state = {
+            "tracked": {},    # (asset, tf, start) -> topic record
+            "settled": {},    # (asset, tf, start) -> candle
+            "discovery": {},  # (asset, tf, start) -> last try ms
+        }
+    return state
+
+
+def _remember_market(self, cfg, topic, start_ms, market=None):
+    """Track an OPEN candle market id for post-close detail read."""
+    tid = _topic_id(topic)
+    if not tid:
+        return
+    state = _past_state(self)
+    key = (cfg["asset"], cfg["tf_sec"], int(start_ms))
+    if key in state["settled"]:
+        return
+    rec = state["tracked"].get(key)
+    if rec and rec["topic_id"] != tid:
+        # Two topics claim one candle: ambiguous, drop tracking
+        # rather than guess which settles the candle.
+        state["tracked"].pop(key, None)
+        state["discovery"][key] = -1  # do not rediscover
+        return
+    tokens = {}
+    for direction in ("UP", "DOWN"):
+        tok = _outcome_token(market or {}, direction) \
+            or _outcome_token(topic, direction)
+        if tok:
+            tokens[direction] = tok
+    if rec is None:
+        state["tracked"][key] = {
+            "topic_id": tid,
+            "market_id": _market_id(topic, market or {}),
+            "tokens": tokens,
+            "title": _title_of(topic, market or {}),
+            "end_ms": int(start_ms) + cfg["tf_sec"] * 1000,
+            "last_try_ms": 0, "attempts": 0}
+    elif tokens:
+        rec.setdefault("tokens", {}).update(tokens)
+
+
+def _cached_candidate_token(self, cfg, direction, candle_end_ms):
+    """Prefetched next/current candle token, or None.
+
+    Past-market discovery remembers current+next markets before
+    candle close, so advance/entry quote can skip the full
+    topic scan. Token identity is stable per market; quote
+    sanity still validates every quote before any order.
+    """
+    state = getattr(self, "_past_markets_state", None)
+    if not state:
+        return None, None
+    key = (cfg["asset"], cfg["tf_sec"],
+           candle_end_ms - cfg["tf_sec"] * 1000)
+    rec = state["tracked"].get(key)
+    if rec:
+        token = (rec.get("tokens") or {}).get(direction)
+        if token:
+            return token, rec
+    return None, None
+
+
+def _topics_for_cfg(self, cfg, topics):
+    """Asset Up/Down topics only, cached per topics snapshot.
+
+    Topic lists carry ~2k markets; scanning all of them per pair
+    per tick was the main tick cost. Prefilter once per asset
+    per snapshot (identity-keyed, topics refresh every 8s).
+    """
+    cache = getattr(self, "_asset_topics_cache", None)
+    if cache is None:
+        cache = self._asset_topics_cache = {}
+    key = (id(topics), cfg["asset"])
+    hit = cache.get(key)
+    if hit is not None:
+        return hit
+    out = []
+    for topic in topics or []:
+        if not isinstance(topic, dict):
+            continue
+        for t, m in _iter_markets(topic):
+            title = _title_of(t, m)
+            low = title.lower()
+            if _is_updown(t, m, low) \
+                    and _asset_matches(t, m, cfg, low):
+                out.append(topic)
+                break
+    if len(cache) > 8:
+        cache.clear()
+    cache[key] = out
+    return out
+
+
 def past_candles(self, cfg, now_ms):
-    """Authoritative settled candles for one pair config (may be [])."""
-    topics = self._market_topics(cfg["asset"])
-    return past_candles_from_topics(topics, cfg, now_ms)
+    """Authoritative settled candles for one pair config (may be []).
+
+    1) List-scan settled topics (bonus, if ever present).
+    2) Discover + remember current/next/previous candle markets
+       while OPEN (structured window first).
+    3) After close, fetch market/detail for tracked topics and
+       read outcomes[].winner; cache settled, retry on delay.
+    Missing winner -> [] for that candle, engine uses spot.
+    Detail errors never raise (fallback), they are recorded in
+    self.last_past_reason for diagnosis.
+    """
+    state = _past_state(self)
+    asset, tf_sec = cfg["asset"], cfg["tf_sec"]
+    tf_ms = tf_sec * 1000
+    topics = _topics_for_cfg(
+        self, cfg, self._market_topics(asset))
+    scan_cache = getattr(self, "_past_scan_cache", None)
+    if scan_cache is None:
+        scan_cache = self._past_scan_cache = {}
+    scan_key = (id(topics), asset, tf_sec)
+    scanned = scan_cache.get(scan_key)
+    if scanned is None:
+        scanned = past_candles_from_topics(topics, cfg, now_ms)
+        if len(scan_cache) > 8:
+            scan_cache.clear()
+        scan_cache[scan_key] = scanned
+    for candle in scanned:
+        key = (asset, tf_sec, candle["start_ms"])
+        old = state["settled"].get(key)
+        if old is None:
+            state["settled"][key] = candle
+            state["tracked"].pop(key, None)
+    # Discover current + next (+ previous, still OPEN briefly
+    # after close on a restart) candle markets.
+    current_start = now_ms - (now_ms % tf_ms)
+    for start in (current_start - tf_ms, current_start,
+                  current_start + tf_ms):
+        key = (asset, tf_sec, start)
+        if key in state["tracked"] or key in state["settled"]:
+            continue
+        last = state["discovery"].get(key, 0)
+        if last == -1 or now_ms - last < PAST_DISCOVERY_RETRY_MS:
+            continue
+        state["discovery"][key] = now_ms
+        candidates, _dbg = find_market_candidates(
+            topics, cfg, "UP", start + tf_ms)
+        topic_ids = {_topic_id(t) for t, _m, _tok in candidates}
+        topic_ids.discard(None)
+        if len(candidates) == 1 and len(topic_ids) == 1:
+            t, m, _tok = candidates[0]
+            _remember_market(self, cfg, t, start, market=m)
+    # Fetch detail for tracked candles that have closed.
+    due = [(key, rec) for key, rec in list(state["tracked"].items())
+           if key[0] == asset and key[1] == tf_sec
+           and rec["end_ms"] <= now_ms]
+    for key, rec in sorted(due, key=lambda kv: kv[0][2])[-4:]:
+        give_up = rec["end_ms"] + max(1_800_000, 3 * tf_ms)
+        if now_ms > give_up:
+            state["tracked"].pop(key, None)
+            continue
+        if now_ms - rec["last_try_ms"] < PAST_DETAIL_RETRY_MS \
+                and rec["attempts"]:
+            continue
+        rec["last_try_ms"] = now_ms
+        rec["attempts"] += 1
+        try:
+            rows = _detail_rows(self, rec["topic_id"])
+        except Exception as e:
+            self.last_past_reason = f"detail {asset}: {e}"[:160]
+            continue
+        candle = detail_winner_candle(
+            rows, cfg, key[2], market_id=rec.get("market_id"))
+        if candle:
+            state["settled"][key] = candle
+            state["tracked"].pop(key, None)
+        else:
+            self.last_past_reason = (
+                f"detail {asset} tf{tf_sec} no winner yet "
+                f"(attempt {rec['attempts']})")
+    # Prune: keep the newest 64 settled per asset/tf.
+    mine = sorted(k for k in state["settled"]
+                  if k[0] == asset and k[1] == tf_sec)
+    for key in mine[:-64]:
+        state["settled"].pop(key, None)
+    return [dict(state["settled"][k]) for k in mine[-32:]]
 
 
 def order_history(self, limit=50):

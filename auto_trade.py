@@ -745,6 +745,17 @@ class AutoTrader:
         # /healthz diagnosis without Telegram (no stakes/secrets).
         self.last_advance = None
         self.advance_by_pair = {}
+        # Past Markets correction tracking: colours already fed to
+        # each machine, so a late authoritative colour can re-sync
+        # run counting without duplicate signals.
+        self._fed_candles = {}
+        # Sanitized structured candidate fields from the last
+        # market no-match, for /healthz diagnosis.
+        self.last_market_debug = None
+        # Tick latency measurement for /healthz.
+        self.tick_duration_ms = None
+        self.tick_max_ms = None
+        self._last_entry_try = {}
         # Advance retry: certainty result cached per current candle
         # so tick retries (every ~5s until candle start) re-try the
         # next-candle market search without re-quoting certainty.
@@ -971,7 +982,11 @@ class AutoTrader:
         self._thread.start()
 
     def _loop(self):
-        while not self._stop_thread.wait(10):
+        # 5s tick: advance retry + candle-close reaction latency
+        # halved. Entry quote checks stay throttled to ~10s per
+        # round in _try_entry (band retry rule unchanged); feed /
+        # topics / detail calls are cached or throttled.
+        while not self._stop_thread.wait(5):
             try:
                 self.tick(int(time.time() * 1000))
             except Exception as e:  # engine must not die silently
@@ -1032,8 +1047,41 @@ class AutoTrader:
     # ---------- core tick ----------
     def tick(self, now_ms, candles_by_pair=None, current_by_pair=None):
         """One engine pass. Candle inputs injectable for tests/demo."""
+        _t0 = time.perf_counter()
+        try:
+            return self._tick_inner(now_ms, candles_by_pair,
+                                    current_by_pair)
+        finally:
+            dur = (time.perf_counter() - _t0) * 1000.0
+            self.tick_duration_ms = round(dur, 1)
+            self.tick_max_ms = round(
+                max(dur, (self.tick_max_ms or 0) * 0.98), 1)
+
+    def _prefetch_feeds(self):
+        """Parallel-warm feed cache for ON pairs (independent
+        symbol/tf fetches). Errors ignored: main path reports."""
+        if self.demo:
+            return
+        keys = {(cfg["symbol"], cfg["tf_sec"])
+                for pair, cfg in PAIRS.items()
+                if self.pairs_on.get(pair)}
+        if len(keys) < 2:
+            return
+        from concurrent.futures import ThreadPoolExecutor
+        def warm(key):
+            try:
+                self.feed.closed_candles(key[0], key[1])
+            except Exception:
+                pass
+        with ThreadPoolExecutor(max_workers=min(4, len(keys))) as ex:
+            list(ex.map(warm, keys))
+
+    def _tick_inner(self, now_ms, candles_by_pair=None,
+                    current_by_pair=None):
         with self.lock:
             self.last_tick_at = now_ms / 1000.0
+            if candles_by_pair is None:
+                self._prefetch_feeds()
             for pair, cfg in PAIRS.items():
                 if candles_by_pair is not None:
                     candles = candles_by_pair.get(pair, [])
@@ -1050,9 +1098,25 @@ class AutoTrader:
                         and pair not in self.active:
                     self._sync_pair(pair, candles)
                     self._needs_sync.discard(pair)
+                elif candles and self._past_correction(
+                        pair, candles):
+                    # Late authoritative colour changed a candle
+                    # already fed from spot: re-sync run counting
+                    # from corrected history (no duplicate: a
+                    # signal is created only if the corrected
+                    # latest candle newly completes the run and
+                    # its entry window is still open).
+                    self._resync_after_correction(
+                        pair, candles, now_ms)
                 else:
                     for candle in candles:
                         self._on_candle(pair, candle, now_ms)
+                if candles:
+                    fed = self._fed_candles.setdefault(pair, {})
+                    for candle in candles:
+                        fed[candle["start_ms"]] = candle["colour"]
+                    for start in sorted(fed)[:-24]:
+                        fed.pop(start, None)
                 if current_by_pair is not None:
                     current = current_by_pair.get(pair)
                 elif self.demo or candles_by_pair is not None:
@@ -1078,6 +1142,77 @@ class AutoTrader:
                     m.round_finished(ev["run_colour"])
         m.in_round = False
         self.machines[pair] = m
+
+    def _past_correction(self, pair, candles):
+        """True if a Past Markets colour differs from what was fed.
+
+        Only when no round is active (an active round continues as
+        placed; its settlement candle still uses the corrected
+        colour if it arrives before settlement).
+        """
+        if pair in self.active or self.mode == "stopped" \
+                or not self.pairs_on.get(pair):
+            return False
+        fed = self._fed_candles.get(pair) or {}
+        return any(c.get("source") == "binance-past"
+                   and c["start_ms"] in fed
+                   and fed[c["start_ms"]] != c["colour"]
+                   for c in candles)
+
+    def _resync_after_correction(self, pair, candles, now_ms):
+        """Rebuild run/cooldown from corrected candle history.
+
+        Signals inside history are consumed (no duplicates); a
+        signal completed by the corrected LATEST candle creates
+        the round only if its entry window is still open and the
+        duplicate guards pass.
+        """
+        cfg = PAIRS[pair]
+        ordered = sorted(candles, key=lambda c: c["start_ms"])
+        m = PairMachine(pair)
+        latest_signal = None
+        for i, candle in enumerate(ordered):
+            for ev in m.on_closed_candle(candle["start_ms"],
+                                         candle["colour"]):
+                if ev["type"] == "signal":
+                    if i == len(ordered) - 1:
+                        latest_signal = (candle, ev)
+                    else:
+                        m.round_finished(ev["run_colour"])
+        self.machines[pair] = m
+        if not latest_signal:
+            m.in_round = False
+            return
+        candle, ev = latest_signal
+        entry_start = candle["start_ms"] + cfg["tf_sec"] * 1000
+        rnd_id = f"{pair}-{entry_start}"
+        if entry_start + cfg["retry_sec"] * 1000 < now_ms \
+                or f"{rnd_id}-s1" in self.entered \
+                or rnd_id in self.finished_rounds:
+            m.round_finished(ev["run_colour"])
+            m.in_round = False
+            return
+        self.active[pair] = {
+            "id": rnd_id, "pair": pair,
+            "direction": ev["direction"],
+            "run_colour": ev["run_colour"], "step": 1,
+            "state": "awaiting_entry",
+            "candle_start_ms": entry_start,
+            "mode": self.mode, "pnl": 0.0, "fills": [],
+            "started_ms": now_ms,
+        }
+
+    def _past_health(self):
+        """Past Markets cache counts for /healthz (no ids/secrets)."""
+        client = getattr(self, "_client_cache", None)
+        state = getattr(client, "_past_markets_state", None) \
+            if client else None
+        if not state:
+            return {"tracked": 0, "settled": 0}
+        return {"tracked": len(state.get("tracked", {})),
+                "settled": len(state.get("settled", {})),
+                "last_reason": getattr(client, "last_past_reason",
+                                       None)}
 
     def _fetch_current(self, pair, cfg):
         """Current candle, only when an advance could possibly fire
@@ -1194,6 +1329,8 @@ class AutoTrader:
             # (deduped, /healthz only); normal entry still tries.
             reason = (getattr(client, "last_market_reason", "")
                       or "market not found or ambiguous")
+            self.last_market_debug = getattr(
+                client, "last_market_debug", None)
             self._set_error(
                 f"advance market matching {pair} {same_dir}: "
                 + reason)
@@ -1360,6 +1497,12 @@ class AutoTrader:
         guard = f"{rnd['id']}-s{rnd['step']}"
         if guard in self.entered:
             return
+        # Band retry checks every ~10s (rule unchanged) even
+        # though the tick is 5s; first try is immediate.
+        last_try = self._last_entry_try.get(guard, 0)
+        if now_ms - last_try < 9_000:
+            return
+        self._last_entry_try[guard] = now_ms
         try:
             if rnd["mode"] == "live":
                 fill = self._live_entry(pair, rnd, stake, elapsed)
@@ -1454,6 +1597,8 @@ class AutoTrader:
             rnd["unfilled_reason"] = (
                 getattr(client, "last_market_reason", "")
                 or "market not found or ambiguous")
+            self.last_market_debug = getattr(
+                client, "last_market_debug", None)
             # Sanity reject / market not found is transient: keep
             # retrying with a fresh market search every tick until
             # the retry window ends (step 1 and step 2 alike);
@@ -1674,6 +1819,10 @@ class AutoTrader:
                 "last_errors": self.error_alerter.recent_errors(),
                 "last_advance": self.last_advance,
                 "advance_by_pair": dict(self.advance_by_pair),
+                "tick_duration_ms": self.tick_duration_ms,
+                "tick_max_ms": self.tick_max_ms,
+                "last_market_debug": self.last_market_debug,
+                "past_markets": self._past_health(),
             }
 
     def status(self):
