@@ -1603,6 +1603,17 @@ def outcome_price_for(self, pair_key, direction, candle_end_ms,
     Exactly-one candidate rule as quote_for; detail fetched when
     the list payload carries no price. None = unknown, skip.
     """
+    now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    if candle_end_ms <= now_ms:
+        # Boundary race (NVDA15 2026-12-18 22:30 Dhaka): the tick
+        # started inside the advance window but the quote/search
+        # crossed candle close; the expired candle's market has
+        # left the OPEN list (seen 11 future windows, window 0).
+        # That is an expired skip, not a matching failure.
+        self.last_market_reason = (
+            f"market window already expired (candle ended "
+            f"{(now_ms - candle_end_ms) // 1000}s ago); skipped")
+        return None
     from auto_trade import PAIRS
     cfg = PAIRS[pair_key]
     topics = _topics_for_cfg(
@@ -1649,8 +1660,16 @@ def certainty_payout(self, pair_key, direction, stake_usdt,
     2) -9000 no-liquidity = certainty (source "no-liquidity"),
     3) market outcome price LAST, only when no liquidity signal.
     Never orders. Raises only if every route fails without a
-    liquidity signal (caller logs + skips).
+    liquidity signal (caller logs + skips). An already-expired
+    candle returns None (expired skip), never an error.
     """
+    simulated_now = now_ms is not None
+    now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    if candle_end_ms <= now_ms:
+        self.last_market_reason = (
+            f"market window already expired (candle ended "
+            f"{(now_ms - candle_end_ms) // 1000}s ago); skipped")
+        return None
     amounts = []
     for amt in (stake_usdt, 0.10, 0.01):
         amt = round(float(amt), 2)
@@ -1690,14 +1709,22 @@ def certainty_payout(self, pair_key, direction, stake_usdt,
     # Last option only: market outcome price, when quotes failed
     # without any liquidity signal.
     try:
-        price = self.outcome_price_for(pair_key, direction,
-                                       candle_end_ms, now_ms=now_ms)
+        price = self.outcome_price_for(
+            pair_key, direction, candle_end_ms,
+            now_ms=now_ms if simulated_now else None)
     except Exception as e:
         last_err = last_err or e
         price = None
     if price:
         return {"payout": 1.0 / price, "price": price,
                 "source": "market-price"}
+    if not simulated_now \
+            and candle_end_ms <= int(time.time() * 1000):
+        # Search crossed candle close (NVDA15 22:30 case): the
+        # expired market left the OPEN list; skip, not an error.
+        self.last_market_reason = (
+            "market window already expired during search; skipped")
+        return None
     if last_err is not None:
         raise last_err
     return None

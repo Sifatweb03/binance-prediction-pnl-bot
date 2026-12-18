@@ -1320,6 +1320,14 @@ class AutoTrader:
             self.last_error = clean
         self.error_alerter.alert(clean)
 
+    def _log_error_healthz(self, msg):
+        # Log-only variant: recorded in /healthz last_errors for
+        # Muse's checks, but last_error (which the app toasts) is
+        # NOT set. For normal advance skips / market-matching
+        # misses (NVDA15 2026-12-18 22:30 toast): a skipped
+        # advance is a decision, not a user-facing error.
+        self.error_alerter.alert(sanitize_error_text(msg))
+
     def _clear_feed_error(self, pair):
         if self.last_error.startswith((f"feed {pair}:",
                                        f"feed current {pair}:")):
@@ -1770,7 +1778,9 @@ class AutoTrader:
                       or "market not found or ambiguous")
             self.last_market_debug = getattr(
                 client, "last_market_debug", None)
-            self._set_error(
+            # Advance skip = normal decision: entry_decisions +
+            # /healthz only, never an app toast / Telegram error.
+            self._log_error_healthz(
                 f"advance market matching {pair} {same_dir}: "
                 + reason)
             self._log_advance(pair, "market_not_found", same_dir,
@@ -1959,7 +1969,8 @@ class AutoTrader:
                       or "market not found or ambiguous")
             self.last_market_debug = getattr(
                 client, "last_market_debug", None)
-            self._set_error(
+            # Same log-only rule as step-1 advance skip.
+            self._log_error_healthz(
                 f"step2 advance market matching {pair} "
                 f"{certainty_dir}: " + reason)
             self._log_advance(pair, "market_not_found", certainty_dir,

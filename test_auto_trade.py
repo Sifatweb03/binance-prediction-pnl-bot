@@ -2268,6 +2268,91 @@ class CertaintyPayoutTest(unittest.TestCase):
                                     now_ms=self.END - 30_000)
         self.assertAlmostEqual(price, 0.99, places=3)
 
+    # NVDA15 2026-12-18 22:30 Dhaka toast: advance certainty
+    # search crossed candle close; OPEN list held only future
+    # NVDA windows (seen 11, window 0). Title/window matching
+    # itself is fine — expired candle must skip, not error.
+    NVDA_END = 1797611400000  # 2026-12-18 22:30:00 Dhaka
+
+    def _nvda_topics(self, include_current=True):
+        def topic(start):
+            title = ("NVDA Up or Down 15m NVIDIA Corporation "
+                     "Up or Down - December 18, "
+                     "11:15AM-11:30AM ET")
+            return {"marketTopicTitle": title, "markets": [{
+                "title": title, "tradingStatus": "OPEN",
+                "symbol": "NVDAUSDT",
+                "startTime": start, "endTime": start + 900_000,
+                "outcomes": [
+                    {"name": "Up", "tokenId": "nvda-up",
+                     "price": 0.995},
+                    {"name": "Down", "tokenId": "nvda-down",
+                     "price": 0.005}]}]}
+        starts = [self.NVDA_END + i * 900_000 for i in range(3)]
+        if include_current:
+            starts.insert(0, self.NVDA_END - 900_000)
+        return [topic(s) for s in starts]
+
+    def test_nvda_title_window_matches_before_expiry(self):
+        c = self._client(self._nvda_topics(),
+                         lambda *a, **k: (_ for _ in ()).throw(
+                             AssertionError("quote must not run")))
+        price = c.outcome_price_for(
+            "NVDA15", "UP", self.NVDA_END,
+            now_ms=self.NVDA_END - 30_000)
+        self.assertAlmostEqual(price, 0.995, places=3)
+
+    def test_nvda_expired_candle_skips_without_matching_error(self):
+        # At/after close the current market is gone from OPEN
+        # list; outcome price must report expired, never
+        # "0 matching markets".
+        c = self._client(
+            self._nvda_topics(include_current=False),
+            lambda *a, **k: (_ for _ in ()).throw(
+                AssertionError("quote must not run")))
+        price = c.outcome_price_for(
+            "NVDA15", "UP", self.NVDA_END,
+            now_ms=self.NVDA_END + 370)
+        self.assertIsNone(price)
+        self.assertIn("expired", c.last_market_reason)
+        self.assertNotIn("matching markets",
+                         c.last_market_reason)
+        cert = c.certainty_payout(
+            "NVDA15", "UP", 1, self.NVDA_END,
+            now_ms=self.NVDA_END + 370)
+        self.assertIsNone(cert)
+        self.assertIn("expired", c.last_market_reason)
+
+    def test_advance_market_not_found_is_log_only_no_toast(self):
+        # Advance skip: entry_decisions + /healthz last_errors,
+        # but last_error (app toast) stays empty.
+        class Client:
+            last_market_reason = (
+                "outcome price: 0 matching markets "
+                "(seen 11, window 0); skipped")
+            last_market_debug = {"pair": "NVDA15"}
+
+            def certainty_payout(self, pair, direction, stake,
+                                 end_ms):
+                return None
+        t = make_trader(live_client_factory=lambda: Client())
+        t.set_pairs({"NVDA15": True})
+        t.mode = "live"
+        m = t.machines["NVDA15"]
+        m.run_count = 4  # N-1 for N=5
+        m.run_colour = "green"
+        m.last_candle_start = self.NVDA_END - 2 * 900_000
+        current = {"start_ms": self.NVDA_END - 900_000,
+                   "open_px": 100.0, "close_px": 100.5}
+        t._try_advance("NVDA15", self.NVDA_END - 30_000, current)
+        self.assertEqual(t.last_error, "")  # no app toast
+        errs = [e["error"] for e in t.health()["last_errors"]]
+        self.assertTrue(any("advance market matching NVDA15"
+                            in e for e in errs))
+        self.assertEqual(t.last_advance["decision"],
+                         "market_not_found")
+        t.stop()
+
 
 class FalseSignalSyncTest(unittest.TestCase):
     """2026-12-17 23:25 false BTC5M7: colour proxy + history replay."""
