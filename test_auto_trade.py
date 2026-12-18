@@ -2618,6 +2618,10 @@ class GzipResponsiveSanityRetryTest(unittest.TestCase):
 
             def place_market_order(self, q, stake):
                 return {"orderId": "o1"}
+            def verify_order_fill(self, pending):
+                return {"state": "filled",
+                        "filled_usdt": pending["stake"],
+                        "status": "FILLED", "detail": "ok"}
 
         client = FlakyClient()
         t = make_trader(live_client_factory=lambda: client)
@@ -3527,6 +3531,10 @@ class BatchNotes20261218Test(unittest.TestCase):
                 return {"payout": 2.10, "quote_id": "q"}
             def place_market_order(self, q, stake):
                 return {"orderId": "o1"}
+            def verify_order_fill(self, pending):
+                return {"state": "filled",
+                        "filled_usdt": pending["stake"],
+                        "status": "FILLED", "detail": "ok"}
         client = Client()
         t, base = self._live_trader_with_client(client)
         for offset in (1_000, 6_000, 11_000, 16_000):
@@ -3677,3 +3685,319 @@ class BatchNotes20261218Test(unittest.TestCase):
         for text in ("Open Trade", "No open trade", "open_trades",
                      "run_state", "Settles in"):
             self.assertIn(text, html)
+
+
+class _VerifyClient:
+    """Live fake: quote + place OK, scripted fill verdicts."""
+
+    def __init__(self, verdicts, payout=2.29):
+        self.verdicts = list(verdicts)
+        self.payout = payout
+        self.quotes = 0
+        self.places = 0
+        self.verifies = 0
+        self.last_market_reason = ""
+
+    def quote_for(self, pair, direction, stake, end_ms,
+                  fresh_retry=False):
+        self.quotes += 1
+        return {"payout": self.payout, "quote_id": "q1",
+                "market_topic_id": "topic-btc5",
+                "market_id": "m-btc5",
+                "market_title": "Bitcoin Up or Down 5m"}
+
+    def place_market_order(self, q, stake):
+        self.places += 1
+        return {"orderId": f"ord-{self.places}", "status": "SUCCESS"}
+
+    def verify_order_fill(self, pending):
+        self.verifies += 1
+        if len(self.verdicts) > 1:
+            return self.verdicts.pop(0)
+        return self.verdicts[0]
+
+
+def _verdict(state, filled=None, status=""):
+    return {"state": state, "filled_usdt": filled,
+            "status": status, "detail": state}
+
+
+class FillVerifyTest(unittest.TestCase):
+    """2026-12-18 16:10 BTC5M7 incident: place reply OK, bundle
+    failed later (Binance Buy Failed), bot booked false WIN +1.29.
+    Entry must be verified in order history/list first."""
+
+    TF5 = 300_000
+
+    def _trader(self, client, msgs):
+        t = make_trader(live_client_factory=lambda: client,
+                        notify=msgs.append)
+        t.set_pairs({"BTC5M7": True})
+        t.mode = "live"
+        base = 1_700_000_100_000 - (1_700_000_100_000 % self.TF5)
+        t.active["BTC5M7"] = {
+            "id": f"BTC5M7-{base}", "pair": "BTC5M7",
+            "direction": "UP", "run_colour": "red", "step": 1,
+            "state": "awaiting_entry", "candle_start_ms": base,
+            "mode": "live", "pnl": 0.0, "fills": [],
+            "started_ms": base}
+        return t, base
+
+    def test_incident_failed_order_retries_no_false_win(self):
+        msgs = []
+        client = _VerifyClient([
+            _verdict("pending"),
+            _verdict("failed", 0.0, "FAILED"),
+            _verdict("filled", 1.0, "FILLED")])
+        t, base = self._trader(client, msgs)
+        t._try_entry("BTC5M7", base + 1_000)
+        # Placed but unverified: no fill, no entry notification.
+        self.assertEqual(t.active["BTC5M7"]["state"],
+                         "awaiting_verify")
+        self.assertEqual(t.active["BTC5M7"]["fills"], [])
+        self.assertEqual(msgs, [])
+        # ~60s later Binance shows the order FAILED (incident).
+        t._process_pending_verify(base + 61_000)
+        self.assertEqual(t.active["BTC5M7"]["state"],
+                         "awaiting_entry")
+        self.assertIn("order failed",
+                      t.active["BTC5M7"]["unfilled_reason"])
+        self.assertEqual(msgs, [])
+        # Retry inside window (~5s cadence) fills verified.
+        t._try_entry("BTC5M7", base + 66_000)
+        self.assertEqual(client.places, 2)
+        self.assertEqual(t.active["BTC5M7"]["state"],
+                         "awaiting_settle")
+        self.assertEqual(len([m for m in msgs
+                              if "LIVE trade" in m]), 1)
+        t.stop()
+
+    def test_failed_after_window_unfilled_no_booked_win(self):
+        msgs = []
+        client = _VerifyClient([
+            _verdict("pending"),
+            _verdict("failed", 0.0, "FAILED")])
+        t, base = self._trader(client, msgs)
+        t._try_entry("BTC5M7", base + 1_000)
+        # Failure confirmed after the 240s retry window.
+        t._process_pending_verify(base + 250_000)
+        self.assertEqual(t.active["BTC5M7"]["state"],
+                         "awaiting_entry")
+        # Green candle: UP would have won — must NOT book a win.
+        t.tick(base + self.TF5 + 1_000,
+               candles_by_pair={"BTC5M7": [candle(base, "green")]})
+        self.assertEqual(len(t.rounds), 1)
+        self.assertEqual(t.rounds[0]["result"], "UNFILLED")
+        self.assertEqual(t.rounds[0]["pnl"], 0.0)
+        self.assertIn("order failed", t.rounds[0]["reason"])
+        t.stop()
+
+    def test_pending_then_filled_notifies_then(self):
+        msgs = []
+        client = _VerifyClient([
+            _verdict("pending"),
+            _verdict("filled", 1.0, "FILLED")])
+        t, base = self._trader(client, msgs)
+        t._try_entry("BTC5M7", base + 1_000)
+        self.assertEqual(msgs, [])
+        t._process_pending_verify(base + 11_000)
+        self.assertEqual(t.active["BTC5M7"]["state"],
+                         "awaiting_settle")
+        self.assertEqual(len([m for m in msgs
+                              if "LIVE trade" in m]), 1)
+        t.tick(base + self.TF5 + 1_000,
+               candles_by_pair={"BTC5M7": [candle(base, "green")]})
+        self.assertEqual(t.rounds[0]["result"], "WIN")
+        self.assertAlmostEqual(t.rounds[0]["pnl"], 1.29)
+        t.stop()
+
+    def test_unknown_never_duplicates(self):
+        msgs = []
+        client = _VerifyClient([_verdict("pending")])
+        t, base = self._trader(client, msgs)
+        t._try_entry("BTC5M7", base + 1_000)
+        for off in (11_000, 21_000, 61_000, 121_000):
+            t.tick(base + off, candles_by_pair={"BTC5M7": []})
+            t._try_entry("BTC5M7", base + off)
+        self.assertEqual(client.places, 1)
+        self.assertEqual(t.active["BTC5M7"]["fills"], [])
+        self.assertEqual(msgs, [])
+        t.stop()
+
+    def test_inconclusive_through_settle_unfilled(self):
+        msgs = []
+        client = _VerifyClient([_verdict("pending")])
+        t, base = self._trader(client, msgs)
+        t._try_entry("BTC5M7", base + 1_000)
+        t.tick(base + self.TF5 + 1_000,
+               candles_by_pair={"BTC5M7": [candle(base, "green")]})
+        self.assertEqual(len(t.rounds), 1)
+        self.assertEqual(t.rounds[0]["result"], "UNFILLED")
+        self.assertEqual(t.rounds[0]["reason"],
+                         "order fill not verified")
+        self.assertEqual(t.rounds[0]["pnl"], 0.0)
+        self.assertTrue(any("fill verify" in e["error"]
+                            for e in t.health()["last_errors"]))
+        t.stop()
+
+    def test_restart_resumes_pending_verify(self):
+        msgs = []
+        client = _VerifyClient([
+            _verdict("pending"),
+            _verdict("filled", 1.0, "FILLED")])
+        t, base = self._trader(client, msgs)
+        t._try_entry("BTC5M7", base + 1_000)
+        self.assertEqual(t.active["BTC5M7"]["state"],
+                         "awaiting_verify")
+        # Deploy/restart: new process, mode stopped, same state.
+        msgs2 = []
+        t2 = AutoTrader(state_file=t.state_file,
+                        notify=msgs2.append,
+                        live_client_factory=lambda: client)
+        self.assertEqual(t2.mode, "stopped")
+        self.assertEqual(t2.active["BTC5M7"]["state"],
+                         "awaiting_verify")
+        t2.tick(base + 31_000, candles_by_pair={"BTC5M7": []})
+        self.assertEqual(client.places, 1)  # never re-placed
+        self.assertEqual(t2.active["BTC5M7"]["state"],
+                         "awaiting_settle")
+        self.assertEqual(len([m for m in msgs2
+                              if "LIVE trade" in m]), 1)
+        t2.stop()
+
+    def test_advance_pending_then_failed_uncommits(self):
+        from auto_trade import PAIRS
+        msgs = []
+        client = _VerifyClient([
+            _verdict("pending"),
+            _verdict("failed", 0.0, "FAILED"),
+            _verdict("filled", 1.0, "FILLED")])
+        t = make_trader(live_client_factory=lambda: client,
+                        notify=msgs.append)
+        t.set_pairs({"BTC5M7": True})
+        t.set_settings({"advance_5m": True})
+        t.mode = "live"
+        base = 1_700_000_100_000 - (1_700_000_100_000 % self.TF5)
+        current = {"start_ms": base - self.TF5, "open_px": 100.0,
+                   "close_px": 99.0}
+        certainty = {"payout": 1.0096, "price": 0.99,
+                     "source": "quote"}
+        m = t.machines["BTC5M7"]
+        m.run_colour, m.run_count = "red", 6
+        t._advance_entry("BTC5M7", PAIRS["BTC5M7"], current,
+                         base - 20_000, "UP", "DOWN", certainty)
+        # Committed pending: blocks duplicate, nothing booked.
+        self.assertEqual(t.active["BTC5M7"]["state"],
+                         "awaiting_verify")
+        self.assertEqual(msgs, [])
+        self.assertEqual(t.last_advance["decision"],
+                         "pending_verify")
+        # Confirmed failed before candle start: un-commit so
+        # advance retry can place again.
+        t._process_pending_verify(base - 10_000)
+        self.assertNotIn("BTC5M7", t.active)
+        self.assertFalse(m.in_round)
+        t._advance_entry("BTC5M7", PAIRS["BTC5M7"], current,
+                         base - 5_000, "UP", "DOWN", certainty)
+        self.assertEqual(client.places, 2)
+        self.assertEqual(t.active["BTC5M7"]["state"],
+                         "awaiting_settle")
+        self.assertEqual(len([x for x in msgs
+                              if "LIVE trade" in x]), 1)
+        t.stop()
+
+    def test_partial_fill_books_filled_amount_only(self):
+        msgs = []
+        client = _VerifyClient([_verdict("filled", 0.40, "FILLED")])
+        t, base = self._trader(client, msgs)
+        t._try_entry("BTC5M7", base + 1_000)
+        fill = t.active["BTC5M7"]["fills"][0]
+        self.assertEqual(fill["stake"], 0.40)
+        self.assertTrue(fill["partial"])
+        t.tick(base + self.TF5 + 1_000,
+               candles_by_pair={"BTC5M7": [candle(base, "green")]})
+        self.assertAlmostEqual(t.rounds[0]["pnl"], 0.40 * 1.29)
+        t.stop()
+
+    def test_recent_rounds_amount_nowrap(self):
+        with open("webapp.html", encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn(".round-row .amt{", html)
+        amt = html.split(".round-row .amt{")[1].split("}")[0]
+        self.assertIn("white-space:nowrap", amt)
+        self.assertIn("flex:0 0 auto", amt)
+
+
+class VerifyMatchingTest(unittest.TestCase):
+    """binance_client.verify_order_fill strict matching."""
+
+    def _client(self, history, active=None):
+        from binance_client import BinancePredictionClient
+        c = BinancePredictionClient.__new__(BinancePredictionClient)
+        c._wallet_info = lambda: {"walletAddress": "0xabc",
+                                  "walletId": "w1"}
+
+        def signed_get(path, params=None):
+            if "history" in path:
+                return {"orders": history}
+            return {"orders": active or []}
+        c._signed_get = signed_get
+        return c
+
+    def _pending(self, **kw):
+        p = {"order_ids": [], "place_status": "SUCCESS",
+             "market_topic_id": "topic-btc5",
+             "market_id": "m-btc5",
+             "market_title": "Bitcoin Up or Down 5m",
+             "direction": "UP", "stake": 1.0,
+             "placed_ms": 1_700_000_000_000}
+        p.update(kw)
+        return p
+
+    def _row(self, **kw):
+        r = {"side": "BUY", "outcome": "Up", "status": "FAILED",
+             "marketTopicId": "topic-btc5", "marketId": "m-btc5",
+             "filledUsdtAmount": "0", "amountIn": "1",
+             "createTime": 1_700_000_001_000}
+        r.update(kw)
+        return r
+
+    def test_failed_row_matched_strictly(self):
+        c = self._client([self._row()])
+        v = c.verify_order_fill(self._pending())
+        self.assertEqual(v["state"], "failed")
+
+    def test_other_trades_never_match(self):
+        rows = [
+            self._row(marketTopicId="topic-other"),
+            self._row(createTime=1_699_999_000_000),  # earlier
+            self._row(outcome="Down"),
+            self._row(amountIn="2", filledUsdtAmount="0"),
+            self._row(side="SELL"),
+        ]
+        for row in rows:
+            c = self._client([row])
+            v = c.verify_order_fill(self._pending())
+            self.assertEqual(v["state"], "pending", row)
+
+    def test_order_id_match_and_filled(self):
+        row = self._row(orderId="ord-9", status="FILLED",
+                        filledUsdtAmount="1.0",
+                        marketTopicId="x", marketId="y")
+        c = self._client([row])
+        v = c.verify_order_fill(self._pending(order_ids=["ord-9"]))
+        self.assertEqual(v["state"], "filled")
+        self.assertEqual(v["filled_usdt"], 1.0)
+
+    def test_conflicting_rows_stay_pending(self):
+        rows = [self._row(),
+                self._row(status="FILLED", filledUsdtAmount="1.0",
+                          createTime=1_700_000_002_000)]
+        c = self._client(rows)
+        v = c.verify_order_fill(self._pending())
+        self.assertEqual(v["state"], "pending")
+
+    def test_place_reply_failed_short_circuits(self):
+        c = self._client([])
+        v = c.verify_order_fill(self._pending(place_status="FAILED"))
+        self.assertEqual(v["state"], "failed")

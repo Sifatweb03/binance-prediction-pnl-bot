@@ -838,6 +838,12 @@ class AutoTrader:
         # (-9000): next retry after ~5s instead of the ~10s band
         # cadence.
         self._entry_liquidity_retry = {}
+        # guard -> placed live order awaiting fill verification
+        # (2026-12-18 BTC5M7 incident: place reply OK, bundle
+        # failed later, bot booked a false WIN). Persisted in
+        # state so a restart/deploy mid-round resumes checking
+        # and never re-places blindly or books unverified PnL.
+        self.pending_verify = {}
         self._load_state()
         self._thread = None
         self._stop_thread = threading.Event()
@@ -892,6 +898,12 @@ class AutoTrader:
                 s.get("daily_report_last_sent") or "")
             self.monthly_report_last_sent = str(
                 s.get("monthly_report_last_sent") or "")
+            pv = s.get("pending_verify") or {}
+            if isinstance(pv, dict):
+                self.pending_verify = {
+                    str(k): v for k, v in pv.items()
+                    if isinstance(v, dict) and v.get("pair") in PAIRS
+                    and isinstance(v.get("round"), dict)}
             pin_id = s.get("daily_pinned_message_id")
             self.daily_pinned_message_id = (
                 int(pin_id) if str(pin_id or "").isdigit() else None)
@@ -910,6 +922,20 @@ class AutoTrader:
                 self._save_state()
         except (OSError, ValueError):
             pass
+        # Restore rounds with an unverified placed order: they
+        # stay awaiting_verify (duplicate guard held, no new
+        # order) and tick verification resumes checking Binance
+        # even while stopped, so real money is never lost track
+        # of across a deploy.
+        for guard, rec in self.pending_verify.items():
+            pair = rec["pair"]
+            rnd = dict(rec["round"])
+            rnd["state"] = "awaiting_verify"
+            self.active[pair] = rnd
+            self.entered.add(guard)
+            m = self.machines[pair]
+            m.in_round = True
+            m.cooldown_colour = rnd.get("run_colour")
         # Never resume trading after restart. Paper/live both start
         # stopped; Sifat presses Start again. (Safety, deliberate.)
         self.mode = "stopped"
@@ -938,7 +964,8 @@ class AutoTrader:
                            "monthly_report_last_sent":
                                self.monthly_report_last_sent,
                            "daily_pinned_message_id":
-                               self.daily_pinned_message_id}, f)
+                               self.daily_pinned_message_id,
+                           "pending_verify": self.pending_verify}, f)
             os.replace(tmp, self.state_file)
         except OSError as e:
             print("auto state save failed:", e)
@@ -1204,6 +1231,10 @@ class AutoTrader:
                     current_by_pair=None):
         with self.lock:
             self.last_tick_at = now_ms / 1000.0
+            # Fill verification runs in every mode (even stopped /
+            # after restart): a placed order may hold real money.
+            if self.pending_verify:
+                self._process_pending_verify(now_ms)
             if candles_by_pair is None:
                 self._prefetch_feeds()
             self._past_tick_cache = {}
@@ -1545,7 +1576,8 @@ class AutoTrader:
             # elapsed=0: advance is the earliest entry, early rule
             # (>=2.00x 15m/1H, >=1.90x 5m) + band apply in full.
             if rnd["mode"] == "live":
-                fill = self._live_entry(pair, rnd, stake, 0)
+                fill = self._live_entry(pair, rnd, stake, 0,
+                                        now_ms=now_ms)
             else:
                 fill = self._paper_entry(pair, rnd, stake, 0)
         except Exception as e:
@@ -1571,24 +1603,48 @@ class AutoTrader:
                         or "next-candle payout/market skipped"),
                 next_payout=rnd.get("last_payout"))
             return  # payout too low/market missing: normal entry tries
-        fill["advance"] = True
+        pending = bool(fill.get("pending_verify"))
+        if not pending:
+            fill["advance"] = True
+            rnd["fills"].append(fill)
+        # Pending verify: round is committed (blocks normal
+        # trigger + advance retry, so no duplicate order) but no
+        # fill is booked and no entry notification is sent until
+        # Binance order history/list proves the fill.
         self.entered.add(guard)
-        rnd["fills"].append(fill)
-        rnd["state"] = "awaiting_settle"
+        rnd["state"] = "awaiting_verify" if pending else "awaiting_settle"
         self.active[pair] = rnd
         m = self.machines[pair]
         m.in_round = True
         m.cooldown_colour = rnd["run_colour"]
         m.run_count = cfg["n"]
         self.live_errors = 0
-        self._log_advance(pair, "fired", same_dir,
-                          certainty=certainty,
-                          reason=f"advance {direction} step 1 placed")
+        self._log_advance(
+            pair, "pending_verify" if pending else "fired", same_dir,
+            certainty=certainty,
+            reason=(f"advance {direction} step 1 placed, "
+                    "verifying fill" if pending else
+                    f"advance {direction} step 1 placed"))
         self._save_state()
-        self._notify_entry(pair, rnd, fill, stake, guard)
+        if not pending:
+            self._notify_entry(pair, rnd, fill, stake, guard)
 
     def _on_candle(self, pair, candle, now_ms):
         rnd = self.active.get(pair)
+        if rnd and rnd["state"] == "awaiting_verify":
+            # Placed order not yet verified: pending-verify
+            # processor final-checks at candle end and either
+            # applies the fill (then settlement) or finishes
+            # UNFILLED. Never settle/book from candle colour.
+            # Record an advance flip silently; it is notified
+            # only if the fill is later verified.
+            if rnd.get("advance") and rnd["step"] == 1 \
+                    and candle["start_ms"] == rnd["candle_start_ms"] \
+                    - PAIRS[pair]["tf_sec"] * 1000 \
+                    and candle["colour"] != rnd["run_colour"]:
+                rnd["advance_flip"] = True
+                self._save_state()
+            return
         if rnd and rnd.get("advance") and rnd["step"] == 1 \
                 and candle["start_ms"] == rnd["candle_start_ms"] \
                 - PAIRS[pair]["tf_sec"] * 1000:
@@ -1687,7 +1743,8 @@ class AutoTrader:
         self._last_entry_try[guard] = now_ms
         try:
             if rnd["mode"] == "live":
-                fill = self._live_entry(pair, rnd, stake, elapsed)
+                fill = self._live_entry(pair, rnd, stake, elapsed,
+                                        now_ms=now_ms)
             else:
                 fill = self._paper_entry(pair, rnd, stake, elapsed)
         except Exception as e:
@@ -1705,10 +1762,16 @@ class AutoTrader:
                 if self.live_errors >= 3:
                     self.stop("Auto-stopped after 3 live API errors.")
             return
-        self._entry_liquidity_retry[guard] = False
         if fill is None:
-            return  # payout outside band yet; retry in 10s
+            return  # payout outside band / order failed; retry
+        self._entry_liquidity_retry[guard] = False
         self.entered.add(guard)
+        if fill.get("pending_verify"):
+            # Order placed, fill not yet proven: hold the guard
+            # (no duplicate), book nothing, notify nothing yet.
+            rnd["state"] = "awaiting_verify"
+            self._save_state()
+            return
         rnd["fills"].append(fill)
         rnd["state"] = "awaiting_settle"
         self.live_errors = 0
@@ -1760,7 +1823,7 @@ class AutoTrader:
         return {"step": rnd["step"], "stake": stake, "payout": payout,
                 "simulated": True, "source": "simulated"}
 
-    def _live_entry(self, pair, rnd, stake, elapsed):
+    def _live_entry(self, pair, rnd, stake, elapsed, now_ms=None):
         if self.demo:
             raise RuntimeError("demo mode; refusing live order")
         if stake > STEP_STAKE_CAPS[rnd["step"]]:
@@ -1797,23 +1860,209 @@ class AutoTrader:
             self._set_error(
                 f"market matching {pair} {rnd['direction']}: "
                 f"{rnd['unfilled_reason']}")
+            self._entry_liquidity_retry[
+                f"{rnd['id']}-s{rnd['step']}"] = False
             return None
         rnd["last_payout"] = q["payout"]
         if not entry_allowed(pair, elapsed, q["payout"]):
             rnd["unfilled_reason"] = entry_block_reason(
                 pair, elapsed, q["payout"])
+            self._entry_liquidity_retry[
+                f"{rnd['id']}-s{rnd['step']}"] = False
             return None
         # Every live order attempt is logged before placement.
         print(f"LIVE ORDER ATTEMPT {pair} {rnd['direction']} "
               f"step{rnd['step']} stake=${stake} payout={q['payout']:.4f} "
               f"quoteId={q.get('quote_id')}")
         order = client.place_market_order(q, stake)
-        return {"step": rnd["step"], "stake": stake,
+        # A place reply is NOT proof of fill (2026-12-18 16:10
+        # BTC5M7: reply OK, bundle failed later, false WIN booked).
+        # Persist a pending-verify record BEFORE checking, then
+        # verify against Binance order history/list. Only a
+        # verified fill is returned as a fill; confirmed failure
+        # returns None for retry inside the window; unknown
+        # returns a pending marker (guard held, no duplicate, no
+        # notification, no booked PnL) checked every tick.
+        from binance_client import (extract_order_ids,
+                                    extract_order_status)
+        placed_ms = int(now_ms or time.time() * 1000)
+        guard = f"{rnd['id']}-s{rnd['step']}"
+        order_ids = extract_order_ids(order)
+        fill = {"step": rnd["step"], "stake": stake,
                 "payout": q["payout"], "simulated": False,
                 "source": "binance-live",
-                "order_id": str(order.get("orderId") or order.get("id")
-                                or ""),
+                "order_id": order_ids[0] if order_ids else "",
                 "quote_id": q.get("quote_id", "")}
+        if rnd.get("advance"):
+            fill["advance"] = True
+        self.pending_verify[guard] = {
+            "guard": guard, "pair": pair,
+            "round": json.loads(json.dumps(rnd)),
+            "fill": fill, "stake": stake,
+            "direction": rnd["direction"],
+            "order_ids": order_ids,
+            "place_status": extract_order_status(order),
+            "market_topic_id": str(q.get("market_topic_id") or ""),
+            "market_id": str(q.get("market_id") or ""),
+            "market_title": str(q.get("market_title") or ""),
+            "placed_ms": placed_ms, "attempts": 0,
+            "last_check_ms": 0}
+        self._save_state()
+        verdict = self._verify_pending(guard, placed_ms)
+        if verdict["state"] == "filled":
+            self.pending_verify.pop(guard, None)
+            self._save_state()
+            return self._booked_fill(fill, verdict)
+        if verdict["state"] == "failed":
+            self.pending_verify.pop(guard, None)
+            rnd["unfilled_reason"] = (
+                "order failed"
+                + (f" ({verdict['status'].lower()})"
+                   if verdict.get("status") else "")
+                + "; retrying")
+            # Confirmed failure is a market condition like
+            # liquidity: retry on the ~5s cadence inside the
+            # entry window, never counts toward auto-stop.
+            self._entry_liquidity_retry[guard] = True
+            self._save_state()
+            return None
+        return {"pending_verify": True, "guard": guard}
+
+    @staticmethod
+    def _booked_fill(fill, verdict):
+        """Fill dict with only the verified filled amount booked.
+
+        Partial terminal fill books the filled USDT actually
+        spent; unknown amount (shares/status evidence only) books
+        the intended stake. Never invents an amount above stake.
+        """
+        out = dict(fill)
+        filled = verdict.get("filled_usdt")
+        if filled is not None and 0 < filled < out["stake"] * 0.98:
+            out["stake"] = round(float(filled), 4)
+            out["partial"] = True
+        out["filled_usdt"] = (round(float(filled), 4)
+                              if filled is not None else None)
+        out["fill_verified"] = True
+        return out
+
+    def _verify_pending(self, guard, now_ms):
+        """One verification check for a pending placed order."""
+        rec = self.pending_verify[guard]
+        rec["attempts"] = int(rec.get("attempts") or 0) + 1
+        rec["last_check_ms"] = int(now_ms)
+        client = self._client() if self.live_client_factory else None
+        if client is None or not hasattr(client, "verify_order_fill"):
+            return {"state": "pending", "filled_usdt": None,
+                    "status": "",
+                    "detail": "fill verification unavailable"}
+        try:
+            return client.verify_order_fill(rec)
+        except Exception as e:
+            self._set_error(
+                f"fill verify {rec['pair']}: {e}")
+            return {"state": "pending", "filled_usdt": None,
+                    "status": "", "detail": str(e)[:120]}
+
+    def _process_pending_verify(self, now_ms):
+        """Tick check of placed-but-unverified live orders.
+
+        Filled -> apply fill + entry notification now (not
+        before). Confirmed failed -> release guard for retry
+        inside the entry window (advance before candle start
+        un-commits so advance retry resumes; otherwise normal
+        entry retry). Still unknown at candle end -> finish
+        UNFILLED "order fill not verified", PnL 0 for the step,
+        sanitized detail to /healthz. Runs in every mode.
+        """
+        for guard in list(self.pending_verify):
+            rec = self.pending_verify.get(guard)
+            if not rec:
+                continue
+            pair = rec["pair"]
+            cfg = PAIRS[pair]
+            rnd = self.active.get(pair)
+            if rnd is None or rnd["id"] != rec["round"]["id"]:
+                rnd = dict(rec["round"])
+                rnd["state"] = "awaiting_verify"
+                self.active[pair] = rnd
+                m = self.machines[pair]
+                m.in_round = True
+                m.cooldown_colour = rnd.get("run_colour")
+            self.entered.add(guard)
+            candle_end = (rnd["candle_start_ms"]
+                          + cfg["tf_sec"] * 1000)
+            last = int(rec.get("last_check_ms") or 0)
+            if (now_ms - last < 4_000 and rec.get("attempts")
+                    and now_ms < candle_end):
+                continue  # ~5s tick cadence; final check at end
+            verdict = self._verify_pending(guard, now_ms)
+            if verdict["state"] == "filled":
+                self.pending_verify.pop(guard, None)
+                fill = self._booked_fill(rec["fill"], verdict)
+                if not any(f.get("step") == fill["step"]
+                           for f in rnd["fills"]):
+                    rnd["fills"].append(fill)
+                rnd["state"] = "awaiting_settle"
+                self.live_errors = 0
+                self._save_state()
+                if rnd.get("advance_flip"):
+                    self._notify_safe(
+                        f"⚠️ {pair} advance signal flipped at close"
+                        f" ({rnd['run_colour']} run broke) — advance"
+                        f" {rnd['direction'].title()} trade already"
+                        " placed, round continues.",
+                        mode=rnd["mode"])
+                self._notify_entry(pair, rnd, fill, fill["stake"],
+                                   guard)
+            elif verdict["state"] == "failed":
+                self.pending_verify.pop(guard, None)
+                self.entered.discard(guard)
+                reason = ("order failed"
+                          + (f" ({verdict['status'].lower()})"
+                             if verdict.get("status") else ""))
+                if (rnd.get("advance") and rnd["step"] == 1
+                        and not rnd["fills"]
+                        and now_ms < rnd["candle_start_ms"]):
+                    # Advance order confirmed failed before the
+                    # candle starts: un-commit so advance retry
+                    # (certainty cached) tries again next tick,
+                    # still no duplicate possible.
+                    self.active.pop(pair, None)
+                    m = self.machines[pair]
+                    m.in_round = False
+                    m.cooldown_colour = None
+                    m.run_count = max(0, cfg["n"] - 1)
+                    self._log_advance(
+                        pair, "entry_error",
+                        "UP" if rnd["direction"] == "DOWN"
+                        else "DOWN",
+                        reason=reason + "; advance retrying",
+                        next_payout=rnd.get("last_payout"))
+                else:
+                    elapsed = ((now_ms - rnd["candle_start_ms"])
+                               / 1000.0)
+                    rnd["state"] = "awaiting_entry"
+                    rnd["unfilled_reason"] = reason + (
+                        "; retrying"
+                        if elapsed <= cfg["retry_sec"] else "")
+                    self._entry_liquidity_retry[guard] = True
+                    self._last_entry_try[guard] = now_ms
+                self._save_state()
+            elif now_ms >= candle_end:
+                # Inconclusive through settlement: never book a
+                # win/loss from candle colour for an unverified
+                # order. Step2 keeps the step1 loss already booked.
+                self.pending_verify.pop(guard, None)
+                rnd["unfilled_reason"] = "order fill not verified"
+                self._set_error(
+                    f"fill verify {pair} {rnd['direction']} "
+                    f"step{rnd['step']}: inconclusive at settle "
+                    f"({verdict.get('detail') or 'unknown'})")
+                self._finish_round(pair, rnd, filled=False,
+                                   last_colour=rnd["run_colour"])
+            else:
+                self._save_state()
 
     def _settle_step(self, pair, rnd, candle):
         fill = rnd["fills"][-1]
@@ -2013,6 +2262,13 @@ class AutoTrader:
                 "tick_duration_ms": self.tick_duration_ms,
                 "tick_max_ms": self.tick_max_ms,
                 "last_market_debug": self.last_market_debug,
+                "pending_verify": [
+                    {"pair": r["pair"],
+                     "step": r["round"].get("step"),
+                     "attempts": r.get("attempts"),
+                     "age_sec": int(now - (r.get("placed_ms")
+                                           or 0) / 1000)}
+                    for r in self.pending_verify.values()],
                 "past_markets": self._past_health(),
                 "state_file": self.state_file,
                 "state_persistent": bool(
@@ -2071,7 +2327,8 @@ class AutoTrader:
         out = []
         for pair, rnd in self.active.items():
             if rnd["state"] not in ("awaiting_settle",
-                                    "awaiting_entry"):
+                                    "awaiting_entry",
+                                    "awaiting_verify"):
                 continue
             cfg = PAIRS[pair]
             settle_ms = rnd["candle_start_ms"] + cfg["tf_sec"] * 1000

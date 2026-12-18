@@ -195,7 +195,8 @@ box-shadow:0 2px 8px rgba(0,0,0,.35)}
 .switch.on{background:var(--gold)}.switch.on::after{left:25px}
 .round-row{display:flex;gap:9px;align-items:center;background:var(--panel);
 border:1px solid var(--border);border-radius:15px;padding:13px 16px;margin-bottom:8px;font-size:14.5px}
-.round-row .amt{margin-left:auto;font-weight:800;font-variant-numeric:tabular-nums}
+.round-row .amt{margin-left:auto;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap;flex:0 0 auto}
+.round-row>span:first-child{flex:1 1 auto;min-width:0}
 .round-row .ct{color:var(--gray);font-size:12px}
 .run-line{color:var(--gray);font-size:13px;font-weight:700;margin-top:7px;
 font-variant-numeric:tabular-nums}
@@ -1147,7 +1148,9 @@ function renderBot(st) {
   const open = st.open_trades || [];
   $("openTrades").innerHTML = open.length ? open.map(r => {
     const dir = r.direction === "UP" ? "Up" : "Down";
-    const state = r.state === "awaiting_entry"
+    const state = r.state === "awaiting_verify"
+      ? "Verifying fill"
+      : r.state === "awaiting_entry"
       ? "Entry pending"
       : (r.winning === true ? '<span class="win">Winning</span>'
         : r.winning === false ? '<span class="lose">Losing</span>'

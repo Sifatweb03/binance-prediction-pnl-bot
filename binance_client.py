@@ -1448,6 +1448,8 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
             q = parse_quote(data, stake_usdt,
                             allow_low_payout=allow_low_payout)
             q.update({"token_id": cached_token,
+                      "market_topic_id": cached_rec.get("topic_id", ""),
+                      "market_id": cached_rec.get("market_id", ""),
                       "market_title": cached_rec.get("title", ""),
                       "window_start_ms": candle_end_ms
                       - cfg["tf_sec"] * 1000,
@@ -1526,6 +1528,8 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
                             q = parse_quote(data, stake_usdt,
                                             allow_low_payout=allow_low_payout)
                             q.update({"token_id": tok,
+                                      "market_topic_id": rec.get("topic_id", ""),
+                                      "market_id": rec.get("market_id", ""),
                                       "market_title": rec.get("title", ""),
                                       "window_start_ms": candle_end_ms - cfg["tf_sec"] * 1000,
                                       "window_end_ms": candle_end_ms,
@@ -1572,6 +1576,8 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
                 rejected_tokens.add(token)
                 continue
             q.update({"token_id": token, "market_title": title,
+                      "market_topic_id": _topic_id(topic) or "",
+                      "market_id": _market_id(topic, market) or "",
                       "window_start_ms": w_start,
                       "window_end_ms": w_end,
                       "wallet": wallet, "raw": data})
@@ -1608,6 +1614,267 @@ def place_market_order(self, quote, stake_usdt):
     if not isinstance(data, dict):
         raise BinanceError(f"place-order unexpected reply: {data!r:.200}")
     return data
+
+
+# --- Order fill verification (Sifat 2026-12-18 incident) ---
+# 2026-12-18 16:10 Dhaka BTC5M7 Up $1 @2.29x: place-order-bundle
+# replied OK, the bot booked WIN +$1.29, but Binance app showed
+# "Buy Failed" and no Buy Success — the bundle failed AFTER the
+# reply. A place reply is therefore NEVER proof of fill. Entry is
+# only treated as filled after the order is found in order/history
+# or order/list with a filled amount / filled status, matched
+# strictly (order id first, else topic/market id + outcome + side
+# + stake + placement time). Unknown stays pending: no duplicate
+# order, no booked win/loss.
+_ORDER_ID_KEYS = ("orderId", "order_id", "bundleId", "bundle_id",
+                  "clientOrderId", "client_order_id", "id")
+_ORDER_STATUS_KEYS = ("status", "orderStatus", "state",
+                      "orderState", "bundleStatus")
+_TERMINAL_BAD = ("FAIL", "REJECT", "CANCEL", "EXPIRE", "ERROR",
+                 "ABORT")
+_TERMINAL_GOOD = ("FILL", "COMPLET", "SUCCESS", "SETTL", "CLOSED",
+                  "DONE")
+
+
+def _walk_values(obj, keys, depth=0):
+    """All values for `keys` in nested dicts/lists (depth-capped)."""
+    out = []
+    if depth > 3:
+        return out
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in keys and v not in (None, "", 0, "0"):
+                out.append(str(v))
+            out.extend(_walk_values(v, keys, depth + 1))
+    elif isinstance(obj, list):
+        for v in obj[:20]:
+            out.extend(_walk_values(v, keys, depth + 1))
+    return out
+
+
+def extract_order_ids(reply):
+    """Order/bundle ids from a place-order reply (any nesting)."""
+    seen, out = set(), []
+    for v in _walk_values(reply, _ORDER_ID_KEYS):
+        if v not in seen:
+            seen.add(v)
+            out.append(v)
+    return out
+
+
+def extract_order_status(reply):
+    vals = _walk_values(reply, _ORDER_STATUS_KEYS)
+    return vals[0].upper() if vals else ""
+
+
+def _row_status(o):
+    for k in _ORDER_STATUS_KEYS:
+        if o.get(k):
+            return str(o[k]).upper()
+    return ""
+
+
+def _row_filled_usdt(o):
+    """Filled USDT only from explicit filled* fields (None if absent)."""
+    for k in ("filledUsdtAmount", "filledAmount", "filledUsdt",
+              "filled_amount"):
+        if o.get(k) is not None:
+            return float(_amount_dec(o[k]))
+    return None
+
+
+def _row_requested_usdt(o):
+    for k in ("amountIn", "requestedAmount", "totalAmount",
+              "amount", "usdtAmount", "stake"):
+        if o.get(k) is not None:
+            v = float(_amount_dec(o[k]))
+            if v > 0:
+                return v
+    return None
+
+
+def _row_filled_shares(o):
+    for k in ("filledShareQty", "filledShares", "filledQty"):
+        if o.get(k) is not None:
+            return float(_amount_dec(o[k]))
+    return None
+
+
+def _row_time_ms(o):
+    for k in ("createTime", "createdTime", "create_time",
+              "createdAt", "orderTime", "terminalTime",
+              "modifyTime", "updateTime", "updatedTime"):
+        t = _time_ms(o.get(k))
+        if t:
+            return t
+    return 0
+
+
+def _row_matches(o, pending):
+    """Strict match of an order row to a placed pending order."""
+    if not isinstance(o, dict):
+        return False
+    row_ids = set(extract_order_ids(o))
+    want_ids = set(pending.get("order_ids") or [])
+    if want_ids and row_ids:
+        return bool(want_ids & row_ids)
+    side = str(o.get("side") or o.get("tradeSide") or "").upper()
+    if side != "BUY":
+        return False
+    outcome = str(o.get("outcome") or o.get("outcomeName")
+                  or "").strip().lower()
+    want_dir = str(pending.get("direction") or "").upper()
+    if want_dir == "UP" and not outcome.startswith("up"):
+        return False
+    if want_dir == "DOWN" and not outcome.startswith("down"):
+        return False
+    topic_id = str(pending.get("market_topic_id") or "")
+    market_id = str(pending.get("market_id") or "")
+    if topic_id or market_id:
+        if topic_id and str(o.get("marketTopicId") or "") != topic_id:
+            return False
+        if market_id and str(o.get("marketId") or "") != market_id:
+            return False
+    else:
+        title = str(o.get("marketTopicTitle") or o.get("marketTitle")
+                    or o.get("title") or "").strip()
+        if not title or title != str(
+                pending.get("market_title") or "").strip():
+            return False
+    stake = float(pending.get("stake") or 0)
+    amounts = [a for a in (_row_filled_usdt(o),
+                           _row_requested_usdt(o)) if a]
+    tol = max(0.02, stake * 0.02)
+    if not amounts or not any(abs(a - stake) <= tol
+                              for a in amounts):
+        # A partial fill below stake still counts as this order
+        # when ids/title/outcome already matched exactly and the
+        # row is terminal; amount check only rejects rows whose
+        # amounts are clearly a different stake.
+        filled = _row_filled_usdt(o)
+        status = _row_status(o)
+        terminal = any(b in status for b in
+                       _TERMINAL_BAD + _TERMINAL_GOOD)
+        if not (filled and 0 < filled < stake and terminal):
+            return False
+    placed_ms = int(pending.get("placed_ms") or 0)
+    row_ms = _row_time_ms(o)
+    if placed_ms and row_ms and row_ms < placed_ms - 15_000:
+        return False  # an earlier trade in the same market
+    return True
+
+
+def _classify_order_row(o, stake):
+    """filled | failed | pending for one matched order row."""
+    status = _row_status(o)
+    filled = _row_filled_usdt(o)
+    shares = _row_filled_shares(o)
+    terminal_bad = any(b in status for b in _TERMINAL_BAD)
+    terminal_good = any(g in status for g in _TERMINAL_GOOD)
+    if filled is not None and filled > 0:
+        if filled >= stake * 0.98:
+            return "filled", filled, status
+        if terminal_bad or terminal_good:
+            return "filled", filled, status  # partial, terminal
+        return "pending", filled, status  # still filling
+    if shares and shares > 0:
+        # Shares received prove a fill; USDT amount unknown.
+        return "filled", None, status
+    if terminal_bad:
+        return "failed", 0.0, status
+    if terminal_good and filled is None:
+        # Filled/completed status but no amount fields at all:
+        # status is the only evidence; book the stake upstream.
+        return "filled", None, status
+    return "pending", filled, status
+
+
+def verify_order_fill(self, pending):
+    """Verify a placed order actually filled.
+
+    pending: {order_ids, place_status, market_topic_id, market_id,
+    market_title, direction, stake, placed_ms}. Returns
+    {state: filled|failed|pending, filled_usdt, status, detail}.
+    Never guesses: no strict match or conflicting matches stay
+    pending so the caller neither duplicates nor books PnL.
+    """
+    stake = float(pending.get("stake") or 0)
+    place_status = str(pending.get("place_status") or "").upper()
+    if any(b in place_status for b in _TERMINAL_BAD):
+        return {"state": "failed", "filled_usdt": 0.0,
+                "status": place_status,
+                "detail": "place reply status " + place_status}
+    wallet = self._wallet_info()
+    rows, errors = [], []
+
+    def fetch(path, params):
+        try:
+            data = self._signed_get(path, params)
+        except Exception as e:
+            errors.append(str(e)[:120])
+            return
+        if isinstance(data, dict):
+            rows.extend(data.get("orders") or data.get("data")
+                        or data.get("positions") or [])
+        elif isinstance(data, list):
+            rows.extend(data)
+
+    def evaluate():
+        matched, seen = [], set()
+        for o in rows:
+            if not _row_matches(o, pending):
+                continue
+            key = (tuple(sorted(extract_order_ids(o))),
+                   _row_status(o), _row_filled_usdt(o),
+                   _row_time_ms(o))
+            if key in seen:
+                continue
+            seen.add(key)
+            matched.append(o)
+        if not matched:
+            return None
+        verdicts = [_classify_order_row(o, stake) for o in matched]
+        states = {v[0] for v in verdicts}
+        if "filled" in states and "failed" in states:
+            return {"state": "pending", "filled_usdt": None,
+                    "status": ",".join(
+                        sorted({v[2] for v in verdicts})),
+                    "detail": "conflicting order rows; not guessing"}
+        if "filled" in states:
+            filled_vals = [v[1] for v in verdicts
+                           if v[0] == "filled" and v[1] is not None]
+            return {"state": "filled",
+                    "filled_usdt": (max(filled_vals)
+                                    if filled_vals else None),
+                    "status": next(v[2] for v in verdicts
+                                   if v[0] == "filled"),
+                    "detail": "fill verified in order history/list"}
+        if states == {"failed"}:
+            return {"state": "failed", "filled_usdt": 0.0,
+                    "status": verdicts[0][2],
+                    "detail": "order terminal failed in history/list"}
+        return {"state": "pending", "filled_usdt": None,
+                "status": ",".join(sorted({v[2] for v in verdicts})),
+                "detail": "order still pending in history/list"}
+
+    # History first (all statuses); active list only if history
+    # has no decisive match, keeping the entry tick fast.
+    fetch("/sapi/v1/w3w/wallet/prediction/order/history",
+          {"walletAddress": wallet["walletAddress"],
+           "offset": 0, "limit": 50})
+    verdict = evaluate()
+    if verdict is None or verdict["state"] == "pending":
+        fetch("/sapi/v1/w3w/wallet/prediction/order/list",
+              {"walletAddress": wallet["walletAddress"],
+               "limit": 50})
+        verdict = evaluate() or verdict
+    if verdict is None:
+        detail = "order not found in history/list yet"
+        if errors:
+            detail += "; " + "; ".join(errors)
+        return {"state": "pending", "filled_usdt": None,
+                "status": "", "detail": detail}
+    return verdict
 
 
 # --- Past Markets authoritative outcomes (Sifat 2026-12-17) ---
@@ -2029,6 +2296,7 @@ BinancePredictionClient.quote_for = quote_for
 BinancePredictionClient.outcome_price_for = outcome_price_for
 BinancePredictionClient.certainty_payout = certainty_payout
 BinancePredictionClient.place_market_order = place_market_order
+BinancePredictionClient.verify_order_fill = verify_order_fill
 BinancePredictionClient.order_history = order_history
 BinancePredictionClient.past_candles = past_candles
 
