@@ -699,15 +699,29 @@ def simulated_payout(round_id, pair_key=None):
     return round(1.85 + (h % 46) / 100.0, 2)  # 1.85x - 2.30x
 
 
+def default_state_file():
+    """Persistent state path (Sifat 2026-12-18: update-e data
+    chole jay). STATE_FILE env wins; else Railway Volume mount
+    (RAILWAY_VOLUME_MOUNT_PATH, default /data) when mounted;
+    else local auto_state.json beside the code."""
+    env = os.environ.get("STATE_FILE") \
+        or os.environ.get("AUTO_STATE_FILE")
+    if env:
+        return env
+    mount = os.environ.get("RAILWAY_VOLUME_MOUNT_PATH") or "/data"
+    if os.path.isdir(mount) and os.access(mount, os.W_OK):
+        return os.path.join(mount, "state.json")
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "auto_state.json")
+
+
 class AutoTrader:
     """Engine: paper by default, live double-gated, bot-ledger PnL only."""
 
     def __init__(self, state_file=None, notify=None, demo=False,
                  feed=None, live_client_factory=None):
-        self.state_file = state_file or os.environ.get(
-            "AUTO_STATE_FILE",
-            os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                         "auto_state.json"))
+        self.state_file = state_file or default_state_file()
+        self._migrate_state_file()
         self.notify = notify or (lambda text: print("[auto]", text))
         self.demo = demo
         self.feed = feed or BinanceFeed()
@@ -777,6 +791,26 @@ class AutoTrader:
         self._stop_thread = threading.Event()
 
     # ---------- persistence ----------
+    def _migrate_state_file(self):
+        """First boot on the volume: copy the old local state so
+        rounds/settings survive the move. Never overwrites."""
+        try:
+            if os.path.exists(self.state_file):
+                return
+            legacy = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                "auto_state.json")
+            if os.path.abspath(legacy) == os.path.abspath(
+                    self.state_file) or not os.path.exists(legacy):
+                return
+            os.makedirs(os.path.dirname(self.state_file),
+                        exist_ok=True)
+            import shutil
+            shutil.copyfile(legacy, self.state_file)
+            print(f"state migrated {legacy} -> {self.state_file}")
+        except OSError as e:
+            print("state migration failed:", e)
+
     def _load_state(self):
         try:
             with open(self.state_file) as f:
@@ -825,6 +859,9 @@ class AutoTrader:
 
     def _save_state(self):
         try:
+            parent = os.path.dirname(self.state_file)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
             tmp = self.state_file + ".tmp"
             with open(tmp, "w") as f:
                 json.dump({"defaults_version": DEFAULTS_VERSION,
@@ -1823,6 +1860,10 @@ class AutoTrader:
                 "tick_max_ms": self.tick_max_ms,
                 "last_market_debug": self.last_market_debug,
                 "past_markets": self._past_health(),
+                "state_file": self.state_file,
+                "state_persistent": bool(
+                    os.environ.get("RAILWAY_VOLUME_MOUNT_PATH"))
+                    or self.state_file.startswith("/data/"),
             }
 
     def status(self):

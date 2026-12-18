@@ -3056,3 +3056,38 @@ class AdvanceMarketSearchPaginationTest(unittest.TestCase):
         self.assertEqual(len(topics), 100)
         lists = [q for p, q in c.calls if "list" in p]
         self.assertLess(len(lists), 30)  # no infinite loop
+
+
+class PersistentStateTest(unittest.TestCase):
+    def test_state_file_env_and_volume_default(self):
+        from auto_trade import default_state_file
+        old = {k: os.environ.get(k) for k in
+               ("STATE_FILE", "AUTO_STATE_FILE",
+                "RAILWAY_VOLUME_MOUNT_PATH")}
+        try:
+            os.environ["STATE_FILE"] = "/data/state.json"
+            self.assertEqual(default_state_file(),
+                             "/data/state.json")
+            del os.environ["STATE_FILE"]
+            os.environ.pop("AUTO_STATE_FILE", None)
+            with tempfile.TemporaryDirectory() as d:
+                os.environ["RAILWAY_VOLUME_MOUNT_PATH"] = d
+                self.assertEqual(default_state_file(),
+                                 os.path.join(d, "state.json"))
+            os.environ["RAILWAY_VOLUME_MOUNT_PATH"] = \
+                "/nonexistent-volume-xyz"
+            self.assertTrue(default_state_file()
+                            .endswith("auto_state.json"))
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_health_reports_state_path(self):
+        t = make_trader(demo=True)
+        h = t.health()
+        self.assertEqual(h["state_file"], t.state_file)
+        self.assertIn("state_persistent", h)
+        t.stop()
