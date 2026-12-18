@@ -2975,3 +2975,84 @@ class AdvanceFailureModesTest(unittest.TestCase):
         self.assertIn("past_markets", h)
         self.assertIn("last_market_debug", h)
         t.stop()
+
+
+class AdvanceMarketSearchPaginationTest(unittest.TestCase):
+    """2026-12-18 10:44 ETH advance: next 15m topic beyond the
+    old 5-page RECOMMENDED list cap (seen 4, window 0)."""
+
+    def _client(self, handler):
+        from binance_client import BinancePredictionClient
+        c = BinancePredictionClient.__new__(BinancePredictionClient)
+        c.calls = []
+        def signed_get(path, params=None):
+            c.calls.append((path, dict(params or {})))
+            return handler(path, params or {})
+        c._signed_get = signed_get
+        return c
+
+    def _topic(self, tid, title="Other market"):
+        return {"marketTopicId": str(tid), "title": title,
+                "markets": [{"symbol": "ETHUSDT",
+                             "tradingStatus": "OPEN",
+                             "outcomes": [{"name": "Up",
+                                           "tokenId": "u"},
+                                          {"name": "Down",
+                                           "tokenId": "d"}]}]}
+
+    def test_search_uses_query_param_and_timeframe_keywords(self):
+        c = self._client(lambda p, q: {"marketTopics": []})
+        c._market_topics("ETH")
+        searches = [q for p, q in c.calls if "search" in p]
+        self.assertTrue(searches)
+        self.assertTrue(all("query" in q for q in searches))
+        self.assertTrue(all(q["limit"] <= 50 for q in searches))
+        kws = {q["query"] for q in searches}
+        self.assertIn("Ethereum Up or Down 15m", kws)
+
+    def test_list_sorted_newest_and_soonest(self):
+        c = self._client(lambda p, q: {"marketTopics": [],
+                                       "hasMore": False})
+        c._market_topics("ETH")
+        lists = [q for p, q in c.calls if "list" in p]
+        sorts = {(q.get("sortBy"), q.get("orderBy"))
+                 for q in lists}
+        self.assertIn(("CREATED_TIME", "DESC"), sorts)
+        self.assertIn(("END_DATE", "ASC"), sorts)
+
+    def test_deep_pagination_finds_topic_beyond_page5(self):
+        # Next-candle topic only on list page 8 (offset 700).
+        nxt = self._topic(999, "Ethereum Up or Down - next")
+        def handler(path, q):
+            if "search" in path:
+                return {"marketTopics": []}
+            if q.get("sortBy") == "CREATED_TIME" \
+                    and not q.get("l1Category"):
+                off = q["offset"]
+                if off >= 700:
+                    return {"marketTopics": [nxt],
+                            "hasMore": False, "total": 701}
+                return {"marketTopics": [
+                    self._topic(off + i) for i in range(100)],
+                    "hasMore": True, "total": 701}
+            return {"marketTopics": [], "hasMore": False}
+        c = self._client(handler)
+        shallow = c._market_topics("ETH")
+        self.assertNotIn("999", {t["marketTopicId"]
+                                 for t in shallow})
+        deep = c._market_topics("ETH", deep=True)
+        self.assertIn("999", {t["marketTopicId"] for t in deep})
+
+    def test_pagination_stops_on_total_and_no_new(self):
+        def handler(path, q):
+            if "search" in path:
+                return {"marketTopics": []}
+            # Server ignoring offset: same page forever.
+            return {"marketTopics": [self._topic(i)
+                                     for i in range(100)],
+                    "hasMore": True, "total": 100000}
+        c = self._client(handler)
+        topics = c._market_topics("ETH", deep=True)
+        self.assertEqual(len(topics), 100)
+        lists = [q for p, q in c.calls if "list" in p]
+        self.assertLess(len(lists), 30)  # no infinite loop

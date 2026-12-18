@@ -248,10 +248,25 @@ def _wallet_info(self):
 # l1Category=crypto only, so stock markets (NVIDIA) never appeared.
 # Now: keyword search per asset + list across categories, title
 # time-window parsing (ET/UTC), detail fetch when outcomes missing.
-_SEARCH_KEYWORDS = {"BTC": ("Bitcoin Up or Down", "BTC Up or Down"),
-                    "ETH": ("Ethereum Up or Down", "ETH Up or Down"),
-                    "NVDA": ("NVIDIA Up or Down", "NVDA Up or Down")}
+_SEARCH_KEYWORDS = {
+    "BTC": ("Bitcoin Up or Down", "BTC Up or Down",
+            "Bitcoin Up or Down 15m", "BTC Up or Down 5m",
+            "Bitcoin Up or Down 1h"),
+    "ETH": ("Ethereum Up or Down", "ETH Up or Down",
+            "Ethereum Up or Down 15m", "ETH Up or Down 5m",
+            "Ethereum Up or Down 1h"),
+    "NVDA": ("NVIDIA Up or Down", "NVDA Up or Down",
+             "NVIDIA Corporation Up or Down",
+             "NVDA Up or Down 15m")}
 _LIST_CATEGORIES = (None, "crypto", "stocks", "stock", "finance")
+# List sorts (Binance docs): sortBy RECOMMENDED/VOLUME/PARTICIPANTS/
+# CREATED_TIME/END_DATE, orderBy ASC/DESC, limit max 100, offset
+# pagination, response {marketTopics,total,hasMore}. The default
+# RECOMMENDED order buried the next-candle topic beyond page 5
+# (advance ETH 2026-12-18 10:44: seen 4, window 0; normal entry
+# filled at candle start). Newest-first + soonest-ending surface
+# current/next candle topics on the first pages.
+_LIST_SORTS = (("CREATED_TIME", "DESC"), ("END_DATE", "ASC"))
 
 
 def _topics_from(data):
@@ -266,16 +281,20 @@ def _topics_from(data):
     return []
 
 
-def _market_topics(self, asset=None):
+def _market_topics(self, asset=None, deep=False):
     """Topics from keyword search + category lists, deduped, cached
     8s per asset (entry retries every 10s; do not hammer the API).
-    Any single source failing is ignored if another succeeds."""
+    Any single source failing is ignored if another succeeds.
+    deep=True (advance fresh re-search): paginate the full list
+    (25 pages/sort) until the next-candle topic is found; the
+    shallow path stops at 3 pages/sort since CREATED_TIME DESC /
+    END_DATE ASC put current+next topics first."""
     cache = getattr(self, "_topics_cache", None)
     if cache is None:
         cache = self._topics_cache = {}
     now = time.time()
     hit = cache.get(asset)
-    if hit and now - hit[0] < 8:
+    if hit and now - hit[0] < 8 and (hit[2] or not deep):
         return hit[1]
     topics, seen, errors = [], set(), []
 
@@ -290,37 +309,69 @@ def _market_topics(self, asset=None):
                 seen.add(key)
                 topics.append(t)
 
+    # Keyword search: documented param is `query`, limit max 50.
+    # (The old code sent `keyword` first and broke on any success,
+    # so a silently-ignored param returned too few topics.)
+    # Paginate each keyword until a short page / no new topics.
     for kw in _SEARCH_KEYWORDS.get(asset, ()):
-        for param in ("keyword", "keywords", "query"):
-            try:
-                add(_topics_from(self._signed_get(
-                    "/sapi/v1/w3w/wallet/prediction/market/search",
-                    {param: kw, "offset": 0, "limit": 100})))
-                break
-            except Exception as e:
-                errors.append(f"search {kw}: {e}")
-    for cat in _LIST_CATEGORIES:
         offset = 0
-        for _ in range(5):
-            params = {"offset": offset, "limit": 100}
-            if cat:
-                params["l1Category"] = cat
+        for _ in range(4):
+            before = len(topics)
             try:
                 data = self._signed_get(
-                    "/sapi/v1/w3w/wallet/prediction/market/list", params)
+                    "/sapi/v1/w3w/wallet/prediction/market/search",
+                    {"query": kw, "offset": offset, "limit": 50})
             except Exception as e:
-                errors.append(f"list {cat}: {e}")
+                errors.append(f"search {kw}: {e}")
                 break
             batch = _topics_from(data)
             add(batch)
             offset += len(batch)
-            if not batch or not (isinstance(data, dict)
-                                 and data.get("hasMore")):
+            if len(batch) < 50 or len(topics) == before:
                 break
+            if isinstance(data, dict) and data.get("hasMore") is False:
+                break
+    # Market list: newest-first + soonest-ending, paginated well
+    # past the old 5-page RECOMMENDED cap (total topics >2k, the
+    # next-candle topic sat beyond it). Stop on short page,
+    # hasMore=false, offset>=total, or a page with nothing new.
+    for sort_by, order_by in _LIST_SORTS:
+        for cat in _LIST_CATEGORIES:
+            # Full pagination only for the unfiltered + crypto
+            # lists; other categories are a NVDA safety net.
+            max_pages = (25 if deep else 3) \
+                if cat in (None, "crypto") else 3
+            offset = 0
+            for _ in range(max_pages):
+                params = {"offset": offset, "limit": 100,
+                          "sortBy": sort_by, "orderBy": order_by}
+                if cat:
+                    params["l1Category"] = cat
+                try:
+                    data = self._signed_get(
+                        "/sapi/v1/w3w/wallet/prediction/market/list",
+                        params)
+                except Exception as e:
+                    errors.append(f"list {cat} {sort_by}: {e}")
+                    break
+                batch = _topics_from(data)
+                before = len(topics)
+                add(batch)
+                offset += len(batch)
+                if not batch or len(batch) < 100:
+                    break
+                if len(topics) == before:
+                    break  # server ignoring offset; do not loop
+                if isinstance(data, dict):
+                    if data.get("hasMore") is False:
+                        break
+                    total = data.get("total")
+                    if total is not None and offset >= int(total):
+                        break
     if not topics and errors:
         raise BinanceError("market list/search failed: "
                            + "; ".join(errors)[:200])
-    cache[asset] = (now, topics)
+    cache[asset] = (now, topics, deep)
     return topics
 
 
@@ -1151,8 +1202,15 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
             cache = getattr(self, "_topics_cache", None)
             if cache is not None:
                 cache.pop(cfg["asset"], None)  # fresh re-search
-        topics = _topics_for_cfg(
-            self, cfg, self._market_topics(cfg["asset"]))
+        # Advance / fresh retry: deep-paginate the market list
+        # until the next-candle topic appears (it sat beyond the
+        # old 5-page RECOMMENDED cap, 2026-12-18 10:44 ETH).
+        try:
+            raw_topics = self._market_topics(
+                cfg["asset"], deep=bool(fresh_retry and attempt))
+        except TypeError:
+            raw_topics = self._market_topics(cfg["asset"])
+        topics = _topics_for_cfg(self, cfg, raw_topics)
         candidates, dbg = find_market_candidates(
             topics, cfg, direction, candle_end_ms)
         filled, seen_tokens = [], set()
@@ -1610,7 +1668,11 @@ def past_candles(self, cfg, now_ms):
         if key in state["tracked"] or key in state["settled"]:
             continue
         last = state["discovery"].get(key, 0)
-        if last == -1 or now_ms - last < PAST_DISCOVERY_RETRY_MS:
+        # Next-candle market: prefetch early + retry every 5s so
+        # the advance entry has the token cached before close.
+        retry_ms = 5_000 if start > current_start \
+            else PAST_DISCOVERY_RETRY_MS
+        if last == -1 or now_ms - last < retry_ms:
             continue
         state["discovery"][key] = now_ms
         candidates, _dbg = find_market_candidates(
