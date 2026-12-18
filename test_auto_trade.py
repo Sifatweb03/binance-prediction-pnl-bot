@@ -63,6 +63,19 @@ class MachineTest(unittest.TestCase):
         ev = m.on_closed_candle(4 * TF, "red")
         self.assertEqual(ev[0]["direction"], "UP")
 
+    def test_settling_candle_not_counted_twice(self):
+        # 2026-12-18 ETH: green,green -> DOWN win on red candle, then
+        # feed replay of that red candle must not signal UP (needs
+        # a second, distinct red candle).
+        m = PairMachine("ETH")
+        m.on_closed_candle(0, "green")
+        ev = m.on_closed_candle(TF, "green")
+        self.assertEqual(ev[0]["direction"], "DOWN")
+        m.round_finished("red", candle_start_ms=2 * TF)
+        self.assertEqual(m.on_closed_candle(2 * TF, "red"), [])
+        ev = m.on_closed_candle(3 * TF, "red")
+        self.assertEqual(ev[0]["direction"], "UP")
+
     def test_eth5_needs_five(self):
         m = PairMachine("ETH5")
         for i in range(4):

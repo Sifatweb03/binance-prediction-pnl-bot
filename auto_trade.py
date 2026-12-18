@@ -396,7 +396,7 @@ class PairMachine:
             self.cooldown_colour = colour
         return events
 
-    def round_finished(self, last_colour):
+    def round_finished(self, last_colour, candle_start_ms=None):
         """Call when a round ends (win/stop/unfilled) after settlement.
 
         Cooldown stays until a closed candle breaks the run colour.
@@ -404,6 +404,12 @@ class PairMachine:
         that candle counts as run_count=1 of the new colour.
         """
         self.in_round = False
+        if candle_start_ms is not None and (
+                self.last_candle_start is None
+                or candle_start_ms > self.last_candle_start):
+            # Settling candle already counted here; feed replay of the
+            # same candle must not count it again (false next signal).
+            self.last_candle_start = candle_start_ms
         if self.cooldown_colour is not None and last_colour != self.cooldown_colour:
             self.cooldown_colour = None
             self.run_colour, self.run_count = last_colour, 1
@@ -1730,7 +1736,8 @@ class AutoTrader:
         self.rounds.append(record)
         if rnd["mode"] == "paper":
             self.paper_balance = round(self.paper_balance + rnd["pnl"], 4)
-        self.machines[pair].round_finished(last_colour)
+        self.machines[pair].round_finished(
+            last_colour, candle_start_ms=rnd.get("candle_start_ms"))
         self.active.pop(pair, None)
         notify_key = f"result:{rnd['id']}"
         already_notified = notify_key in self.notified
