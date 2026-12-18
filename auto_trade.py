@@ -46,6 +46,16 @@ Strategy (exact, from his bot v4.18.6):
   round continues as placed (cannot cancel) and is noted in the
   ledger + notification. Toggle per timeframe in Bot tab: 15m/1H
   default ON, 5m default OFF.
+- STEP 2 ADVANCE (Sifat 2026-12-18 20:54): mirror for step 2.
+  When step 1 is filled and its candle is in the last 60s (5m
+  30s) and the OPPOSITE direction is ~99% certain (same certainty
+  rules: payout 1.00x-1.01x, no-liquidity = certainty, market
+  price last only), step 1 is certainly losing, so step 2 is
+  placed early on the next candle at the step-2 stake, same
+  direction, only at next payout >= 1.92x within band max. Same
+  per-timeframe toggles. Skipped/unfilled -> normal step 2 entry
+  proceeds. If step 1 flips and wins anyway, the placed step 2
+  trade is real: both steps book honestly, no second step 2.
 - Return-based PnL: win credits stake x (payout - 1) per filled step.
   Step1 unfilled -> round ends unfilled (no step2, nothing to recover).
   Step2 unfilled -> round books -$1.
@@ -850,6 +860,9 @@ class AutoTrader:
         # so tick retries (every ~5s until candle start) re-try the
         # next-candle market search without re-quoting certainty.
         self._advance_certainty = {}
+        # Same cache for step-2 advance certainty (certain step-1
+        # loss), keyed pair -> (candle_end_ms, round_id, certainty).
+        self._step2_advance_certainty = {}
         self._client_cache = None
         # User settings (persisted): daily midnight report ON by
         # default; paper trade notifications OFF (spam), live trade
@@ -976,8 +989,7 @@ class AutoTrader:
         # of across a deploy.
         for guard, rec in self.pending_verify.items():
             pair = rec["pair"]
-            rnd = dict(rec["round"])
-            rnd["state"] = "awaiting_verify"
+            rnd = self._restore_pending_round(rec, guard)
             self.active[pair] = rnd
             self.entered.add(guard)
             m = self.machines[pair]
@@ -986,6 +998,35 @@ class AutoTrader:
         # Never resume trading after restart. Paper/live both start
         # stopped; Sifat presses Start again. (Safety, deliberate.)
         self.mode = "stopped"
+
+    @staticmethod
+    def _is_step2_advance_rec(rec):
+        """Pending-verify record for a step-2 advance order."""
+        rnd = rec.get("round") or {}
+        fill = rec.get("fill") or {}
+        return bool(rnd.get("step2_advance")
+                    and fill.get("step") == 2)
+
+    @classmethod
+    def _restore_pending_round(cls, rec, guard):
+        """Active-round form of a pending-verify snapshot.
+
+        A step-2 advance placed before step 1 settled restores as
+        the step-1 round awaiting settlement (step-2 order still
+        pending-verify), so the step-1 candle still settles and
+        no duplicate step 2 can be placed after a restart.
+        """
+        rnd = dict(rec["round"])
+        if cls._is_step2_advance_rec(rec) \
+                and not rnd.get("step1_settled"):
+            rnd["step"] = 1
+            rnd["candle_start_ms"] = rnd.get(
+                "step1_candle_start_ms", rnd["candle_start_ms"])
+            rnd["state"] = "awaiting_settle"
+            rnd["step2_advance_pending_guard"] = guard
+            return rnd
+        rnd["state"] = "awaiting_verify"
+        return rnd
 
     @staticmethod
     def _is_false_win_round(r):
@@ -1429,6 +1470,7 @@ class AutoTrader:
                     # from this candle vs the entry direction.
                     self._current_candles[pair] = dict(current)
                 self._try_advance(pair, now_ms, current)
+                self._try_step2_advance(pair, now_ms, current)
                 self._try_entry(pair, now_ms)
 
     def _sync_pair(self, pair, candles):
@@ -1608,14 +1650,18 @@ class AutoTrader:
         return entry
 
     def _log_advance(self, pair, decision, same_dir=None,
-                     certainty=None, reason="", next_payout=None):
+                     certainty=None, reason="", next_payout=None,
+                     step=1):
         """Record an advance decision for /healthz (Muse checks).
 
         Only called once advance_ready passed (a real candidate),
         so this never spams per tick. No stakes/secrets/PnL.
+        same_dir is the certainty direction (run colour for step 1,
+        opposite-of-trade for step 2); the trade direction logged
+        in entry_decisions is its opposite in both cases.
         """
         entry = {
-            "pair": pair,
+            "pair": pair, "step": step,
             "at": datetime.fromtimestamp(
                 time.time(), DHAKA).isoformat(),
             "same_direction": same_dir,
@@ -1641,7 +1687,7 @@ class AutoTrader:
                        "entry_skipped": "unfilled",
                        "entry_error": "unfilled"}.get(decision)
         self._log_decision(
-            pair, "advance", decision, step=1,
+            pair, "advance", decision, step=step,
             direction=("DOWN" if same_dir == "UP" else
                        "UP" if same_dir == "DOWN" else None),
             reason=reason, certainty=certainty,
@@ -1769,9 +1815,10 @@ class AutoTrader:
             # inside _live_entry/_paper_entry via rnd["advance"].
             if rnd["mode"] == "live":
                 fill = self._live_entry(pair, rnd, stake, 0,
-                                        now_ms=now_ms)
+                                        now_ms=now_ms, advance=True)
             else:
-                fill = self._paper_entry(pair, rnd, stake, 0)
+                fill = self._paper_entry(pair, rnd, stake, 0,
+                                         advance=True)
         except Exception as e:
             self._set_error(f"advance entry {pair}: {e}")
             self._log_advance(pair, "entry_error", same_dir,
@@ -1822,6 +1869,193 @@ class AutoTrader:
         self._save_state()
         if not pending:
             self._notify_entry(pair, rnd, fill, stake, guard)
+
+    def _try_step2_advance(self, pair, now_ms, current):
+        """Advance step-2 entry for the NEXT candle (Sifat
+        2026-12-18 20:54; case BTC5M7 step 1 lost, normal step 2
+        payout 1.39x below band).
+
+        Mirror of step-1 advance: step 1 filled, its candle in the
+        last 60s (5m 30s), current candle still the run colour
+        (step 1 currently losing) and the opposite-of-trade
+        direction ~99% certain by the same certainty rules
+        (payout 1.00x-1.01x / no-liquidity = certainty / market
+        price last only). Then step 2 is placed early on the next
+        candle, same direction, step-2 stake, only at next payout
+        >= 1.92x within band max. Same per-timeframe toggle.
+        Skipped/unfilled -> normal step 2 entry proceeds. A placed
+        step 2 (filled or pending-verify) blocks any normal step 2
+        (guard held); if step 1 flips and wins, both steps book
+        honestly in _settle_step.
+        """
+        cfg = PAIRS[pair]
+        if self.mode == "stopped" or not self.pairs_on[pair]:
+            return
+        if not pair_market_open(pair, now_ms):
+            return  # NVDA outside US hours: no advance
+        if not self.settings.get(ADVANCE_SETTING_KEYS[cfg["tf_sec"]]):
+            return
+        rnd = self.active.get(pair)
+        if not rnd or rnd["step"] != 1 \
+                or rnd["state"] != "awaiting_settle":
+            return
+        if rnd.get("step2_advance") \
+                or rnd.get("step2_advance_fill") \
+                or rnd.get("step2_advance_pending_guard"):
+            return  # already placed/pending: never duplicate
+        if not any(f.get("step") == 1 for f in rnd.get("fills", [])):
+            return  # step 1 must be filled
+        if not current or current.get("start_ms") != \
+                rnd["candle_start_ms"]:
+            return
+        tf_ms = cfg["tf_sec"] * 1000
+        remaining = (rnd["candle_start_ms"] + tf_ms - now_ms) / 1000.0
+        window = ADVANCE_RULES[cfg["tf_sec"]]["window_sec"]
+        if remaining <= 0 or remaining > window:
+            return
+        if not current.get("open_px"):
+            return
+        # Step 1 currently losing = candle still the run colour.
+        if candle_colour(current["open_px"],
+                         current["close_px"]) != rnd["run_colour"]:
+            return
+        certainty_dir = "UP" if rnd["run_colour"] == "green" else "DOWN"
+        if self.mode == "paper" and not (
+                os.environ.get("PAPER_USE_QUOTES") == "1"
+                and self.live_client_factory):
+            self._log_advance(pair, "skipped", certainty_dir,
+                              reason="paper without quotes", step=2)
+            return
+        if not self.live_client_factory:
+            self._log_advance(pair, "skipped", certainty_dir,
+                              reason="no live client", step=2)
+            return
+        client = self._client()
+        end_ms = rnd["candle_start_ms"] + tf_ms
+        cached = self._step2_advance_certainty.get(pair)
+        if cached and cached[0] == end_ms \
+                and cached[1] == rnd["id"] and cached[2]:
+            certainty = cached[2]
+            return self._step2_advance_entry(
+                pair, cfg, rnd, now_ms, certainty_dir, certainty)
+        try:
+            if hasattr(client, "certainty_payout"):
+                certainty = client.certainty_payout(
+                    pair, certainty_dir, self.stake_for(pair, 2),
+                    end_ms)
+            else:
+                q = client.quote_for(
+                    pair, certainty_dir, self.stake_for(pair, 2),
+                    end_ms, allow_low_payout=True)
+                certainty = ({"payout": q["payout"], "price": None,
+                              "source": "quote"} if q else None)
+        except Exception as e:
+            self._set_error(f"step2 advance quote {pair}: {e}")
+            self._log_advance(pair, "quote_failed", certainty_dir,
+                              reason=str(e), step=2)
+            return
+        if not certainty:
+            reason = (getattr(client, "last_market_reason", "")
+                      or "market not found or ambiguous")
+            self.last_market_debug = getattr(
+                client, "last_market_debug", None)
+            self._set_error(
+                f"step2 advance market matching {pair} "
+                f"{certainty_dir}: " + reason)
+            self._log_advance(pair, "market_not_found", certainty_dir,
+                              reason=reason, step=2)
+            return
+        lo, hi = ADVANCE_PAYOUT_RANGE
+        if not (lo <= certainty["payout"] <= hi):
+            self._log_advance(
+                pair, "payout_outside_1_00_1_01", certainty_dir,
+                certainty=certainty,
+                reason=(f"opposite-direction payout "
+                        f"{certainty['payout']:.4f}x"),
+                step=2)
+            return  # not ~99% certain step 1 loses: no advance
+        self._step2_advance_certainty[pair] = (
+            end_ms, rnd["id"], certainty)
+        return self._step2_advance_entry(
+            pair, cfg, rnd, now_ms, certainty_dir, certainty)
+
+    def _step2_advance_entry(self, pair, cfg, rnd, now_ms,
+                             certainty_dir, certainty):
+        """Place advance step 2 for next candle. The active round
+        stays step 1 awaiting settlement; the verified fill (or
+        pending-verify guard) is stored on it and _settle_step
+        transitions to step 2 when the step-1 candle closes."""
+        tf_ms = cfg["tf_sec"] * 1000
+        entry_rnd = dict(rnd)
+        entry_rnd.update({
+            "step": 2, "state": "awaiting_entry",
+            "candle_start_ms": rnd["candle_start_ms"] + tf_ms,
+            "fills": list(rnd.get("fills", [])),
+            "step2_advance": True,
+            "step1_candle_start_ms": rnd["candle_start_ms"],
+            "step1_settled": False,
+            "step2_advance_same_payout": certainty["payout"],
+        })
+        entry_rnd.pop("step2_advance_fill", None)
+        entry_rnd.pop("step2_advance_pending_guard", None)
+        stake = self.stake_for(pair, 2)
+        guard = f"{rnd['id']}-s2"
+        if guard in self.entered \
+                or rnd["id"] in self.finished_rounds:
+            self._log_advance(pair, "skipped", certainty_dir,
+                              certainty=certainty,
+                              reason="duplicate guard", step=2)
+            return
+        try:
+            if entry_rnd["mode"] == "live":
+                fill = self._live_entry(pair, entry_rnd, stake, 0,
+                                        now_ms=now_ms, advance=True)
+            else:
+                fill = self._paper_entry(pair, entry_rnd, stake, 0,
+                                         advance=True)
+        except Exception as e:
+            self._set_error(f"step2 advance entry {pair}: {e}")
+            self._log_advance(pair, "entry_error", certainty_dir,
+                              certainty=certainty, reason=str(e),
+                              next_payout=entry_rnd.get("last_payout"),
+                              step=2)
+            if entry_rnd["mode"] == "live" \
+                    and not is_liquidity_error(e):
+                self.live_errors += 1
+                if self.live_errors >= 3:
+                    self.stop("Auto-stopped after 3 live API errors.")
+            return
+        if fill is None:
+            self._log_advance(
+                pair, "entry_skipped", certainty_dir,
+                certainty=certainty,
+                reason=(entry_rnd.get("unfilled_reason")
+                        or getattr(self, "last_error", "")
+                        or "next-candle payout/market skipped"),
+                next_payout=entry_rnd.get("last_payout"), step=2)
+            return  # payout too low/market missing: normal step 2
+        pending = bool(fill.get("pending_verify"))
+        self.entered.add(guard)
+        rnd["step2_advance"] = True
+        rnd["step2_advance_same_payout"] = certainty["payout"]
+        if pending:
+            rnd["step2_advance_pending_guard"] = guard
+        else:
+            fill["advance"] = True
+            rnd["step2_advance_fill"] = fill
+        self.live_errors = 0
+        self._log_advance(
+            pair, "pending_verify" if pending else "fired",
+            certainty_dir, certainty=certainty,
+            reason=(f"advance {rnd['direction']} step 2 placed, "
+                    "verifying fill" if pending else
+                    f"advance {rnd['direction']} step 2 placed"),
+            next_payout=(entry_rnd.get("last_payout") if pending
+                         else fill.get("payout")),
+            step=2)
+        self._save_state()
+        if not pending:
+            self._notify_entry(pair, entry_rnd, fill, stake, guard)
 
     def _on_candle(self, pair, candle, now_ms):
         rnd = self.active.get(pair)
@@ -2010,15 +2244,17 @@ class AutoTrader:
         self._save_state()
         self._notify_safe(
             f"{'🔴 LIVE trade' if rnd['mode'] == 'live' else '📄 Paper trade'}"
-            f"{' · ⏩ ADVANCE' if rnd.get('advance') and rnd['step'] == 1 else ''}"
+            f"{' · ⏩ ADVANCE' if fill.get('advance') else ''}"
             f" · {pair} {rnd['direction'].title()}"
             f" · step {rnd['step']} · ${stake:g}"
             f" @ {fill['payout']:.2f}x · {now_dhaka} Dhaka"
             f"{' (simulated payout)' if fill.get('simulated') else ''}",
             mode=rnd["mode"])
 
-    def _paper_entry(self, pair, rnd, stake, elapsed):
-        advance = bool(rnd.get("advance")) and rnd["step"] == 1
+    def _paper_entry(self, pair, rnd, stake, elapsed, advance=False):
+        # advance=True only for an advance placement (step 1 or
+        # step 2); a normal step 2 after an advance step 1 uses
+        # the normal band/early rules.
         # Optional real quote (no order placed) if keys + opt-in env.
         if os.environ.get("PAPER_USE_QUOTES") == "1" \
                 and self.live_client_factory:
@@ -2048,7 +2284,8 @@ class AutoTrader:
         return {"step": rnd["step"], "stake": stake, "payout": payout,
                 "simulated": True, "source": "simulated"}
 
-    def _live_entry(self, pair, rnd, stake, elapsed, now_ms=None):
+    def _live_entry(self, pair, rnd, stake, elapsed, now_ms=None,
+                    advance=False):
         if self.demo:
             raise RuntimeError("demo mode; refusing live order")
         if stake > STEP_STAKE_CAPS[rnd["step"]]:
@@ -2060,7 +2297,7 @@ class AutoTrader:
         # Advance / first seconds of a candle: next-candle market
         # may list late, so quote_for does one fresh re-search
         # (bypassing topics cache) if the first search finds none.
-        fresh = bool(rnd.get("advance")) or elapsed < 30 \
+        fresh = advance or elapsed < 30 \
             or bool(rnd.get("sanity_retry"))
         try:
             q = client.quote_for(pair, rnd["direction"], stake,
@@ -2089,7 +2326,6 @@ class AutoTrader:
                 f"{rnd['id']}-s{rnd['step']}"] = False
             return None
         rnd["last_payout"] = q["payout"]
-        advance = bool(rnd.get("advance")) and rnd["step"] == 1
         if not entry_allowed(pair, elapsed, q["payout"],
                              advance=advance):
             rnd["unfilled_reason"] = entry_block_reason(
@@ -2120,7 +2356,7 @@ class AutoTrader:
                 "source": "binance-live",
                 "order_id": order_ids[0] if order_ids else "",
                 "quote_id": q.get("quote_id", "")}
-        if rnd.get("advance"):
+        if advance:
             fill["advance"] = True
         self.pending_verify[guard] = {
             "guard": guard, "pair": pair,
@@ -2197,10 +2433,13 @@ class AutoTrader:
         Filled -> apply fill + entry notification now (not
         before). Confirmed failed -> release guard for retry
         inside the entry window (advance before candle start
-        un-commits so advance retry resumes; otherwise normal
-        entry retry). Still unknown at candle end -> finish
-        UNFILLED "order fill not verified", PnL 0 for the step,
-        sanitized detail to /healthz. Runs in every mode.
+        un-commits so advance retry resumes; step-2 advance
+        failure before step 1 settles re-arms advance retry,
+        after a step-1 loss falls back to normal step 2, after a
+        step-1 flip-win finishes with the step-1 win only).
+        Still unknown at candle end -> finish UNFILLED "order
+        fill not verified", PnL 0 for the step, sanitized detail
+        to /healthz. Runs in every mode.
         """
         for guard in list(self.pending_verify):
             rec = self.pending_verify.get(guard)
@@ -2208,17 +2447,21 @@ class AutoTrader:
                 continue
             pair = rec["pair"]
             cfg = PAIRS[pair]
+            s2adv = self._is_step2_advance_rec(rec)
             rnd = self.active.get(pair)
             if rnd is None or rnd["id"] != rec["round"]["id"]:
-                rnd = dict(rec["round"])
-                rnd["state"] = "awaiting_verify"
+                rnd = self._restore_pending_round(rec, guard)
                 self.active[pair] = rnd
                 m = self.machines[pair]
                 m.in_round = True
                 m.cooldown_colour = rnd.get("run_colour")
             self.entered.add(guard)
-            candle_end = (rnd["candle_start_ms"]
-                          + cfg["tf_sec"] * 1000)
+            # Step-2 advance: the order's candle is the NEXT
+            # candle (snapshot), even while the active round is
+            # still step 1 awaiting settlement.
+            order_candle_start = rec["round"]["candle_start_ms"] \
+                if s2adv else rnd["candle_start_ms"]
+            candle_end = order_candle_start + cfg["tf_sec"] * 1000
             last = int(rec.get("last_check_ms") or 0)
             if (now_ms - last < 4_000 and rec.get("attempts")
                     and now_ms < candle_end):
@@ -2227,24 +2470,44 @@ class AutoTrader:
             if verdict["state"] == "filled":
                 self.pending_verify.pop(guard, None)
                 fill = self._booked_fill(rec["fill"], verdict)
+                self.live_errors = 0
+                if s2adv and rnd["step"] == 1:
+                    # Step 1 not settled yet: stash the verified
+                    # step-2 fill; _settle_step transitions.
+                    rnd["step2_advance_fill"] = fill
+                    rnd.pop("step2_advance_pending_guard", None)
+                    rnd["state"] = "awaiting_settle"
+                    self._log_decision(
+                        pair, "advance", "filled", step=2,
+                        direction=rnd["direction"],
+                        reason="fill verified in order history/list",
+                        payout=fill.get("payout"),
+                        next_payout=fill.get("payout"),
+                        fill_result="filled")
+                    self._save_state()
+                    entry_rnd = dict(rnd, step=2)
+                    self._notify_entry(pair, entry_rnd, fill,
+                                       fill["stake"], guard)
+                    continue
                 if not any(f.get("step") == fill["step"]
                            for f in rnd["fills"]):
                     rnd["fills"].append(fill)
+                rnd.pop("step2_advance_pending_guard", None)
                 rnd["state"] = "awaiting_settle"
-                self.live_errors = 0
+                is_adv = bool(fill.get("advance")) or (
+                    rnd.get("advance") and rnd["step"] == 1) or (
+                    rnd.get("step2_advance") and rnd["step"] == 2)
                 self._log_decision(
-                    pair,
-                    "advance" if (rnd.get("advance")
-                                  and rnd["step"] == 1) else "normal",
+                    pair, "advance" if is_adv else "normal",
                     "filled", step=rnd["step"],
                     direction=rnd["direction"],
                     reason="fill verified in order history/list",
                     payout=fill.get("payout"),
                     next_payout=(fill.get("payout")
-                                 if rnd.get("advance") else None),
+                                 if is_adv else None),
                     fill_result="filled")
                 self._save_state()
-                if rnd.get("advance_flip"):
+                if rnd.get("advance_flip") and rnd["step"] == 1:
                     self._notify_safe(
                         f"⚠️ {pair} advance signal flipped at close"
                         f" ({rnd['run_colour']} run broke) — advance"
@@ -2259,7 +2522,41 @@ class AutoTrader:
                 reason = ("order failed"
                           + (f" ({verdict['status'].lower()})"
                              if verdict.get("status") else ""))
-                if (rnd.get("advance") and rnd["step"] == 1
+                if s2adv and rnd["step"] == 1:
+                    # Confirmed failed before step 1 settles: no
+                    # step-2 trade exists. Re-arm step-2 advance
+                    # retry (certainty cached) while the window
+                    # lasts; normal step 2 still tries after.
+                    rnd["step2_advance"] = False
+                    rnd.pop("step2_advance_pending_guard", None)
+                    rnd["state"] = "awaiting_settle"
+                    self._log_advance(
+                        pair, "entry_error",
+                        "UP" if rnd["direction"] == "DOWN"
+                        else "DOWN",
+                        reason=reason + "; step 2 advance retrying",
+                        next_payout=rec["round"].get("last_payout"),
+                        step=2)
+                elif s2adv and rnd.get("step2_advance_flip"):
+                    # Step 1 flipped and WON; the step-2 advance
+                    # order failed, so no step 2 is owed. Finish
+                    # with the step-1 win only.
+                    rnd.pop("step2_advance_pending_guard", None)
+                    self._log_advance(
+                        pair, "entry_error",
+                        "UP" if rnd["direction"] == "DOWN"
+                        else "DOWN",
+                        reason=(reason + "; step 1 won, "
+                                "no step 2 owed"),
+                        next_payout=rec["round"].get("last_payout"),
+                        step=2)
+                    self._finish_round(
+                        pair, rnd, filled=True,
+                        last_colour=("green"
+                                     if rnd["direction"] == "UP"
+                                     else "red"),
+                        result="WIN")
+                elif (rnd.get("advance") and rnd["step"] == 1
                         and not rnd["fills"]
                         and now_ms < rnd["candle_start_ms"]):
                     # Advance order confirmed failed before the
@@ -2278,6 +2575,11 @@ class AutoTrader:
                         reason=reason + "; advance retrying",
                         next_payout=rnd.get("last_payout"))
                 else:
+                    # Includes step-2 advance failed after a
+                    # step-1 loss: normal step 2 entry retry.
+                    if s2adv:
+                        rnd["step2_advance"] = False
+                        rnd.pop("step2_advance_pending_guard", None)
                     elapsed = ((now_ms - rnd["candle_start_ms"])
                                / 1000.0)
                     rnd["state"] = "awaiting_entry"
@@ -2294,15 +2596,21 @@ class AutoTrader:
                     self._last_entry_try[guard] = now_ms
                 self._save_state()
             elif now_ms >= candle_end:
+                if s2adv and rnd["step"] == 1:
+                    # Step-1 candle colour not fed yet (feed
+                    # gap): never finish before step 1 settles.
+                    self._save_state()
+                    continue
                 # Inconclusive through settlement: never book a
                 # win/loss from candle colour for an unverified
                 # order. Step2 keeps the step1 loss already booked.
                 self.pending_verify.pop(guard, None)
+                rnd.pop("step2_advance_pending_guard", None)
                 rnd["unfilled_reason"] = "order fill not verified"
+                is_adv = s2adv or (
+                    rnd.get("advance") and rnd["step"] == 1)
                 self._log_decision(
-                    pair,
-                    "advance" if (rnd.get("advance")
-                                  and rnd["step"] == 1) else "normal",
+                    pair, "advance" if is_adv else "normal",
                     "unfilled", step=rnd["step"],
                     direction=rnd["direction"],
                     reason="order fill not verified",
@@ -2312,21 +2620,65 @@ class AutoTrader:
                     f"fill verify {pair} {rnd['direction']} "
                     f"step{rnd['step']}: inconclusive at settle "
                     f"({verdict.get('detail') or 'unknown'})")
-                self._finish_round(pair, rnd, filled=False,
-                                   last_colour=rnd["run_colour"])
+                if s2adv and rnd.get("step2_advance_flip"):
+                    # Step 1 win already booked; unverified step 2
+                    # books nothing.
+                    self._finish_round(
+                        pair, rnd, filled=True,
+                        last_colour=("green"
+                                     if rnd["direction"] == "UP"
+                                     else "red"),
+                        result="WIN")
+                else:
+                    self._finish_round(
+                        pair, rnd, filled=False,
+                        last_colour=rnd["run_colour"])
             else:
                 self._save_state()
 
     def _settle_step(self, pair, rnd, candle):
-        fill = rnd["fills"][-1]
+        fill = next((f for f in rnd["fills"]
+                     if f.get("step") == rnd["step"]),
+                    rnd["fills"][-1])
         won = (rnd["direction"] == "UP") == (candle["colour"] == "green")
-        if won:
-            pnl = fill["stake"] * (fill["payout"] - 1)
-            rnd["pnl"] += pnl
-            self._finish_round(pair, rnd, filled=True,
-                               last_colour=candle["colour"], result="WIN")
-        elif rnd["step"] == 1:
-            rnd["pnl"] -= fill["stake"]
+        if rnd["step"] == 1:
+            if won:
+                rnd["pnl"] += fill["stake"] * (fill["payout"] - 1)
+            else:
+                rnd["pnl"] -= fill["stake"]
+            rnd["step1_settled"] = True
+            s2_fill = rnd.pop("step2_advance_fill", None)
+            s2_pending = rnd.get("step2_advance_pending_guard")
+            if s2_fill or s2_pending:
+                # Step-2 advance already placed: it is a real
+                # trade either way. Step-1 loss -> normal step 2
+                # candle; step-1 flip-win -> both steps book
+                # honestly, no second step 2.
+                rnd["step2_advance_flip"] = bool(won)
+                rnd["step"] = 2
+                rnd["candle_start_ms"] += \
+                    PAIRS[pair]["tf_sec"] * 1000
+                if s2_fill:
+                    if not any(f.get("step") == 2
+                               for f in rnd["fills"]):
+                        rnd["fills"].append(s2_fill)
+                    rnd["state"] = "awaiting_settle"
+                else:
+                    rnd["state"] = "awaiting_verify"
+                self._save_state()
+                if won:
+                    self._notify_safe(
+                        f"⚠️ {pair} step 1 won after step 2 advance"
+                        f" was placed — advance "
+                        f"{rnd['direction'].title()} step 2 trade"
+                        " already placed, round continues.",
+                        mode=rnd["mode"])
+                return
+            if won:
+                self._finish_round(pair, rnd, filled=True,
+                                   last_colour=candle["colour"],
+                                   result="WIN")
+                return
             if self.mode == "stopped":
                 self._finish_round(pair, rnd, filled=True,
                                    last_colour=candle["colour"],
@@ -2336,10 +2688,22 @@ class AutoTrader:
             rnd["step"] = 2
             rnd["state"] = "awaiting_entry"
             rnd["candle_start_ms"] += PAIRS[pair]["tf_sec"] * 1000
+            self._save_state()
+            return
+        # Step 2 settlement.
+        if won:
+            rnd["pnl"] += fill["stake"] * (fill["payout"] - 1)
+            self._finish_round(pair, rnd, filled=True,
+                               last_colour=candle["colour"],
+                               result="WIN")
         else:
             rnd["pnl"] -= fill["stake"]
+            # Flip case (step 1 won + step 2 advance lost) can
+            # still net positive; label by the round result.
+            result = "WIN" if rnd["pnl"] > 0 else "STOP"
             self._finish_round(pair, rnd, filled=True,
-                               last_colour=candle["colour"], result="STOP")
+                               last_colour=candle["colour"],
+                               result=result)
 
     def _finish_round(self, pair, rnd, filled, last_colour, result=None):
         if rnd["id"] in self.finished_rounds:
@@ -2362,8 +2726,12 @@ class AutoTrader:
             "id": rnd["id"], "pair": pair, "direction": rnd["direction"],
             "mode": rnd["mode"], "result": result,
             "reason": reason,
-            "advance": bool(rnd.get("advance")),
+            "advance": bool(rnd.get("advance")
+                            or rnd.get("step2_advance")),
             "advance_flip": bool(rnd.get("advance_flip")),
+            "advance_step2": bool(rnd.get("step2_advance")),
+            "step2_advance_flip": bool(
+                rnd.get("step2_advance_flip")),
             "last_payout": rnd.get("last_payout"),
             "pnl": round(rnd["pnl"], 4), "fills": rnd["fills"],
             "started_ms": rnd["started_ms"],
@@ -2384,8 +2752,8 @@ class AutoTrader:
         icon = "🟢" if rnd["pnl"] > 0 else "🔴" if rnd["pnl"] < 0 else "⚪"
         self._notify_safe(
             f"{icon} {'LIVE' if rnd['mode'] == 'live' else 'Paper'} result"
-            f"{' · ⏩ ADVANCE' if rnd.get('advance') else ''}"
-            f"{' (signal flipped)' if rnd.get('advance_flip') else ''}"
+            f"{' · ⏩ ADVANCE' if rnd.get('advance') or rnd.get('step2_advance') else ''}"
+            f"{' (signal flipped)' if rnd.get('advance_flip') or rnd.get('step2_advance_flip') else ''}"
             f" · {pair} {rnd['direction'].title()} {result}"
             + (f" · {reason}" if reason else "")
             + f" · round {rnd['pnl']:+.2f} USDT"
@@ -2637,7 +3005,8 @@ class AutoTrader:
                 "direction": rnd["direction"],
                 "step": rnd["step"], "state": rnd["state"],
                 "mode": rnd["mode"],
-                "advance": bool(rnd.get("advance")),
+                "advance": bool(rnd.get("advance")
+                                or rnd.get("step2_advance")),
                 "stake": fill["stake"] if fill else None,
                 "payout": fill["payout"] if fill else None,
                 "display_label": label,
@@ -2680,7 +3049,8 @@ class AutoTrader:
                 "active": [{"pair": r["pair"], "direction": r["direction"],
                             "step": r["step"], "state": r["state"],
                             "mode": r["mode"],
-                            "advance": bool(r.get("advance"))}
+                            "advance": bool(r.get("advance")
+                                            or r.get("step2_advance"))}
                            for r in self.active.values()],
                 "run_state": {k: self._run_state(k, now_ms)
                               for k in PAIRS},

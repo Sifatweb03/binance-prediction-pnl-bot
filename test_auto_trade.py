@@ -1666,6 +1666,279 @@ class AdvanceEntryTest(unittest.TestCase):
         t.stop()
 
 
+
+class Step2AdvanceTest(unittest.TestCase):
+    """Step 2 advance (Sifat 2026-12-18 20:54): step 1 certainly
+    losing in last 60s (5m 30s) -> step 2 placed early on next
+    candle at >=1.92x. All timeframes, same toggles."""
+
+    def setUp(self):
+        os.environ["PAPER_USE_QUOTES"] = "1"
+
+    def tearDown(self):
+        os.environ.pop("PAPER_USE_QUOTES", None)
+
+    def make_step2_trader(self, pair="BTC15", tf_ms=TF,
+                          certainty=1.005, next_payout=2.10,
+                          toggle=True, msgs=None):
+        client = _AdvanceQuoteClient(certainty, next_payout)
+        t = make_trader(live_client_factory=lambda: client,
+                        notify=(msgs.append if msgs is not None
+                                else lambda x: None))
+        t._advance_client = client
+        t.set_pairs({pair: True})
+        t.start_paper()
+        t.set_settings({"paper_notifications": True})
+        from auto_trade import PAIRS, ADVANCE_SETTING_KEYS
+        key = ADVANCE_SETTING_KEYS[PAIRS[pair]["tf_sec"]]
+        t.set_settings({key: toggle})
+        base = 1_700_000_100_000 - (1_700_000_100_000 % tf_ms)
+        stake1 = t.stake_for(pair, 1)
+        t.active[pair] = {
+            "id": f"{pair}-{base}", "pair": pair,
+            "direction": "DOWN", "run_colour": "green", "step": 1,
+            "state": "awaiting_settle", "candle_start_ms": base,
+            "mode": "paper", "pnl": 0.0,
+            "fills": [{"step": 1, "stake": stake1, "payout": 2.0,
+                       "simulated": False, "source": "binance-quote"}],
+            "started_ms": base}
+        m = t.machines[pair]
+        m.in_round = True
+        m.cooldown_colour = "green"
+        m.run_colour, m.run_count = "green", PAIRS[pair]["n"]
+        return t, base
+
+    def tick_losing(self, t, pair, base, tf_ms, before_ms=30_000):
+        current = {"start_ms": base, "open_px": 100.0,
+                   "close_px": 100.3}  # green: DOWN step 1 losing
+        t.tick(base + tf_ms - before_ms,
+               candles_by_pair={pair: []},
+               current_by_pair={pair: current})
+
+    def test_fires_15m_then_step2_wins(self):
+        msgs = []
+        t, base = self.make_step2_trader(msgs=msgs)
+        self.tick_losing(t, "BTC15", base, TF)
+        rnd = t.active["BTC15"]
+        self.assertTrue(rnd["step2_advance"])
+        fill = rnd["step2_advance_fill"]
+        self.assertEqual(fill["step"], 2)
+        self.assertEqual(fill["stake"], 2.0)
+        self.assertAlmostEqual(fill["payout"], 2.10)
+        self.assertTrue(fill["advance"])
+        self.assertTrue(any("ADVANCE" in m and "step 2" in m
+                            for m in msgs))
+        h = t.health()
+        self.assertEqual(h["last_advance"]["step"], 2)
+        self.assertEqual(h["last_advance"]["decision"], "fired")
+        dec = [d for d in h["entry_decisions"]
+               if d["kind"] == "advance" and d["step"] == 2]
+        self.assertTrue(dec)
+        self.assertAlmostEqual(dec[0]["next_payout"], 2.10)
+        # Step 1 closes green (loss): transition, no normal entry.
+        t.tick(base + TF + 120_000,
+               candles_by_pair={"BTC15": [candle(base, "green")]})
+        rnd = t.active["BTC15"]
+        self.assertEqual(rnd["step"], 2)
+        self.assertEqual(rnd["state"], "awaiting_settle")
+        self.assertEqual(len(rnd["fills"]), 2)
+        # Step 2 candle red: DOWN wins. PnL -1 + 2*(2.10-1) = +1.20.
+        t.tick(base + 2 * TF + 120_000,
+               candles_by_pair={"BTC15": [candle(base, "green"),
+                                          candle(base + TF, "red")]})
+        self.assertEqual(len(t.rounds), 1)
+        self.assertEqual(t.rounds[0]["result"], "WIN")
+        self.assertAlmostEqual(t.rounds[0]["pnl"], 1.20)
+        self.assertTrue(t.rounds[0]["advance_step2"])
+        self.assertFalse(t.rounds[0]["step2_advance_flip"])
+        t.stop()
+
+    def test_all_timeframes_fire(self):
+        # Sifat 2026-12-18 20:56: 5m, 15m and 1H alike.
+        for pair, tf_ms, before in (("BTC5M7", 300_000, 20_000),
+                                    ("BTC15", TF, 30_000),
+                                    ("BTC1H6", 3_600_000, 30_000)):
+            t, base = self.make_step2_trader(pair=pair, tf_ms=tf_ms)
+            self.tick_losing(t, pair, base, tf_ms, before)
+            rnd = t.active[pair]
+            self.assertTrue(rnd.get("step2_advance"), pair)
+            self.assertEqual(rnd["step2_advance_fill"]["stake"],
+                             t.stake_for(pair, 2), pair)
+            self.assertEqual(t.health()["last_advance"]["step"], 2)
+            t.stop()
+
+    def test_no_certainty_no_fire_normal_step2(self):
+        t, base = self.make_step2_trader(certainty=1.05)
+        self.tick_losing(t, "BTC15", base, TF)
+        rnd = t.active["BTC15"]
+        self.assertFalse(rnd.get("step2_advance"))
+        self.assertEqual(
+            t.health()["last_advance"]["decision"],
+            "payout_outside_1_00_1_01")
+        # Step 1 loses: normal step 2 entry fills (not advance).
+        t.tick(base + TF + 120_000,
+               candles_by_pair={"BTC15": [candle(base, "green")]})
+        rnd = t.active["BTC15"]
+        self.assertEqual(rnd["step"], 2)
+        self.assertEqual(len(rnd["fills"]), 2)
+        self.assertFalse(rnd["fills"][1].get("advance"))
+        t.stop()
+
+    def test_low_next_payout_skips_normal_fallback(self):
+        t, base = self.make_step2_trader(next_payout=1.85)
+        self.tick_losing(t, "BTC15", base, TF)
+        rnd = t.active["BTC15"]
+        self.assertFalse(rnd.get("step2_advance"))
+        h = t.health()
+        self.assertEqual(h["last_advance"]["decision"],
+                         "entry_skipped")
+        self.assertAlmostEqual(h["last_advance"]["next_payout"],
+                               1.85)
+        # Normal step 2 at 1.85x after early window fills.
+        t.tick(base + TF + 120_000,
+               candles_by_pair={"BTC15": [candle(base, "green")]})
+        rnd = t.active["BTC15"]
+        self.assertEqual(len(rnd["fills"]), 2)
+        self.assertFalse(rnd["fills"][1].get("advance"))
+        t.stop()
+
+    def test_flip_step1_wins_both_booked(self):
+        t, base = self.make_step2_trader()
+        self.tick_losing(t, "BTC15", base, TF)
+        self.assertTrue(t.active["BTC15"]["step2_advance"])
+        # Step 1 candle flips red at close: DOWN wins +$1.00, but
+        # the placed step 2 trade is real and continues.
+        t.tick(base + TF + 120_000,
+               candles_by_pair={"BTC15": [candle(base, "red")]})
+        rnd = t.active["BTC15"]
+        self.assertEqual(rnd["step"], 2)
+        self.assertTrue(rnd["step2_advance_flip"])
+        self.assertAlmostEqual(rnd["pnl"], 1.0)
+        self.assertEqual(len(rnd["fills"]), 2)
+        # Step 2 wins too: +1.00 + 2*(2.10-1) = +3.20, one round.
+        t.tick(base + 2 * TF + 120_000,
+               candles_by_pair={"BTC15": [candle(base, "red"),
+                                          candle(base + TF, "red")]})
+        self.assertEqual(len(t.rounds), 1)
+        self.assertAlmostEqual(t.rounds[0]["pnl"], 3.20)
+        self.assertTrue(t.rounds[0]["step2_advance_flip"])
+        t.stop()
+
+    def test_toggle_off_no_fire(self):
+        t, base = self.make_step2_trader(toggle=False)
+        self.tick_losing(t, "BTC15", base, TF)
+        self.assertFalse(t.active["BTC15"].get("step2_advance"))
+        self.assertEqual(t._advance_client.calls, [])
+        t.stop()
+
+    def test_no_duplicate(self):
+        t, base = self.make_step2_trader()
+        self.tick_losing(t, "BTC15", base, TF)
+        self.tick_losing(t, "BTC15", base, TF, before_ms=20_000)
+        self.tick_losing(t, "BTC15", base, TF, before_ms=10_000)
+        entry_quotes = [c for c in t._advance_client.calls
+                        if not c[3]]
+        self.assertEqual(len(entry_quotes), 1)
+        t.tick(base + TF + 120_000,
+               candles_by_pair={"BTC15": [candle(base, "green")]})
+        self.assertEqual(len(t.active["BTC15"]["fills"]), 2)
+        t.stop()
+
+    def test_live_pending_verify_then_filled(self):
+        class Client(_VerifyClient):
+            def certainty_payout(self, pair, direction, stake,
+                                 end_ms):
+                return {"payout": 1.005, "price": 0.995,
+                        "source": "quote"}
+        msgs = []
+        client = Client([_verdict("pending"),
+                         _verdict("filled", 2.0, "FILLED")],
+                        payout=2.10)
+        t = make_trader(live_client_factory=lambda: client,
+                        notify=msgs.append)
+        t.set_pairs({"BTC15": True})
+        t.mode = "live"
+        base = 1_700_000_100_000 - (1_700_000_100_000 % TF)
+        t.active["BTC15"] = {
+            "id": f"BTC15-{base}", "pair": "BTC15",
+            "direction": "DOWN", "run_colour": "green", "step": 1,
+            "state": "awaiting_settle", "candle_start_ms": base,
+            "mode": "live", "pnl": 0.0,
+            "fills": [{"step": 1, "stake": 1.0, "payout": 2.59,
+                       "simulated": False,
+                       "source": "binance-live"}],
+            "started_ms": base}
+        current = {"start_ms": base, "open_px": 100.0,
+                   "close_px": 100.3}
+        t.tick(base + TF - 30_000, candles_by_pair={"BTC15": []},
+               current_by_pair={"BTC15": current})
+        rnd = t.active["BTC15"]
+        self.assertEqual(client.places, 1)
+        self.assertTrue(rnd["step2_advance"])
+        self.assertNotIn("step2_advance_fill", rnd)
+        self.assertEqual(msgs, [])  # nothing notified unverified
+        # Retry tick: guard held, never a duplicate order.
+        t.tick(base + TF - 20_000, candles_by_pair={"BTC15": []},
+               current_by_pair={"BTC15": current})
+        self.assertEqual(client.places, 1)
+        # Fill verified: stored, notified as ADVANCE step 2.
+        t._process_pending_verify(base + TF - 10_000)
+        rnd = t.active["BTC15"]
+        self.assertIn("step2_advance_fill", rnd)
+        self.assertTrue(any("ADVANCE" in m and "step 2" in m
+                            for m in msgs))
+        # Step 1 loss settles into the advance step 2.
+        t.tick(base + TF + 120_000,
+               candles_by_pair={"BTC15": [candle(base, "green")]})
+        rnd = t.active["BTC15"]
+        self.assertEqual(rnd["step"], 2)
+        self.assertEqual(rnd["state"], "awaiting_settle")
+        self.assertEqual(len(rnd["fills"]), 2)
+        self.assertEqual(client.places, 1)
+        t.stop()
+
+    def test_live_pending_failed_rearms(self):
+        class Client(_VerifyClient):
+            def certainty_payout(self, pair, direction, stake,
+                                 end_ms):
+                return {"payout": 1.005, "price": 0.995,
+                        "source": "quote"}
+        msgs = []
+        client = Client([_verdict("pending"),
+                         _verdict("failed", 0.0, "FAILED"),
+                         _verdict("filled", 2.0, "FILLED")],
+                        payout=2.10)
+        t = make_trader(live_client_factory=lambda: client,
+                        notify=msgs.append)
+        t.set_pairs({"BTC15": True})
+        t.mode = "live"
+        base = 1_700_000_100_000 - (1_700_000_100_000 % TF)
+        t.active["BTC15"] = {
+            "id": f"BTC15-{base}", "pair": "BTC15",
+            "direction": "DOWN", "run_colour": "green", "step": 1,
+            "state": "awaiting_settle", "candle_start_ms": base,
+            "mode": "live", "pnl": 0.0,
+            "fills": [{"step": 1, "stake": 1.0, "payout": 2.59,
+                       "simulated": False,
+                       "source": "binance-live"}],
+            "started_ms": base}
+        current = {"start_ms": base, "open_px": 100.0,
+                   "close_px": 100.3}
+        t.tick(base + TF - 30_000, candles_by_pair={"BTC15": []},
+               current_by_pair={"BTC15": current})
+        self.assertEqual(client.places, 1)
+        t._process_pending_verify(base + TF - 20_000)
+        rnd = t.active["BTC15"]
+        self.assertFalse(rnd["step2_advance"])  # re-armed
+        self.assertEqual(rnd["state"], "awaiting_settle")
+        # Advance retry places again and fills verified.
+        t.tick(base + TF - 10_000, candles_by_pair={"BTC15": []},
+               current_by_pair={"BTC15": current})
+        self.assertEqual(client.places, 2)
+        self.assertIn("step2_advance_fill", t.active["BTC15"])
+        t.stop()
+
+
 class MarketMatchingAllPairsTest(unittest.TestCase):
     """All 12 pairs find their market in mocked Binance payloads."""
 
