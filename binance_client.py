@@ -70,6 +70,12 @@ _PNL_DIAGNOSTICS = {
     "order_deduped_dropped": None,
     "sold_rows_merged": None,
     "last_sold_error": None,
+    "sold_by_day": {},
+    "guard_counts": {},
+    "groups_with_ids": None,
+    "groups_without_ids": None,
+    "sell_groups": None,
+    "sell_zero_time": None,
 }
 
 
@@ -189,16 +195,36 @@ class BinancePredictionClient:
             self.last_sold_error = _sanitize_diag_error(e)
             _set_pnl_diagnostics(
                 order_rows=None, order_deduped_dropped=None,
-                sold_rows_merged=0,
+                sold_rows_merged=0, sold_by_day={}, guard_counts={},
+                groups_with_ids=None, groups_without_ids=None,
+                sell_groups=None, sell_zero_time=None,
                 last_sold_error=self.last_sold_error, **diag)
             return settled
         self.last_sold_error = None
         deduped_orders = dedupe_order_rows(orders)
-        result = merge_sold_positions(settled, deduped_orders)
+        stats = {}
+        result = merge_sold_positions(settled, deduped_orders,
+                                      stats=stats)
+        # Sold rows per Dhaka day, last 7 days (counts only).
+        today = _dhaka_date(int(time.time() * 1000))
+        by_day = {}
+        for day, n in (stats.get("sold_by_day") or {}).items():
+            try:
+                age = (today - day).days
+            except Exception:
+                continue
+            if 0 <= age < 7:
+                by_day[day.isoformat()] = n
         _set_pnl_diagnostics(
             order_rows=len(orders),
             order_deduped_dropped=len(orders) - len(deduped_orders),
             sold_rows_merged=sum(1 for r in result if r.get("sold")),
+            sold_by_day=by_day,
+            guard_counts=stats.get("guard_counts") or {},
+            groups_with_ids=stats.get("groups_with_ids"),
+            groups_without_ids=stats.get("groups_without_ids"),
+            sell_groups=stats.get("sell_groups"),
+            sell_zero_time=stats.get("sell_zero_time"),
             last_sold_error=None, **diag)
         return result
 
@@ -394,31 +420,70 @@ def dedupe_order_rows(orders):
 def dedupe_settled_rows(rows):
     """Drop duplicate settled-history rows, never a distinct one.
 
-    Same pagination-shift risk as order/history; same rule:
-    exact copy, or same positionId+amounts+time+outcome+market.
-    Distinct rows sharing a generic id both survive.
+    Exact copy only. The positionId composite identity dropped
+    6 live rows on 2026-12-18 (positionId can be shared by
+    distinct positions in the same market), so it is NOT used:
+    a pagination duplicate is an exact copy of the row.
     """
-    return _dedupe_rows(rows, _settled_identity_key)
+    return _dedupe_rows(rows, lambda r: None)
 
 
-def merge_sold_positions(settled, orders):
+def _dhaka_date(ms):
+    from datetime import datetime, timedelta, timezone
+    return datetime.fromtimestamp(
+        ms / 1000, timezone(timedelta(hours=6))).date()
+
+
+def _strict_settled_match(g, p):
+    """True only if settled row p is the same candle as group g.
+
+    Old code: ids_ok was vacuously True when group and settled
+    row carried disjoint id types (topic-only vs market-only),
+    so a sell group matched the FIRST settled row with the same
+    outcome — a different candle — and guards then skipped or
+    replaced the wrong row. Now: a shared equal id with no
+    conflicting id, or an exact candle-title match.
+    """
+    if (g["outcome"].strip().lower()
+            != str(p.get("outcome") or "").strip().lower()):
+        return False
+    gt, gm = g["market_topic_id"], g["market_id"]
+    pt = str(p.get("market_topic_id") or "")
+    pm = str(p.get("market_id") or "")
+    conflict = (gt and pt and gt != pt) or (gm and pm and gm != pm)
+    if conflict:
+        return False
+    if (gt and pt and gt == pt) or (gm and pm and gm == pm):
+        return True
+    # No shared id: exact title (candle titles carry the window).
+    return (g["title"].strip().lower()
+            == str(p.get("title") or "").strip().lower()
+            and g["title"].strip().lower() not in ("", "unknown market"))
+
+
+def merge_sold_positions(settled, orders, stats=None):
     """Add early-sell PnL from order/history to settled positions.
 
-    Orders are grouped by market+outcome. Sold shares get a
-    proportional cost basis from filled BUY orders; sold PnL =
-    proceeds - cost basis. Double-count guards:
-    - settled row already includes sell proceeds in its PnL -> skip;
-    - fully sold but a settled row still books the whole cost as a
-      loss (claim ~0) -> replace that row with the sold result;
-    - partial sell + settled remainder -> settled cost is reduced
-      to the remainder basis when it still carries the full buy
-      cost, and the sold portion is added as its own row.
+    Orders group by candle (market ids, else exact title; a
+    generic title with no window digits also splits by Dhaka
+    day so different candles never net together). Sold rows are
+    emitted per sell Dhaka date. Double-count guards, evaluated
+    on ALL strictly-matched settled rows aggregated:
+    - settled already includes the sell -> skip;
+    - fully sold, settled claim ~0 -> replace matched rows;
+    - partial sell -> trim matched cost to the remainder basis
+      and append the sold portion.
+    stats (optional dict) gets sanitized counts for /healthz:
+    guard_counts, groups_with/without_ids, sell_groups,
+    sell_zero_time, sold_by_day. No amounts.
     """
-    # Dedupe first: a duplicated SELL row (pagination shift)
-    # must never double-count sell proceeds, and dedupe must
-    # never drop a distinct trade (BUY/SELL can share a
-    # bundleId/id; distinct positions can share a generic id).
-    # Normalized settled rows dedupe on exact row identity only.
+    if stats is None:
+        stats = {}
+    guards = {"already_includes": 0, "replaced": 0, "partial": 0,
+              "appended": 0, "no_buy_cost": 0}
+    stats.update(guard_counts=guards, groups_with_ids=0,
+                 groups_without_ids=0, sell_groups=0,
+                 sell_zero_time=0, sold_by_day={})
     orders = dedupe_order_rows(orders)
     settled = _dedupe_rows(list(settled or []), lambda r: None)
     groups = {}
@@ -443,83 +508,136 @@ def merge_sold_positions(settled, orders):
                  or o.get("title") or "Unknown market")
         market_title = str(o.get("marketTitle") or "")
         outcome = str(o.get("outcome") or o.get("outcomeName") or "")
-        key = _order_key(title, market_title, outcome,
-                         o.get("marketTopicId"), o.get("marketId"))
+        topic_id = str(o.get("marketTopicId") or "")
+        market_id = str(o.get("marketId") or "")
+        order_ms = _time_ms(o.get("terminalTime")
+                            or o.get("modifyTime")
+                            or o.get("createTime")
+                            or o.get("createdTime"))
+        if topic_id or market_id:
+            key = ("id", topic_id, market_id, outcome.strip().lower())
+        elif any(ch.isdigit() for ch in str(title)):
+            # Candle-specific title (carries its window).
+            key = ("title", str(title).strip().lower(),
+                   market_title.strip().lower(),
+                   outcome.strip().lower())
+        else:
+            # Generic title: split by Dhaka day so sells from
+            # different days/candles never net together.
+            day = _dhaka_date(order_ms).isoformat() if order_ms else ""
+            key = ("title-day", str(title).strip().lower(),
+                   market_title.strip().lower(),
+                   outcome.strip().lower(), day)
         g = groups.setdefault(key, {
             "title": str(title), "market_title": market_title,
             "outcome": outcome, "buy_cost": Decimal(0),
             "buy_shares": Decimal(0), "sell_proceeds": Decimal(0),
-            "sell_shares": Decimal(0), "sell_ms": 0,
-            "market_topic_id": str(o.get("marketTopicId") or ""),
-            "market_id": str(o.get("marketId") or ""),
+            "sell_shares": Decimal(0), "sells": [],
+            "first_buy_ms": 0,
+            "market_topic_id": topic_id, "market_id": market_id,
         })
         if side == "BUY":
             g["buy_cost"] += usdt
             g["buy_shares"] += shares
+            if order_ms and (not g["first_buy_ms"]
+                             or order_ms < g["first_buy_ms"]):
+                g["first_buy_ms"] = order_ms
         else:
             g["sell_proceeds"] += usdt
             g["sell_shares"] += shares
-            g["sell_ms"] = max(g["sell_ms"], _time_ms(
-                o.get("terminalTime") or o.get("modifyTime")
-                or o.get("createTime") or o.get("createdTime")))
+            if not order_ms:
+                stats["sell_zero_time"] += 1
+            g["sells"].append((usdt, shares, order_ms))
     result = [dict(p) for p in settled]
     tol = Decimal("0.02")
-    for key, g in groups.items():
-        if g["sell_proceeds"] <= 0 or g["buy_cost"] <= 0:
+    for g in groups.values():
+        if g["sell_proceeds"] <= 0:
+            continue
+        stats["sell_groups"] += 1
+        if g["market_topic_id"] or g["market_id"]:
+            stats["groups_with_ids"] += 1
+        else:
+            stats["groups_without_ids"] += 1
+        if g["buy_cost"] <= 0:
+            guards["no_buy_cost"] += 1
             continue
         if g["buy_shares"] > 0 and g["sell_shares"] > 0:
             frac = min(g["sell_shares"] / g["buy_shares"], Decimal(1))
         else:
             frac = Decimal(1)
         basis = g["buy_cost"] * frac
-        sold_pnl = g["sell_proceeds"] - basis
-        match_idx = None
-        for i, p in enumerate(result):
-            if p.get("sold"):
+        matched = [i for i, p in enumerate(result)
+                   if not p.get("sold") and _strict_settled_match(g, p)]
+        agg_cost = sum((result[i]["cost"] for i in matched),
+                       Decimal(0))
+        agg_claim = sum((result[i]["claim"] for i in matched),
+                        Decimal(0))
+        agg_pnl = sum((result[i]["pnl"] for i in matched),
+                      Decimal(0))
+        # Sold rows per sell Dhaka date (basis split by shares,
+        # else by proceeds), so each sell lands on its own date.
+        fallback_ms = g["first_buy_ms"] or (
+            result[matched[0]].get("settled_ms") if matched else 0)
+        by_day = {}
+        for usdt, shares, ms in g["sells"]:
+            eff_ms = ms or fallback_ms
+            day = _dhaka_date(eff_ms) if eff_ms else None
+            slot = by_day.setdefault(day, [Decimal(0), Decimal(0), 0])
+            slot[0] += usdt
+            slot[1] += shares
+            slot[2] = max(slot[2], eff_ms)
+        sold_rows = []
+        for day, (proceeds, shares, ms) in by_day.items():
+            if g["sell_shares"] > 0 and shares > 0:
+                row_basis = basis * shares / g["sell_shares"]
+            elif g["sell_proceeds"] > 0:
+                row_basis = basis * proceeds / g["sell_proceeds"]
+            else:
+                row_basis = basis
+            row_pnl = proceeds - row_basis
+            sold_rows.append({
+                "title": g["title"], "market_title": g["market_title"],
+                "outcome": g["outcome"], "pnl": row_pnl,
+                "cost": row_basis, "claim": proceeds,
+                "is_winner": row_pnl > 0, "settled_ms": ms,
+                "shares": shares,
+                "market_topic_id": g["market_topic_id"],
+                "market_id": g["market_id"], "sold": True,
+            })
+            if day is not None:
+                stats["sold_by_day"][day] = \
+                    stats["sold_by_day"].get(day, 0) + 1
+        if matched:
+            total_pnl = g["sell_proceeds"] + agg_claim - g["buy_cost"]
+            if (abs(agg_pnl - total_pnl) <= tol
+                    and abs(agg_cost - g["buy_cost"]) <= tol):
+                guards["already_includes"] += 1
+                # Sold rows were not emitted; undo day counts.
+                for day in by_day:
+                    if day is not None:
+                        stats["sold_by_day"][day] -= 1
                 continue
-            pk = _order_key(p.get("title"), p.get("market_title"),
-                            p.get("outcome"),
-                            p.get("market_topic_id"),
-                            p.get("market_id"))
-            # ID keys must agree on whichever IDs both sides carry;
-            # title keys must match exactly.
-            if key[0] == "id" and pk[0] == "id":
-                ids_ok = all(not a or not b or a == b
-                              for a, b in zip(key[1:3], pk[1:3]))
-                if ids_ok and key[3] == pk[3] and (key[1] or key[2]):
-                    match_idx = i
-                    break
-            elif pk == key:
-                match_idx = i
-                break
-        sold_row = {
-            "title": g["title"], "market_title": g["market_title"],
-            "outcome": g["outcome"], "pnl": sold_pnl, "cost": basis,
-            "claim": g["sell_proceeds"],
-            "is_winner": sold_pnl > 0, "settled_ms": g["sell_ms"],
-            "shares": g["sell_shares"],
-            "market_topic_id": g["market_topic_id"],
-            "market_id": g["market_id"], "sold": True,
-        }
-        if match_idx is None:
-            result.append(sold_row)
-            continue
-        p = result[match_idx]
-        total_pnl = g["sell_proceeds"] + p["claim"] - g["buy_cost"]
-        if abs(p["pnl"] - total_pnl) <= tol:
-            continue  # settled PnL already includes the sell
-        if frac >= Decimal("0.999") and p["claim"] <= tol:
-            result[match_idx] = sold_row  # sold out; settled loss bogus
-            continue
-        # Partial sell: if settled cost still carries the full buy
-        # cost, trim it to the remainder basis so total cost is the
-        # buy cost once, not buy + sold basis.
-        if abs(p["cost"] - g["buy_cost"]) <= tol and frac < 1:
-            p["cost"] = g["buy_cost"] - basis
-            p["pnl"] = p["claim"] - p["cost"]
-        result.append(sold_row)
+            if frac >= Decimal("0.999") and agg_claim <= tol:
+                for i in sorted(matched, reverse=True):
+                    del result[i]
+                result.extend(sold_rows)
+                guards["replaced"] += 1
+                continue
+            if frac < Decimal("0.999"):
+                if abs(agg_cost - g["buy_cost"]) <= tol and agg_cost > 0:
+                    keep = (g["buy_cost"] - basis) / agg_cost
+                    for i in matched:
+                        result[i]["cost"] = result[i]["cost"] * keep
+                        result[i]["pnl"] = (result[i]["claim"]
+                                            - result[i]["cost"])
+                result.extend(sold_rows)
+                guards["partial"] += 1
+                continue
+        result.extend(sold_rows)
+        guards["appended"] += 1
+    stats["sold_by_day"] = {d: n for d, n in
+                             stats["sold_by_day"].items() if n > 0}
     return result
-
 
 # ---------------------------------------------------------------------------
 # Live execution (code only; gated by auto_trade confirm).

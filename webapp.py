@@ -230,7 +230,10 @@ def _health_json(auto, health_errors, started_at,
         diag = {"last_fetch_at_ms": None, "settled_rows": None,
                 "settled_deduped_dropped": None, "order_rows": None,
                 "order_deduped_dropped": None,
-                "sold_rows_merged": None, "last_sold_error": None}
+                "sold_rows_merged": None, "last_sold_error": None,
+                "sold_by_day": {}, "guard_counts": {},
+                "groups_with_ids": None, "groups_without_ids": None,
+                "sell_groups": None, "sell_zero_time": None}
     h["sold_merge_diagnostics"] = diag
     return h
 

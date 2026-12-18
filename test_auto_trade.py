@@ -4477,3 +4477,122 @@ class PnlDedupeRegression20261218Test(unittest.TestCase):
         for bad in ("pnl", "balance", "stake", "wallet",
                     "user_id", "secret", "token"):
             self.assertNotIn(bad, json.dumps(diag).lower())
+
+
+class SoldMergeGrouping20261218Test(unittest.TestCase):
+    """Dec 16/17 sell profit missing after dedupe deploys.
+
+    Suspects fixed: vacuous id matching (topic-only group vs
+    market-only settled row, same outcome, different candle),
+    settled identity dedupe dropping distinct rows, generic
+    title grouping netting different candles/days together.
+    """
+
+    def _order(self, side, usdt, shares, ms, **kw):
+        o = {"side": side, "status": "FILLED",
+             "marketTopicTitle": kw.pop("title", "Ethereum Up or Down"),
+             "outcome": kw.pop("outcome", "Up"),
+             "filledUsdtAmount": usdt, "filledShareQty": shares,
+             "terminalTime": ms, "createTime": ms}
+        o.update(kw)
+        return o
+
+    def test_generic_title_different_days_never_net(self):
+        from decimal import Decimal
+        from binance_client import merge_sold_positions
+        d1 = 1797516000000   # 2026-12-17 Dhaka daytime
+        d2 = d1 + 86400000   # 2026-12-18
+        orders = [
+            self._order("BUY", "1", "2", d1),
+            self._order("SELL", "1.55", "2", d1 + 600000),
+            self._order("BUY", "1", "2", d2),
+            self._order("SELL", "0.40", "2", d2 + 600000),
+        ]
+        stats = {}
+        rows = merge_sold_positions([], orders, stats=stats)
+        sold = [r for r in rows if r["sold"]]
+        self.assertEqual(len(sold), 2)
+        self.assertEqual(sorted(r["pnl"] for r in sold),
+                         [Decimal("-0.60"), Decimal("0.55")])
+        self.assertEqual(len(stats["sold_by_day"]), 2)
+        self.assertEqual(stats["groups_without_ids"], 2)
+        self.assertEqual(stats["guard_counts"]["appended"], 2)
+
+    def test_disjoint_ids_do_not_match_wrong_candle(self):
+        from decimal import Decimal
+        from binance_client import (merge_sold_positions,
+                                    normalize_position)
+        # Settled losing row: marketId only, same outcome/title
+        # differs. Sell group: topicId only. Old vacuous match
+        # replaced/skipped against this wrong row.
+        settled = [normalize_position({
+            "marketTopicTitle": "Bitcoin Up or Down - Dec 17 1PM ET",
+            "outcomeName": "Up", "marketId": 555,
+            "totalCost": "1", "claimAmount": "0",
+            "realizedPnl": "-1", "settledDate": 1797516000000})]
+        orders = [
+            self._order("BUY", "1", "2", 1797516000000,
+                        title="Ethereum Up or Down - Dec 17 2PM ET",
+                        marketTopicId=999),
+            self._order("SELL", "1.55", "2", 1797516600000,
+                        title="Ethereum Up or Down - Dec 17 2PM ET",
+                        marketTopicId=999),
+        ]
+        stats = {}
+        rows = merge_sold_positions(settled, orders, stats=stats)
+        self.assertEqual(len(rows), 2)  # settled kept + sold added
+        self.assertEqual(sum(r["pnl"] for r in rows),
+                         Decimal("-0.45"))
+        self.assertEqual(stats["guard_counts"]["appended"], 1)
+        self.assertEqual(stats["guard_counts"]["replaced"], 0)
+
+    def test_settled_exact_only_distinct_rows_kept(self):
+        from binance_client import dedupe_settled_rows
+        base = {"positionId": "pos-1",
+                "marketTopicTitle": "Bitcoin Up or Down - A",
+                "outcomeName": "Up", "totalCost": "1",
+                "claimAmount": "2", "realizedPnl": "1",
+                "marketTopicId": 1, "marketId": 2,
+                "settledDate": 1797516000000}
+        other = dict(base,
+                     marketTopicTitle="Ethereum Up or Down - B")
+        # Identity composite would drop `other`; exact-only keeps.
+        self.assertEqual(len(dedupe_settled_rows([base, other])), 2)
+        self.assertEqual(
+            len(dedupe_settled_rows([base, dict(base)])), 1)
+
+    def test_partial_sell_appends_and_stats(self):
+        from decimal import Decimal
+        from binance_client import (merge_sold_positions,
+                                    normalize_position)
+        settled = [normalize_position({
+            "marketTopicTitle": "NVDA - Dec 18 12PM ET",
+            "outcomeName": "Up", "marketTopicId": 111,
+            "marketId": 222, "totalCost": "3", "claimAmount": "3",
+            "realizedPnl": "0", "shares": "3",
+            "settledDate": 1797570900000})]
+        orders = EarlySellPnlTest()._orders(
+            sell_usdt="2.535", sell_shares="3")
+        stats = {}
+        rows = merge_sold_positions(settled, orders, stats=stats)
+        self.assertEqual(sum(r["pnl"] for r in rows),
+                         Decimal("2.535"))
+        self.assertEqual(stats["guard_counts"]["partial"], 1)
+        self.assertEqual(stats["groups_with_ids"], 1)
+        self.assertEqual(sum(stats["sold_by_day"].values()), 1)
+
+    def test_already_includes_guard_counts_and_no_day_row(self):
+        from decimal import Decimal
+        from binance_client import (merge_sold_positions,
+                                    normalize_position)
+        settled = [normalize_position({
+            "marketTopicTitle": "NVDA - Dec 18 12PM ET",
+            "outcomeName": "Up", "marketTopicId": 111,
+            "marketId": 222, "totalCost": "3", "claimAmount": "0",
+            "realizedPnl": "2.07", "settledDate": 1797570900000})]
+        stats = {}
+        rows = merge_sold_positions(
+            settled, EarlySellPnlTest()._orders(), stats=stats)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(stats["guard_counts"]["already_includes"], 1)
+        self.assertEqual(stats["sold_by_day"], {})
