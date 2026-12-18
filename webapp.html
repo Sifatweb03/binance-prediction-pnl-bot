@@ -1148,17 +1148,16 @@ function renderBot(st) {
   const open = st.open_trades || [];
   $("openTrades").innerHTML = open.length ? open.map(r => {
     const dir = r.direction === "UP" ? "Up" : "Down";
-    const state = r.state === "awaiting_verify"
-      ? "Verifying fill"
-      : r.state === "awaiting_entry"
-      ? "Entry pending"
+    const state = r.display_label
+      ? escapeHtml(r.display_label)
       : (r.winning === true ? '<span class="win">Winning</span>'
         : r.winning === false ? '<span class="lose">Losing</span>'
         : "Checking");
-    const detail = r.payout
+    const detail = (r.payout
       ? "step " + r.step + " · $" + Number(r.stake).toFixed(2)
         + " @ " + Number(r.payout).toFixed(2) + "x"
-      : "step " + r.step;
+      : "step " + r.step)
+      + (r.unfilled_reason ? " · " + escapeHtml(r.unfilled_reason) : "");
     return '<div class="round-row open-row"><span>'
       + (r.mode === "live" ? "🔴" : "📄") + " "
       + escapeHtml(r.label || r.pair) + " " + dir

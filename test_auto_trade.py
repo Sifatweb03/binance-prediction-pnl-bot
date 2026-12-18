@@ -3420,7 +3420,8 @@ class BatchNotes20261218Test(unittest.TestCase):
         self.assertEqual(adv["decision"], "entry_skipped")
         self.assertEqual(adv["next_payout"], 1.83)
         self.assertIn("1.83x", adv["reason"])
-        self.assertIn("1.90x early rule", adv["reason"])
+        # Advance rule since 2026-12-18 19:26: >= 1.92x.
+        self.assertIn("1.92x advance rule", adv["reason"])
         self.assertEqual(t.health()["last_advance"]["next_payout"],
                          1.83)
         self.assertNotIn("BTC5M7", t.active)
@@ -4102,3 +4103,204 @@ class LedgerCorrectionTest(unittest.TestCase):
                         notify=lambda x: None)
         self.assertEqual(t2.rounds[0]["result"], "WIN")
         self.assertEqual(t2.health()["ledger_corrections"], 0)
+
+
+class FiveItems20261218EveningTest(unittest.TestCase):
+    """Sifat's 5 notes started 2026-12-18 19:27 Dhaka: open-trade
+    stale fill, PnL dedupe, window-ended label, entry-decision
+    log in /healthz, advance payout >= 1.92x."""
+
+    def setUp(self):
+        os.environ["PAPER_USE_QUOTES"] = "1"
+
+    def tearDown(self):
+        os.environ.pop("PAPER_USE_QUOTES", None)
+
+    # ----- 5. advance 1.92x rule, normal unchanged -----
+    def test_advance_payout_rule_unit(self):
+        # Advance: 1.92 fires on every timeframe, 1.91 skips,
+        # band max still applies.
+        for pair in ("BTC5M7", "ETH", "ETH1H"):
+            self.assertTrue(entry_allowed(pair, 0, 1.92,
+                                          advance=True), pair)
+            self.assertFalse(entry_allowed(pair, 0, 1.91,
+                                           advance=True), pair)
+        self.assertFalse(entry_allowed("ETH", 0, 3.10, advance=True))
+        self.assertFalse(entry_allowed("BTC5M7", 0, 2.90,
+                                       advance=True))
+        self.assertIn("1.92x advance rule",
+                      entry_block_reason("ETH", 0, 1.85,
+                                         advance=True))
+        # Normal entry unchanged: 15m first 1.5 min still needs
+        # 2.00x, so normal 1.92x is blocked early, allowed later.
+        self.assertFalse(entry_allowed("ETH", 10, 1.92))
+        self.assertTrue(entry_allowed("ETH", 100, 1.92))
+        self.assertFalse(entry_allowed("BTC5M7", 10, 1.85))
+        self.assertTrue(entry_allowed("BTC5M7", 130, 1.85))
+
+    def _advance_trader(self, next_payout):
+        client = _AdvanceQuoteClient(same_payout=1.0096,
+                                     next_payout=next_payout)
+        t = make_trader(live_client_factory=lambda: client)
+        t.set_pairs({"ETH": True})
+        t.start_paper()
+        base = 1_700_000_100_000 - (1_700_000_100_000 % TF)
+        entry = base + 10 * TF
+        closed = [candle(entry - 2 * TF, "red")]
+        current = {"start_ms": entry - TF, "open_px": 100.0,
+                   "close_px": 99.7}
+        t.tick(entry - 30_000, candles_by_pair={"ETH": closed},
+               current_by_pair={"ETH": current})
+        return t, entry, closed
+
+    def test_advance_fires_at_192_and_decision_logged(self):
+        t, entry, _ = self._advance_trader(1.92)
+        self.assertIn("ETH", t.active)
+        self.assertTrue(t.active["ETH"]["advance"])
+        self.assertEqual(t.active["ETH"]["fills"][0]["payout"], 1.92)
+        dec = t.health()["entry_decisions"]
+        adv = [d for d in dec if d["kind"] == "advance"]
+        self.assertTrue(adv)
+        self.assertEqual(adv[0]["decision"], "fired")
+        self.assertEqual(adv[0]["next_payout"], 1.92)
+        self.assertEqual(adv[0]["fill_result"], "filled")
+        self.assertEqual(adv[0]["run_colour"], "red")
+        self.assertIn("1.92x", adv[0]["rule"])
+        # Sanitized: no stake/balance/PnL/user fields anywhere.
+        for d in dec:
+            for bad in ("stake", "balance", "pnl", "user_id"):
+                self.assertNotIn(bad, d)
+        t.stop()
+
+    def test_advance_skips_at_191_then_normal_fills_logged(self):
+        t, entry, closed = self._advance_trader(1.91)
+        self.assertNotIn("ETH", t.active)  # advance skipped <1.92
+        dec = t.health()["entry_decisions"]
+        adv = [d for d in dec if d["kind"] == "advance"]
+        self.assertEqual(adv[0]["decision"], "entry_skipped")
+        self.assertEqual(adv[0]["next_payout"], 1.91)
+        self.assertIn("1.92x advance rule", adv[0]["reason"])
+        # Normal entry after candle open + early window fills at
+        # the same 1.91x (band 1.85x+) and is logged as normal.
+        closed = closed + [candle(entry - TF, "red")]
+        t.tick(entry + 120_000, candles_by_pair={"ETH": closed})
+        self.assertIn("ETH", t.active)
+        self.assertFalse(t.active["ETH"].get("advance"))
+        dec = t.health()["entry_decisions"]
+        normal = [d for d in dec if d["kind"] == "normal"]
+        self.assertTrue(normal)
+        self.assertEqual(normal[0]["decision"], "filled")
+        self.assertEqual(normal[0]["payout"], 1.91)
+        self.assertEqual(normal[0]["fill_result"], "filled")
+        t.stop()
+
+    # ----- 1+3. open trade display -----
+    def _open_row(self, t, now):
+        return t.status(now_ms=now)["open_trades"][0]
+
+    def test_step2_pending_shows_no_stale_step1_fill(self):
+        t = make_trader()
+        t.set_pairs({"ETH": True})
+        t.start_paper()
+        now = 1_700_000_400_000
+        # Exact case: ETH Up step 2 pending, step 1 filled
+        # $1.00 @ 2.09x must NOT show beside step 2.
+        t.active["ETH"] = {
+            "id": "x", "pair": "ETH", "direction": "UP",
+            "run_colour": "red", "step": 2,
+            "state": "awaiting_entry",
+            "candle_start_ms": now - 60_000, "mode": "live",
+            "pnl": -1.0,
+            "fills": [{"step": 1, "stake": 1.0, "payout": 2.09}],
+            "started_ms": now - 60_000}
+        r = self._open_row(t, now)
+        self.assertIsNone(r["stake"])
+        self.assertIsNone(r["payout"])
+        self.assertEqual(r["display_label"], "Entry pending")
+        self.assertFalse(r["entry_window_ended"])
+        t.stop()
+
+    def test_window_ended_shows_unfilled_with_reason(self):
+        t = make_trader()
+        t.set_pairs({"ETH": True, "ETH1H": True})
+        t.start_paper()
+        now = 1_700_000_400_000
+        # ETH step 2: 15m window (5 min) passed, candle running.
+        t.active["ETH"] = {
+            "id": "x", "pair": "ETH", "direction": "UP",
+            "run_colour": "red", "step": 2,
+            "state": "awaiting_entry",
+            "candle_start_ms": now - 7 * 60_000, "mode": "live",
+            "pnl": -1.0, "last_payout": 1.50,
+            "unfilled_reason": "payout 1.50x below 1.85x band",
+            "fills": [{"step": 1, "stake": 1.0, "payout": 2.09}],
+            "started_ms": now - 7 * 60_000}
+        # ETH1H step 1: 1H window (10 min) passed, liquidity.
+        t.active["ETH1H"] = {
+            "id": "y", "pair": "ETH1H", "direction": "UP",
+            "run_colour": "red", "step": 1,
+            "state": "awaiting_entry",
+            "candle_start_ms": now - 12 * 60_000, "mode": "live",
+            "pnl": 0.0, "fills": [],
+            "unfilled_reason": "API error: Binance error -9000: "
+                               "The market lacks enough liquidity",
+            "started_ms": now - 12 * 60_000}
+        rows = {r["pair"]: r
+                for r in t.status(now_ms=now)["open_trades"]}
+        self.assertEqual(rows["ETH"]["display_label"],
+                         "Step 2 unfilled")
+        self.assertTrue(rows["ETH"]["entry_window_ended"])
+        self.assertEqual(rows["ETH"]["unfilled_reason"],
+                         "payout 1.50x below 1.85x band")
+        self.assertIsNone(rows["ETH"]["payout"])
+        self.assertEqual(rows["ETH1H"]["display_label"], "Unfilled")
+        self.assertIn("-9000", rows["ETH1H"]["unfilled_reason"])
+        t.stop()
+
+    # ----- 2. PnL dedupe -----
+    def test_duplicate_order_row_counted_once(self):
+        from decimal import Decimal
+        from binance_client import (dedupe_order_rows,
+                                    dedupe_settled_rows,
+                                    merge_sold_positions,
+                                    normalize_position)
+        orders = EarlySellPnlTest()._orders()
+        for i, o in enumerate(orders):
+            o["orderId"] = f"ord-{i}"
+        # Pagination shift: SELL row appears twice.
+        dup = orders + [dict(orders[1])]
+        rows = merge_sold_positions([], dup)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["pnl"], Decimal("2.07"))
+        self.assertEqual(rows[0]["claim"], Decimal("5.07"))
+        self.assertEqual(len(dedupe_order_rows(dup)), 2)
+        # Rows without ids are kept (cannot prove same trade).
+        noid = EarlySellPnlTest()._orders()
+        self.assertEqual(len(dedupe_order_rows(noid + [noid[1]])), 3)
+        # Settled duplicates by position id dropped once.
+        raw = {"positionId": "pos-1",
+               "marketTopicTitle": "Bitcoin Up or Down",
+               "outcomeName": "Up", "totalCost": "1",
+               "claimAmount": "2", "realizedPnl": "1",
+               "settledDate": 1797570900000}
+        self.assertEqual(len(dedupe_settled_rows([raw, dict(raw)])),
+                         1)
+        settled = [normalize_position(raw),
+                   normalize_position(dict(raw))]
+        rows = merge_sold_positions(settled, [])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["pnl"], Decimal("1"))
+
+    # ----- 4. decision log bounded + healthz field -----
+    def test_decision_log_bounded_and_in_health(self):
+        t = make_trader()
+        for i in range(30):
+            t._log_decision("ETH", "normal", "filled", step=1,
+                            direction="UP", reason=f"r{i}",
+                            payout=2.0, fill_result="filled")
+        h = t.health()
+        self.assertEqual(len(h["entry_decisions"]), 20)
+        self.assertEqual(h["entry_decisions"][0]["reason"], "r29")
+        self.assertIn("last_advance", h)
+        self.assertIn("advance_by_pair", h)
+        t.stop()

@@ -36,9 +36,10 @@ Strategy (exact, from his bot v4.18.6):
   Both directions. Paper advance needs a real quote
   (PAPER_USE_QUOTES=1 + keys); without quotes paper skips advance
   and normal paper entry still tries.
-  in advance. Advance counts as the earliest entry, so payout must
-  meet the early rule (>= 2.00x 15m/1H, >= 1.90x 5m) and be inside
-  the band; below that, advance is skipped and normal entry still
+  Advance payout rule (Sifat 2026-12-18 19:26): next-candle
+  payout >= 1.92x (all timeframes) and inside the band max;
+  the normal early rule does NOT apply to advance. Below 1.92x,
+  advance is skipped and normal entry still
   tries at candle open. A placed advance round blocks the normal
   trigger (no duplicate); step 2 proceeds normally after a step-1
   loss. If the signal candle flips at close after placement, the
@@ -89,6 +90,7 @@ DEFAULT_STAKES = {1: 1.0, 2: 2.0}
 # switches are replaced by the baked defaults once on load.
 DEFAULTS_VERSION = 2
 ADVANCE_PAYOUT_RANGE = (1.00, 1.01)  # same-direction, current candle
+ADVANCE_MIN_PAYOUT = 1.92  # Sifat 2026-12-18: advance floor, all TFs
 PAPER_START_BALANCE = 50.0
 DHAKA = timezone(timedelta(hours=6))
 
@@ -246,11 +248,21 @@ def validate_stakes(step1, step2):
     return round(s1, 2), round(s2, 2)
 
 
-def entry_allowed(pair_key, elapsed_sec, payout):
-    """Band + early-entry rule. Pure function, unit-tested."""
+def entry_allowed(pair_key, elapsed_sec, payout, advance=False):
+    """Band + early-entry rule. Pure function, unit-tested.
+
+    Advance step 1 (Sifat 2026-12-18): payout >= 1.92x and within
+    band max, on every timeframe; the normal early rule (2.00x
+    15m/1H, 1.90x 5m) does not apply to advance. Normal entry
+    rules are unchanged.
+    """
     cfg = PAIRS[pair_key]
     lo, hi = cfg["band"]
-    if payout is None or payout < lo or payout > hi:
+    if payout is None or payout > hi:
+        return False
+    if advance:
+        return payout >= ADVANCE_MIN_PAYOUT
+    if payout < lo:
         return False
     if elapsed_sec > cfg["retry_sec"]:
         return False
@@ -260,7 +272,7 @@ def entry_allowed(pair_key, elapsed_sec, payout):
     return True
 
 
-def entry_block_reason(pair_key, elapsed_sec, payout):
+def entry_block_reason(pair_key, elapsed_sec, payout, advance=False):
     """Why an entry did not fill, for UNFILLED notifications.
 
     Sifat asked 2026-12-17: fill na hole reason dite hobe.
@@ -272,6 +284,9 @@ def entry_block_reason(pair_key, elapsed_sec, payout):
     if payout > 10.0 or payout <= 1.0:
         return (f"quote sanity rejected payout {payout:.2f}x "
                 "(wrong/expired market suspected); no order")
+    if advance and payout < ADVANCE_MIN_PAYOUT:
+        return (f"payout {payout:.2f}x below "
+                f"{ADVANCE_MIN_PAYOUT:.2f}x advance rule")
     if payout < lo:
         return f"payout {payout:.2f}x below {lo:.2f}x band"
     if payout > hi:
@@ -814,6 +829,12 @@ class AutoTrader:
         # /healthz diagnosis without Telegram (no stakes/secrets).
         self.last_advance = None
         self.advance_by_pair = {}
+        # Entry-decision log for Muse in /healthz ONLY (Sifat
+        # 2026-12-18; never his Telegram): bounded recent list,
+        # sanitized (no stake/balance/PnL/user id/secrets).
+        self.entry_decisions = []
+        self._decision_skip_logged = set()
+        self._decision_throttle = {}
         # Past Markets correction tracking: colours already fed to
         # each machine, so a late authoritative colour can re-sync
         # run counting without duplicate signals.
@@ -1531,6 +1552,61 @@ class AutoTrader:
             self._set_error(f"feed current {pair}: {e}")
             return None
 
+    def _rule_text(self, pair, advance):
+        cfg = PAIRS[pair]
+        lo, hi = cfg["band"]
+        if advance:
+            return (f"advance payout >= {ADVANCE_MIN_PAYOUT:.2f}x, "
+                    f"band max {hi:.2f}x")
+        return (f"band {lo:.2f}x-{hi:.2f}x, first "
+                f"{cfg['early_sec'] / 60:g} min >= "
+                f"{cfg.get('early_min_payout', 2.00):.2f}x, "
+                f"retry {cfg['retry_sec'] // 60} min")
+
+    def _log_decision(self, pair, kind, decision, step=1,
+                      direction=None, reason="", certainty=None,
+                      next_payout=None, payout=None,
+                      fill_result=None, throttle=False):
+        """One entry decision for Muse's /healthz log.
+
+        Records advance vs normal, why advance was not taken, and
+        what the bot saw (run, certainty payout/liquidity/price +
+        source, next-candle payout, rule applied, fill result).
+        Sanitized: no stake/balance/PnL/user id/secrets. Skip
+        decisions can be throttled so per-tick retries do not
+        flush the bounded list.
+        """
+        now = time.time()
+        if throttle:
+            key = (pair, kind, decision)
+            if now - self._decision_throttle.get(key, 0) < 55:
+                return None
+            self._decision_throttle[key] = now
+        m = self.machines.get(pair)
+        entry = {
+            "pair": pair,
+            "at": datetime.fromtimestamp(now, DHAKA).isoformat(),
+            "kind": kind, "step": step, "direction": direction,
+            "decision": decision, "reason": str(reason)[:320],
+            "run_count": m.run_count if m else None,
+            "run_colour": m.run_colour if m else None,
+            "certainty_payout": (
+                round(certainty["payout"], 4)
+                if certainty and certainty.get("payout") else None),
+            "certainty_price": (
+                round(certainty["price"], 4)
+                if certainty and certainty.get("price") else None),
+            "certainty_source": (certainty or {}).get("source"),
+            "next_payout": (round(next_payout, 4)
+                            if next_payout else None),
+            "payout": round(payout, 4) if payout else None,
+            "rule": self._rule_text(pair, kind == "advance"),
+            "fill_result": fill_result,
+        }
+        self.entry_decisions.append(entry)
+        self.entry_decisions = self.entry_decisions[-20:]
+        return entry
+
     def _log_advance(self, pair, decision, same_dir=None,
                      certainty=None, reason="", next_payout=None):
         """Record an advance decision for /healthz (Muse checks).
@@ -1560,13 +1636,24 @@ class AutoTrader:
         }
         self.last_advance = entry
         self.advance_by_pair[pair] = entry
+        fill_result = {"fired": "filled",
+                       "pending_verify": "pending_verify",
+                       "entry_skipped": "unfilled",
+                       "entry_error": "unfilled"}.get(decision)
+        self._log_decision(
+            pair, "advance", decision, step=1,
+            direction=("DOWN" if same_dir == "UP" else
+                       "UP" if same_dir == "DOWN" else None),
+            reason=reason, certainty=certainty,
+            next_payout=next_payout, fill_result=fill_result,
+            throttle=decision not in ("fired", "pending_verify"))
         return entry
 
     def _try_advance(self, pair, now_ms, current):
         """Advance step-1 entry for the NEXT candle (see module doc).
 
         Commits a round ONLY if the advance order fills; a payout
-        below the early rule skips advance entirely and the normal
+        below 1.92x skips advance entirely and the normal
         trigger at candle open still tries. No duplicate possible:
         a committed advance sets machine.in_round + active round, so
         the signal candle's close cannot fire the normal trigger.
@@ -1678,8 +1765,8 @@ class AutoTrader:
                               reason="duplicate guard")
             return
         try:
-            # elapsed=0: advance is the earliest entry, early rule
-            # (>=2.00x 15m/1H, >=1.90x 5m) + band apply in full.
+            # elapsed=0; advance rule (>=1.92x, band max) applies
+            # inside _live_entry/_paper_entry via rnd["advance"].
             if rnd["mode"] == "live":
                 fill = self._live_entry(pair, rnd, stake, 0,
                                         now_ms=now_ms)
@@ -1729,7 +1816,9 @@ class AutoTrader:
             certainty=certainty,
             reason=(f"advance {direction} step 1 placed, "
                     "verifying fill" if pending else
-                    f"advance {direction} step 1 placed"))
+                    f"advance {direction} step 1 placed"),
+            next_payout=(rnd.get("last_payout") if pending
+                         else fill.get("payout")))
         self._save_state()
         if not pending:
             self._notify_entry(pair, rnd, fill, stake, guard)
@@ -1855,6 +1944,14 @@ class AutoTrader:
         except Exception as e:
             self._set_error(f"entry {pair}: {e}")
             rnd["unfilled_reason"] = f"API error: {str(e)[:100]}"
+            if guard not in self._decision_skip_logged:
+                self._decision_skip_logged.add(guard)
+                self._log_decision(
+                    pair, "normal", "entry_error", step=rnd["step"],
+                    direction=rnd["direction"],
+                    reason=rnd["unfilled_reason"],
+                    payout=rnd.get("last_payout"),
+                    fill_result="unfilled")
             if is_liquidity_error(e):
                 # Market condition, not a malfunction: retry in
                 # ~5s and do NOT count toward the 3-error live
@@ -1868,6 +1965,17 @@ class AutoTrader:
                     self.stop("Auto-stopped after 3 live API errors.")
             return
         if fill is None:
+            # First skip per step only: retries every ~10s must
+            # not flush the bounded decision log.
+            if guard not in self._decision_skip_logged:
+                self._decision_skip_logged.add(guard)
+                self._log_decision(
+                    pair, "normal", "entry_skipped",
+                    step=rnd["step"], direction=rnd["direction"],
+                    reason=(rnd.get("unfilled_reason")
+                            or "entry skipped"),
+                    payout=rnd.get("last_payout"),
+                    fill_result="unfilled")
             return  # payout outside band / order failed; retry
         self._entry_liquidity_retry[guard] = False
         self.entered.add(guard)
@@ -1875,11 +1983,21 @@ class AutoTrader:
             # Order placed, fill not yet proven: hold the guard
             # (no duplicate), book nothing, notify nothing yet.
             rnd["state"] = "awaiting_verify"
+            self._log_decision(
+                pair, "normal", "pending_verify", step=rnd["step"],
+                direction=rnd["direction"],
+                reason="order placed, verifying fill",
+                payout=rnd.get("last_payout"),
+                fill_result="pending_verify")
             self._save_state()
             return
         rnd["fills"].append(fill)
         rnd["state"] = "awaiting_settle"
         self.live_errors = 0
+        self._log_decision(
+            pair, "normal", "filled", step=rnd["step"],
+            direction=rnd["direction"], reason="entry filled",
+            payout=fill.get("payout"), fill_result="filled")
         self._save_state()
         self._notify_entry(pair, rnd, fill, stake, guard)
 
@@ -1900,6 +2018,7 @@ class AutoTrader:
             mode=rnd["mode"])
 
     def _paper_entry(self, pair, rnd, stake, elapsed):
+        advance = bool(rnd.get("advance")) and rnd["step"] == 1
         # Optional real quote (no order placed) if keys + opt-in env.
         if os.environ.get("PAPER_USE_QUOTES") == "1" \
                 and self.live_client_factory:
@@ -1907,23 +2026,24 @@ class AutoTrader:
                 q = self._client().quote_for(
                     pair, rnd["direction"], stake,
                     rnd["candle_start_ms"] + PAIRS[pair]["tf_sec"] * 1000)
-                if q and entry_allowed(pair, elapsed, q["payout"]):
+                if q and entry_allowed(pair, elapsed, q["payout"],
+                                       advance=advance):
                     return {"step": rnd["step"], "stake": stake,
                             "payout": q["payout"], "simulated": False,
                             "source": "binance-quote"}
                 if q:
                     rnd["last_payout"] = q["payout"]
                     rnd["unfilled_reason"] = entry_block_reason(
-                        pair, elapsed, q["payout"])
+                        pair, elapsed, q["payout"], advance=advance)
                 return None
             except Exception as e:
                 self._set_error(f"paper quote {pair}: {e}")
                 # fall through to simulated, labelled as such
         payout = simulated_payout(f"{rnd['id']}-s{rnd['step']}", pair)
-        if not entry_allowed(pair, elapsed, payout):
+        if not entry_allowed(pair, elapsed, payout, advance=advance):
             rnd["last_payout"] = payout
             rnd["unfilled_reason"] = entry_block_reason(
-                pair, elapsed, payout)
+                pair, elapsed, payout, advance=advance)
             return None
         return {"step": rnd["step"], "stake": stake, "payout": payout,
                 "simulated": True, "source": "simulated"}
@@ -1969,9 +2089,11 @@ class AutoTrader:
                 f"{rnd['id']}-s{rnd['step']}"] = False
             return None
         rnd["last_payout"] = q["payout"]
-        if not entry_allowed(pair, elapsed, q["payout"]):
+        advance = bool(rnd.get("advance")) and rnd["step"] == 1
+        if not entry_allowed(pair, elapsed, q["payout"],
+                             advance=advance):
             rnd["unfilled_reason"] = entry_block_reason(
-                pair, elapsed, q["payout"])
+                pair, elapsed, q["payout"], advance=advance)
             self._entry_liquidity_retry[
                 f"{rnd['id']}-s{rnd['step']}"] = False
             return None
@@ -2110,6 +2232,17 @@ class AutoTrader:
                     rnd["fills"].append(fill)
                 rnd["state"] = "awaiting_settle"
                 self.live_errors = 0
+                self._log_decision(
+                    pair,
+                    "advance" if (rnd.get("advance")
+                                  and rnd["step"] == 1) else "normal",
+                    "filled", step=rnd["step"],
+                    direction=rnd["direction"],
+                    reason="fill verified in order history/list",
+                    payout=fill.get("payout"),
+                    next_payout=(fill.get("payout")
+                                 if rnd.get("advance") else None),
+                    fill_result="filled")
                 self._save_state()
                 if rnd.get("advance_flip"):
                     self._notify_safe(
@@ -2151,6 +2284,12 @@ class AutoTrader:
                     rnd["unfilled_reason"] = reason + (
                         "; retrying"
                         if elapsed <= cfg["retry_sec"] else "")
+                    self._log_decision(
+                        pair, "normal", "order_failed",
+                        step=rnd["step"], direction=rnd["direction"],
+                        reason=rnd["unfilled_reason"],
+                        payout=rnd.get("last_payout"),
+                        fill_result="unfilled")
                     self._entry_liquidity_retry[guard] = True
                     self._last_entry_try[guard] = now_ms
                 self._save_state()
@@ -2160,6 +2299,15 @@ class AutoTrader:
                 # order. Step2 keeps the step1 loss already booked.
                 self.pending_verify.pop(guard, None)
                 rnd["unfilled_reason"] = "order fill not verified"
+                self._log_decision(
+                    pair,
+                    "advance" if (rnd.get("advance")
+                                  and rnd["step"] == 1) else "normal",
+                    "unfilled", step=rnd["step"],
+                    direction=rnd["direction"],
+                    reason="order fill not verified",
+                    payout=rnd.get("last_payout"),
+                    fill_result="unfilled")
                 self._set_error(
                     f"fill verify {pair} {rnd['direction']} "
                     f"step{rnd['step']}: inconclusive at settle "
@@ -2364,6 +2512,8 @@ class AutoTrader:
                 "last_errors": self.error_alerter.recent_errors(),
                 "last_advance": self.last_advance,
                 "advance_by_pair": dict(self.advance_by_pair),
+                "entry_decisions": list(
+                    reversed(self.entry_decisions)),
                 "tick_duration_ms": self.tick_duration_ms,
                 "tick_max_ms": self.tick_max_ms,
                 "last_market_debug": self.last_market_debug,
@@ -2438,7 +2588,39 @@ class AutoTrader:
                 continue
             cfg = PAIRS[pair]
             settle_ms = rnd["candle_start_ms"] + cfg["tf_sec"] * 1000
-            fill = rnd["fills"][-1] if rnd.get("fills") else None
+            # Stake/payout ONLY for the current step's verified
+            # fill (2026-12-18: step-2 pending showed step 1's
+            # "$1.00 @ 2.09x" from fills[-1]).
+            fill = next(
+                (f for f in rnd.get("fills", [])
+                 if f.get("step") == rnd["step"]), None)
+            if rnd["state"] != "awaiting_settle":
+                fill = None
+            elapsed = (now_ms - rnd["candle_start_ms"]) / 1000.0
+            window_ended = (
+                rnd["state"] == "awaiting_entry"
+                and elapsed > cfg["retry_sec"])
+            if rnd["state"] == "awaiting_verify":
+                label = "Verifying fill"
+            elif window_ended:
+                label = ("Step 2 unfilled" if rnd["step"] == 2
+                         else "Unfilled")
+            elif rnd["state"] == "awaiting_entry":
+                label = "Entry pending"
+            else:
+                label = None  # winning/losing/checking in app
+            unfilled_reason = None
+            if window_ended:
+                unfilled_reason = rnd.get("unfilled_reason")
+                if not unfilled_reason and rnd.get("last_payout"):
+                    unfilled_reason = entry_block_reason(
+                        pair, min(elapsed, cfg["retry_sec"]),
+                        rnd["last_payout"]) or (
+                        f"payout {rnd['last_payout']:.2f}x, "
+                        "entry window passed")
+                unfilled_reason = (
+                    unfilled_reason
+                    or "entry window passed without fill")
             winning = None
             if rnd["state"] == "awaiting_settle" \
                     and now_ms >= rnd["candle_start_ms"]:
@@ -2458,6 +2640,9 @@ class AutoTrader:
                 "advance": bool(rnd.get("advance")),
                 "stake": fill["stake"] if fill else None,
                 "payout": fill["payout"] if fill else None,
+                "display_label": label,
+                "entry_window_ended": window_ended,
+                "unfilled_reason": unfilled_reason,
                 "candle_start_ms": rnd["candle_start_ms"],
                 "settle_at_ms": settle_ms,
                 "countdown_sec": max(

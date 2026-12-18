@@ -138,7 +138,8 @@ class BinancePredictionClient:
             offset += len(positions)
             if not positions or (total is not None and offset >= int(total)):
                 break
-        settled = [normalize_position(p) for p in out]
+        settled = [normalize_position(p)
+                   for p in dedupe_settled_rows(out)]
         try:
             orders = self._order_history_all(wallet, max_pages=max_pages)
         except Exception as e:  # keep settled PnL working
@@ -192,6 +193,8 @@ def normalize_position(p):
         "shares": _amount_dec(p.get("shares")),
         "market_topic_id": str(p.get("marketTopicId") or ""),
         "market_id": str(p.get("marketId") or ""),
+        "position_id": str(p.get("positionId") or p.get("id")
+                           or p.get("position_id") or ""),
         "sold": False,
     }
 
@@ -234,6 +237,61 @@ def _order_key(title, market_title, outcome, topic_id, market_id):
             str(outcome or "").strip().lower())
 
 
+_DEDUPE_ORDER_ID_KEYS = ("orderId", "order_id", "bundleId",
+                         "bundle_id", "clientOrderId",
+                         "client_order_id", "id")
+_DEDUPE_POSITION_ID_KEYS = ("positionId", "position_id", "id")
+
+
+def _first_id(row, keys):
+    for k in keys:
+        v = row.get(k)
+        if v not in (None, "", 0, "0"):
+            return str(v)
+    return ""
+
+
+def dedupe_order_rows(orders):
+    """Drop exact duplicate order/history rows by order id.
+
+    Pagination can shift while paging (new orders arriving), so
+    the same row can appear on two pages and a SELL would be
+    counted twice in PnL (Yesterday +$0.85 -> +$1.34,
+    2026-12-18). Rows WITHOUT an id are kept as-is: no composite
+    key can prove two identical-looking $1 orders are the same
+    trade rather than two genuine ones, so merging them could
+    understate PnL. First occurrence wins.
+    """
+    seen, out = set(), []
+    for o in orders or []:
+        if isinstance(o, dict):
+            oid = _first_id(o, _DEDUPE_ORDER_ID_KEYS)
+            if oid:
+                if oid in seen:
+                    continue
+                seen.add(oid)
+        out.append(o)
+    return out
+
+
+def dedupe_settled_rows(rows):
+    """Drop exact duplicate settled-history rows by position id.
+
+    Same pagination-shift risk as order/history. Rows without an
+    id are kept (see dedupe_order_rows for why no composite key).
+    """
+    seen, out = set(), []
+    for r in rows or []:
+        if isinstance(r, dict):
+            pid = _first_id(r, _DEDUPE_POSITION_ID_KEYS)
+            if pid:
+                if pid in seen:
+                    continue
+                seen.add(pid)
+        out.append(r)
+    return out
+
+
 def merge_sold_positions(settled, orders):
     """Add early-sell PnL from order/history to settled positions.
 
@@ -247,6 +305,21 @@ def merge_sold_positions(settled, orders):
       to the remainder basis when it still carries the full buy
       cost, and the sold portion is added as its own row.
     """
+    # Dedupe first: a duplicated SELL row (pagination shift)
+    # must never double-count sell proceeds. Settled rows with a
+    # position id are deduped the same way.
+    orders = dedupe_order_rows(orders)
+    seen_pos, settled = set(), list(settled or [])
+    deduped_settled = []
+    for row in settled:
+        pid = str(row.get("position_id") or "") \
+            if isinstance(row, dict) else ""
+        if pid:
+            if pid in seen_pos:
+                continue
+            seen_pos.add(pid)
+        deduped_settled.append(row)
+    settled = deduped_settled
     groups = {}
     for o in orders or []:
         if not isinstance(o, dict):
