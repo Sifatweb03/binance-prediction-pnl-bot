@@ -35,7 +35,10 @@ def make_trader(**kw):
 
 class BandTest(unittest.TestCase):
     def test_15m_band_and_early_rule(self):
-        self.assertFalse(entry_allowed("BTC15", 10, 1.95))   # early <2.00
+        # Sifat 2026-12-18: normal early rule 1.93x (was 2.00x).
+        self.assertTrue(entry_allowed("BTC15", 10, 1.96))    # early >=1.93
+        self.assertTrue(entry_allowed("BTC15", 10, 1.93))
+        self.assertFalse(entry_allowed("BTC15", 10, 1.92))   # early <1.93
         self.assertTrue(entry_allowed("BTC15", 10, 2.10))
         self.assertTrue(entry_allowed("BTC15", 100, 1.95))
         self.assertFalse(entry_allowed("BTC15", 100, 1.80))  # below band
@@ -43,7 +46,8 @@ class BandTest(unittest.TestCase):
         self.assertFalse(entry_allowed("BTC15", 301, 2.10))  # window over
 
     def test_1h_band(self):
-        self.assertFalse(entry_allowed("ETH1H", 60, 1.95))
+        self.assertTrue(entry_allowed("ETH1H", 60, 1.96))    # early >=1.93
+        self.assertFalse(entry_allowed("ETH1H", 60, 1.92))   # early <1.93
         self.assertTrue(entry_allowed("ETH1H", 60, 2.00))
         self.assertTrue(entry_allowed("ETH1H", 200, 2.80))
         self.assertFalse(entry_allowed("ETH1H", 200, 2.90))
@@ -883,8 +887,8 @@ class NotificationTest(unittest.TestCase):
                          "payout 1.62x below 1.85x band")
         self.assertEqual(entry_block_reason("ETH1H", 300, 3.10),
                          "payout 3.10x above 2.80x band max")
-        self.assertIn("early rule",
-                      entry_block_reason("ETH1H", 60, 1.95))
+        self.assertIn("1.93x early rule",
+                      entry_block_reason("ETH1H", 60, 1.92))
         self.assertEqual(entry_block_reason("ETH1H", 300, 2.10), "")
 
     def test_live_unfilled_notification_includes_reason(self):
@@ -4404,8 +4408,10 @@ class FiveItems20261218EveningTest(unittest.TestCase):
         self.assertIn("1.92x advance rule",
                       entry_block_reason("ETH", 0, 1.85,
                                          advance=True))
-        # Normal entry unchanged: 15m first 1.5 min still needs
-        # 2.00x, so normal 1.92x is blocked early, allowed later.
+        # Normal entry: 15m first 1.5 min needs 1.93x (Sifat
+        # 2026-12-18), so normal 1.92x blocked early, allowed later;
+        # 1.96x enters early. Advance stays 1.92x.
+        self.assertTrue(entry_allowed("ETH", 10, 1.96))
         self.assertFalse(entry_allowed("ETH", 10, 1.92))
         self.assertTrue(entry_allowed("ETH", 100, 1.92))
         self.assertFalse(entry_allowed("BTC5M7", 10, 1.85))

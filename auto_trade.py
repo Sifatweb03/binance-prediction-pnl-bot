@@ -25,8 +25,8 @@ Strategy (exact, from his bot v4.18.6):
   config says. Loss -> step2, then stop.
 - Payout bands: 5m 1.70x-2.80x, priority 1.90x+ (first 2 min only
   >= 1.90x, then >= 1.70x until 4 min); 15m 1.85x-3.00x, retry
-  first 5 min every 10s, first 1.5 min only >= 2.00x; 1h
-  1.85x-2.80x, retry first 10 min, first 3 min only >= 2.00x.
+  first 5 min every 10s, first 1.5 min only >= 1.93x; 1h
+  1.85x-2.80x, retry first 10 min, first 3 min only >= 1.93x.
   Same step1+2.
 - ADVANCE ENTRY (Sifat 2026-12-17, payout rule): when N-1 closed
   candles are the same colour AND the current candle's SAME-direction
@@ -189,9 +189,9 @@ class ErrorAlerter:
 _BAND_5M = {"band": (1.70, 2.80), "retry_sec": 240, "early_sec": 120,
             "early_min_payout": 1.90}
 _BAND_15M = {"band": (1.85, 3.00), "retry_sec": 300, "early_sec": 90,
-             "early_min_payout": 2.00}
+             "early_min_payout": 1.93}
 _BAND_1H = {"band": (1.85, 2.80), "retry_sec": 600, "early_sec": 180,
-            "early_min_payout": 2.00}
+            "early_min_payout": 1.93}
 PAIRS = {
     # ON by default (Sifat's current set).
     "BTC15": {"asset": "BTC", "symbol": "BTCUSDT", "tf_sec": 900, "n": 2,
@@ -262,7 +262,7 @@ def entry_allowed(pair_key, elapsed_sec, payout, advance=False):
     """Band + early-entry rule. Pure function, unit-tested.
 
     Advance step 1 (Sifat 2026-12-18): payout >= 1.92x and within
-    band max, on every timeframe; the normal early rule (2.00x
+    band max, on every timeframe; the normal early rule (1.93x
     15m/1H, 1.90x 5m) does not apply to advance. Normal entry
     rules are unchanged.
     """
