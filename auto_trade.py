@@ -37,8 +37,8 @@ Strategy (exact, from his bot v4.18.6):
   (PAPER_USE_QUOTES=1 + keys); without quotes paper skips advance
   and normal paper entry still tries.
   Advance payout rule (Sifat 2026-12-18 19:26): next-candle
-  payout >= 1.92x (all timeframes) and inside the band max;
-  the normal early rule does NOT apply to advance. Below 1.92x,
+  payout >= 1.88x (all timeframes) and inside the band max;
+  the normal early rule does NOT apply to advance. Below 1.88x,
   advance is skipped and normal entry still
   tries at candle open. A placed advance round blocks the normal
   trigger (no duplicate); step 2 proceeds normally after a step-1
@@ -52,7 +52,7 @@ Strategy (exact, from his bot v4.18.6):
   rules: payout 1.00x-1.01x, no-liquidity = certainty, market
   price last only), step 1 is certainly losing, so step 2 is
   placed early on the next candle at the step-2 stake, same
-  direction, only at next payout >= 1.92x within band max. Same
+  direction, only at next payout >= 1.88x within band max. Same
   per-timeframe toggles. Skipped/unfilled -> normal step 2 entry
   proceeds. If step 1 flips and wins anyway, the placed step 2
   trade is real: both steps book honestly, no second step 2.
@@ -100,7 +100,7 @@ DEFAULT_STAKES = {1: 1.0, 2: 2.0}
 # switches are replaced by the baked defaults once on load.
 DEFAULTS_VERSION = 2
 ADVANCE_PAYOUT_RANGE = (1.00, 1.01)  # same-direction, current candle
-ADVANCE_MIN_PAYOUT = 1.92  # Sifat 2026-12-18: advance floor, all TFs
+ADVANCE_MIN_PAYOUT = 1.88  # Sifat 2026-12-18: advance floor, all TFs
 PAPER_START_BALANCE = 50.0
 DHAKA = timezone(timedelta(hours=6))
 
@@ -261,7 +261,7 @@ def validate_stakes(step1, step2):
 def entry_allowed(pair_key, elapsed_sec, payout, advance=False):
     """Band + early-entry rule. Pure function, unit-tested.
 
-    Advance step 1 (Sifat 2026-12-18): payout >= 1.92x and within
+    Advance step 1 (Sifat 2026-12-18): payout >= 1.88x and within
     band max, on every timeframe; the normal early rule (1.93x
     15m/1H, 1.90x 5m) does not apply to advance. Normal entry
     rules are unchanged.
@@ -1699,7 +1699,7 @@ class AutoTrader:
         """Advance step-1 entry for the NEXT candle (see module doc).
 
         Commits a round ONLY if the advance order fills; a payout
-        below 1.92x skips advance entirely and the normal
+        below 1.88x skips advance entirely and the normal
         trigger at candle open still tries. No duplicate possible:
         a committed advance sets machine.in_round + active round, so
         the signal candle's close cannot fire the normal trigger.
@@ -1811,7 +1811,7 @@ class AutoTrader:
                               reason="duplicate guard")
             return
         try:
-            # elapsed=0; advance rule (>=1.92x, band max) applies
+            # elapsed=0; advance rule (>=1.88x, band max) applies
             # inside _live_entry/_paper_entry via rnd["advance"].
             if rnd["mode"] == "live":
                 fill = self._live_entry(pair, rnd, stake, 0,
@@ -1882,7 +1882,7 @@ class AutoTrader:
         (payout 1.00x-1.01x / no-liquidity = certainty / market
         price last only). Then step 2 is placed early on the next
         candle, same direction, step-2 stake, only at next payout
-        >= 1.92x within band max. Same per-timeframe toggle.
+        >= 1.88x within band max. Same per-timeframe toggle.
         Skipped/unfilled -> normal step 2 entry proceeds. A placed
         step 2 (filled or pending-verify) blocks any normal step 2
         (guard held); if step 1 flips and wins, both steps book

@@ -1577,12 +1577,12 @@ class AdvanceEntryTest(unittest.TestCase):
         t.stop()
 
     def test_low_payout_skips_advance_normal_entry_tries(self):
-        # Advance order quote 1.90x < 2.00x early rule: skip advance;
-        # normal entry after candle open fills at 1.90x (band ok).
-        t = self.make_advance_trader(next_payout=1.90)
+        # Advance quote 1.87x < 1.88x advance rule: skip advance;
+        # normal entry after candle open fills at 1.87x (band ok).
+        t = self.make_advance_trader(next_payout=1.87)
         entry = self.find_entry("BTC15", TF, lambda p: True)
         closed = self.drive_advance(t, entry)
-        self.assertNotIn("BTC15", t.active)  # advance skipped (<2.00x)
+        self.assertNotIn("BTC15", t.active)  # advance skipped (<1.88x)
         # Normal trigger at candle open still enters (band 1.85x+).
         closed = closed + [candle(entry - TF, "green")]
         t.tick(entry + 120_000, candles_by_pair={"BTC15": closed})
@@ -1674,7 +1674,7 @@ class AdvanceEntryTest(unittest.TestCase):
 class Step2AdvanceTest(unittest.TestCase):
     """Step 2 advance (Sifat 2026-12-18 20:54): step 1 certainly
     losing in last 60s (5m 30s) -> step 2 placed early on next
-    candle at >=1.92x. All timeframes, same toggles."""
+    candle at >=1.88x. All timeframes, same toggles."""
 
     def setUp(self):
         os.environ["PAPER_USE_QUOTES"] = "1"
@@ -3697,8 +3697,8 @@ class BatchNotes20261218Test(unittest.TestCase):
         self.assertEqual(adv["decision"], "entry_skipped")
         self.assertEqual(adv["next_payout"], 1.83)
         self.assertIn("1.83x", adv["reason"])
-        # Advance rule since 2026-12-18 19:26: >= 1.92x.
-        self.assertIn("1.92x advance rule", adv["reason"])
+        # Advance rule since 2026-12-18 21:50: >= 1.88x.
+        self.assertIn("1.88x advance rule", adv["reason"])
         self.assertEqual(t.health()["last_advance"]["next_payout"],
                          1.83)
         self.assertNotIn("BTC5M7", t.active)
@@ -4385,7 +4385,7 @@ class LedgerCorrectionTest(unittest.TestCase):
 class FiveItems20261218EveningTest(unittest.TestCase):
     """Sifat's 5 notes started 2026-12-18 19:27 Dhaka: open-trade
     stale fill, PnL dedupe, window-ended label, entry-decision
-    log in /healthz, advance payout >= 1.92x."""
+    log in /healthz, advance payout >= 1.88x."""
 
     def setUp(self):
         os.environ["PAPER_USE_QUOTES"] = "1"
@@ -4393,24 +4393,24 @@ class FiveItems20261218EveningTest(unittest.TestCase):
     def tearDown(self):
         os.environ.pop("PAPER_USE_QUOTES", None)
 
-    # ----- 5. advance 1.92x rule, normal unchanged -----
+    # ----- 5. advance 1.88x rule, normal early 1.93x -----
     def test_advance_payout_rule_unit(self):
-        # Advance: 1.92 fires on every timeframe, 1.91 skips,
-        # band max still applies.
+        # Advance (Sifat 2026-12-18 21:50): 1.88 fires on every
+        # timeframe step1+step2, 1.87 skips, band max applies.
         for pair in ("BTC5M7", "ETH", "ETH1H"):
-            self.assertTrue(entry_allowed(pair, 0, 1.92,
+            self.assertTrue(entry_allowed(pair, 0, 1.88,
                                           advance=True), pair)
-            self.assertFalse(entry_allowed(pair, 0, 1.91,
+            self.assertFalse(entry_allowed(pair, 0, 1.87,
                                            advance=True), pair)
         self.assertFalse(entry_allowed("ETH", 0, 3.10, advance=True))
         self.assertFalse(entry_allowed("BTC5M7", 0, 2.90,
                                        advance=True))
-        self.assertIn("1.92x advance rule",
+        self.assertIn("1.88x advance rule",
                       entry_block_reason("ETH", 0, 1.85,
                                          advance=True))
         # Normal entry: 15m first 1.5 min needs 1.93x (Sifat
         # 2026-12-18), so normal 1.92x blocked early, allowed later;
-        # 1.96x enters early. Advance stays 1.92x.
+        # 1.96x enters early. Advance is 1.88x.
         self.assertTrue(entry_allowed("ETH", 10, 1.96))
         self.assertFalse(entry_allowed("ETH", 10, 1.92))
         self.assertTrue(entry_allowed("ETH", 100, 1.92))
@@ -4432,35 +4432,35 @@ class FiveItems20261218EveningTest(unittest.TestCase):
                current_by_pair={"ETH": current})
         return t, entry, closed
 
-    def test_advance_fires_at_192_and_decision_logged(self):
-        t, entry, _ = self._advance_trader(1.92)
+    def test_advance_fires_at_188_and_decision_logged(self):
+        t, entry, _ = self._advance_trader(1.88)
         self.assertIn("ETH", t.active)
         self.assertTrue(t.active["ETH"]["advance"])
-        self.assertEqual(t.active["ETH"]["fills"][0]["payout"], 1.92)
+        self.assertEqual(t.active["ETH"]["fills"][0]["payout"], 1.88)
         dec = t.health()["entry_decisions"]
         adv = [d for d in dec if d["kind"] == "advance"]
         self.assertTrue(adv)
         self.assertEqual(adv[0]["decision"], "fired")
-        self.assertEqual(adv[0]["next_payout"], 1.92)
+        self.assertEqual(adv[0]["next_payout"], 1.88)
         self.assertEqual(adv[0]["fill_result"], "filled")
         self.assertEqual(adv[0]["run_colour"], "red")
-        self.assertIn("1.92x", adv[0]["rule"])
+        self.assertIn("1.88x", adv[0]["rule"])
         # Sanitized: no stake/balance/PnL/user fields anywhere.
         for d in dec:
             for bad in ("stake", "balance", "pnl", "user_id"):
                 self.assertNotIn(bad, d)
         t.stop()
 
-    def test_advance_skips_at_191_then_normal_fills_logged(self):
-        t, entry, closed = self._advance_trader(1.91)
-        self.assertNotIn("ETH", t.active)  # advance skipped <1.92
+    def test_advance_skips_at_187_then_normal_fills_logged(self):
+        t, entry, closed = self._advance_trader(1.87)
+        self.assertNotIn("ETH", t.active)  # advance skipped <1.88
         dec = t.health()["entry_decisions"]
         adv = [d for d in dec if d["kind"] == "advance"]
         self.assertEqual(adv[0]["decision"], "entry_skipped")
-        self.assertEqual(adv[0]["next_payout"], 1.91)
-        self.assertIn("1.92x advance rule", adv[0]["reason"])
+        self.assertEqual(adv[0]["next_payout"], 1.87)
+        self.assertIn("1.88x advance rule", adv[0]["reason"])
         # Normal entry after candle open + early window fills at
-        # the same 1.91x (band 1.85x+) and is logged as normal.
+        # the same 1.87x (band 1.85x+) and is logged as normal.
         closed = closed + [candle(entry - TF, "red")]
         t.tick(entry + 120_000, candles_by_pair={"ETH": closed})
         self.assertIn("ETH", t.active)
@@ -4469,7 +4469,7 @@ class FiveItems20261218EveningTest(unittest.TestCase):
         normal = [d for d in dec if d["kind"] == "normal"]
         self.assertTrue(normal)
         self.assertEqual(normal[0]["decision"], "filled")
-        self.assertEqual(normal[0]["payout"], 1.91)
+        self.assertEqual(normal[0]["payout"], 1.87)
         self.assertEqual(normal[0]["fill_result"], "filled")
         t.stop()
 
