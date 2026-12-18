@@ -78,6 +78,7 @@ import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -274,6 +275,41 @@ def entry_block_reason(pair_key, elapsed_sec, payout):
 
 def candle_colour(open_px, close_px):
     return "green" if close_px >= open_px else "red"
+
+
+# NVDA trades only while the US market is open (Sifat 2026-12-18:
+# off-hours liquidity is poor). Proper America/New_York conversion
+# so DST is handled: 09:30-16:00 ET Mon-Fri is ~20:30-03:00 Dhaka
+# in winter and ~19:30-02:00 in summer. US holidays are not
+# modelled; Yahoo simply returns no fresh bars then, so no new
+# closed candle can signal anyway.
+US_EASTERN = ZoneInfo("America/New_York")
+
+
+def us_market_open(now_ms):
+    """True during NYSE/Nasdaq regular hours for an epoch-ms time."""
+    et = datetime.fromtimestamp(now_ms / 1000, US_EASTERN)
+    if et.weekday() >= 5:  # Sat/Sun
+        return False
+    mins = et.hour * 60 + et.minute
+    return 9 * 60 + 30 <= mins < 16 * 60
+
+
+def pair_market_open(pair_key, now_ms):
+    """NVDA15 is gated to US hours; every other pair trades 24/7."""
+    if PAIRS[pair_key]["asset"] != "NVDA":
+        return True
+    return us_market_open(now_ms)
+
+
+def is_liquidity_error(exc):
+    """Binance -9000: market lacks liquidity for this trade.
+
+    A market condition, not a bot malfunction: retry faster and
+    never count it toward the 3-error live auto-stop.
+    """
+    text = str(exc).lower()
+    return "-9000" in text or "lacks enough liquidity" in text
 
 
 # Advance entry per timeframe: check window before candle close.
@@ -792,6 +828,16 @@ class AutoTrader:
                          "advance_5m": False, "advance_15m": True,
                          "advance_1h": True}
         self.daily_report_last_sent = ""  # YYYY-MM-DD reported
+        self.monthly_report_last_sent = ""  # YYYY-MM reported
+        # Message id of the bot's own pinned daily PnL photo, so
+        # only that pin is replaced next day (never his other pins).
+        self.daily_pinned_message_id = None
+        # Latest current candle per pair (open-trade live view).
+        self._current_candles = {}
+        # guard -> True when the last entry failure was liquidity
+        # (-9000): next retry after ~5s instead of the ~10s band
+        # cadence.
+        self._entry_liquidity_retry = {}
         self._load_state()
         self._thread = None
         self._stop_thread = threading.Event()
@@ -844,6 +890,11 @@ class AutoTrader:
             self._merge_settings(s.get("settings") or {})
             self.daily_report_last_sent = str(
                 s.get("daily_report_last_sent") or "")
+            self.monthly_report_last_sent = str(
+                s.get("monthly_report_last_sent") or "")
+            pin_id = s.get("daily_pinned_message_id")
+            self.daily_pinned_message_id = (
+                int(pin_id) if str(pin_id or "").isdigit() else None)
             if s.get("defaults_version") != DEFAULTS_VERSION:
                 # One-time reset to Sifat's baked defaults (23:53
                 # screenshots): toggles, stakes, advance switches.
@@ -883,7 +934,11 @@ class AutoTrader:
                                for k, v in self.pair_stakes.items()},
                            "settings": self.settings,
                            "daily_report_last_sent":
-                               self.daily_report_last_sent}, f)
+                               self.daily_report_last_sent,
+                           "monthly_report_last_sent":
+                               self.monthly_report_last_sent,
+                           "daily_pinned_message_id":
+                               self.daily_pinned_message_id}, f)
             os.replace(tmp, self.state_file)
         except OSError as e:
             print("auto state save failed:", e)
@@ -984,6 +1039,17 @@ class AutoTrader:
             self.daily_report_last_sent = date_str
             self._save_state()
 
+    def mark_monthly_report_sent(self, month_str):
+        with self.lock:
+            self.monthly_report_last_sent = month_str
+            self._save_state()
+
+    def set_daily_pinned_message_id(self, message_id):
+        with self.lock:
+            self.daily_pinned_message_id = (
+                int(message_id) if message_id else None)
+            self._save_state()
+
     def _notify_safe(self, text, mode=None):
         """Trade notification; never breaks trading, paper is opt-in.
 
@@ -1001,13 +1067,21 @@ class AutoTrader:
 
     def bot_day_result(self, day, mode):
         """Bot-ledger result for one Dhaka date + mode (daily report)."""
+        return self.bot_period_result(day, day, mode)
+
+    def bot_period_result(self, first_day, last_day, mode):
+        """Bot-ledger result for a Dhaka date range + mode.
+
+        Used by the monthly report (full previous calendar month);
+        bot ledger only, never summed with Prediction PnL.
+        """
         rows = []
         for r in self.rounds:
             if r["mode"] != mode or not r.get("finished_ms"):
                 continue
             d = datetime.fromtimestamp(
                 r["finished_ms"] / 1000, DHAKA).date()
-            if d == day:
+            if first_day <= d <= last_day:
                 rows.append(r)
         staked = sum(f.get("stake", 0) for r in rows
                      for f in r.get("fills", []))
@@ -1148,6 +1222,22 @@ class AutoTrader:
                     except Exception as e:
                         self._set_error(f"feed {pair}: {e}")
                         continue
+                if not pair_market_open(pair, now_ms) \
+                        and pair not in self.active:
+                    # NVDA outside US hours: no new signals or
+                    # advance. Tracker still syncs from history
+                    # (signals consumed, never fired) so the run
+                    # counter stays truthful; the pair toggle is
+                    # NOT flipped. An already-open round skips
+                    # this gate entirely: settlement and step 2
+                    # proceed normally so money tracking is kept.
+                    if candles:
+                        self._sync_pair(pair, candles)
+                        self._needs_sync.discard(pair)
+                        fed = self._fed_candles.setdefault(pair, {})
+                        for candle in candles:
+                            fed[candle["start_ms"]] = candle["colour"]
+                    continue
                 if pair in self._needs_sync and candles \
                         and pair not in self.active:
                     self._sync_pair(pair, candles)
@@ -1177,6 +1267,10 @@ class AutoTrader:
                     current = None
                 else:
                     current = self._fetch_current(pair, cfg)
+                if current:
+                    # Open-trade live view: winning/losing is read
+                    # from this candle vs the entry direction.
+                    self._current_candles[pair] = dict(current)
                 self._try_advance(pair, now_ms, current)
                 self._try_entry(pair, now_ms)
 
@@ -1271,11 +1365,24 @@ class AutoTrader:
                                        None)}
 
     def _fetch_current(self, pair, cfg):
-        """Current candle, only when an advance could possibly fire
-        (saves feed calls; advance_signal re-checks everything)."""
+        """Current candle, only when it can be used (saves feed
+        calls): an advance candidate, or an open filled round for
+        the live winning/losing view. advance_signal re-checks
+        everything before any order."""
         if self.mode == "stopped" or not self.pairs_on[pair]:
             return None
+        rnd = self.active.get(pair)
+        if rnd and rnd["state"] == "awaiting_settle":
+            try:
+                return self.feed.current_candle(
+                    cfg["symbol"], cfg["tf_sec"])
+            except Exception as e:
+                self._set_error(f"feed current {pair}: {e}")
+                return None
         if not self.settings.get(ADVANCE_SETTING_KEYS[cfg["tf_sec"]]):
+            return None
+        if not pair_market_open(
+                pair, int(time.time() * 1000)):
             return None
         m = self.machines[pair]
         if pair in self.active or m.in_round \
@@ -1289,7 +1396,7 @@ class AutoTrader:
             return None
 
     def _log_advance(self, pair, decision, same_dir=None,
-                     certainty=None, reason=""):
+                     certainty=None, reason="", next_payout=None):
         """Record an advance decision for /healthz (Muse checks).
 
         Only called once advance_ready passed (a real candidate),
@@ -1309,6 +1416,11 @@ class AutoTrader:
             "source": (certainty or {}).get("source"),
             "decision": decision,
             "reason": str(reason)[:320],
+            # Exact next-candle payout when an advance entry was
+            # skipped on payout (Sifat 2026-12-18: the generic
+            # reason hid why BTC5M7 advance did not fire).
+            "next_payout": (round(next_payout, 4)
+                            if next_payout else None),
         }
         self.last_advance = entry
         self.advance_by_pair[pair] = entry
@@ -1326,6 +1438,8 @@ class AutoTrader:
         cfg = PAIRS[pair]
         if self.mode == "stopped" or not self.pairs_on[pair]:
             return
+        if not pair_market_open(pair, now_ms):
+            return  # NVDA outside US hours: no advance
         if not self.settings.get(ADVANCE_SETTING_KEYS[cfg["tf_sec"]]):
             return
         if pair in self.active:
@@ -1437,18 +1551,25 @@ class AutoTrader:
         except Exception as e:
             self._set_error(f"advance entry {pair}: {e}")
             self._log_advance(pair, "entry_error", same_dir,
-                              certainty=certainty, reason=str(e))
-            if rnd["mode"] == "live":
+                              certainty=certainty, reason=str(e),
+                              next_payout=rnd.get("last_payout"))
+            if rnd["mode"] == "live" and not is_liquidity_error(e):
                 self.live_errors += 1
                 if self.live_errors >= 3:
                     self.stop("Auto-stopped after 3 live API errors.")
             return
         if fill is None:
+            # Exact reason + payout: _live_entry/_paper_entry set
+            # unfilled_reason (entry_block_reason carries the
+            # payout, e.g. "payout 1.83x below 1.90x early rule")
+            # and last_payout on every skip path.
             self._log_advance(
                 pair, "entry_skipped", same_dir,
                 certainty=certainty,
-                reason=(getattr(self, "last_error", "")
-                        or "next-candle payout/market skipped"))
+                reason=(rnd.get("unfilled_reason")
+                        or getattr(self, "last_error", "")
+                        or "next-candle payout/market skipped"),
+                next_payout=rnd.get("last_payout"))
             return  # payout too low/market missing: normal entry tries
         fill["advance"] = True
         self.entered.add(guard)
@@ -1554,9 +1675,14 @@ class AutoTrader:
         if guard in self.entered:
             return
         # Band retry checks every ~10s (rule unchanged) even
-        # though the tick is 5s; first try is immediate.
+        # though the tick is 5s; first try is immediate. After a
+        # liquidity failure (-9000, Sifat 2026-12-18) retry on
+        # the next ~5s tick instead: liquidity can appear any
+        # second inside the entry window.
         last_try = self._last_entry_try.get(guard, 0)
-        if now_ms - last_try < 9_000:
+        wait_ms = 4_500 if self._entry_liquidity_retry.get(
+            guard) else 9_000
+        if now_ms - last_try < wait_ms:
             return
         self._last_entry_try[guard] = now_ms
         try:
@@ -1567,11 +1693,19 @@ class AutoTrader:
         except Exception as e:
             self._set_error(f"entry {pair}: {e}")
             rnd["unfilled_reason"] = f"API error: {str(e)[:100]}"
-            if rnd["mode"] == "live":
+            if is_liquidity_error(e):
+                # Market condition, not a malfunction: retry in
+                # ~5s and do NOT count toward the 3-error live
+                # auto-stop (repeated -9000 in one round would
+                # otherwise stop the whole bot).
+                self._entry_liquidity_retry[guard] = True
+            elif rnd["mode"] == "live":
+                self._entry_liquidity_retry[guard] = False
                 self.live_errors += 1
                 if self.live_errors >= 3:
                     self.stop("Auto-stopped after 3 live API errors.")
             return
+        self._entry_liquidity_retry[guard] = False
         if fill is None:
             return  # payout outside band yet; retry in 10s
         self.entered.add(guard)
@@ -1886,7 +2020,92 @@ class AutoTrader:
                     or self.state_file.startswith("/data/"),
             }
 
-    def status(self):
+    def _run_state(self, pair, now_ms):
+        """Live run counter for one pair (Bot tab card).
+
+        Honest states only: OFF pairs and stopped/syncing pairs
+        never show a stale count as if it were live.
+        """
+        cfg = PAIRS[pair]
+        m = self.machines[pair]
+        base = {"run_colour": m.run_colour,
+                "run_count": m.run_count, "n": cfg["n"],
+                "cooldown": m.cooldown_colour is not None,
+                "next_direction": None}
+        if not self.pairs_on.get(pair):
+            return {**base, "state": "off", "label": "Off"}
+        if not pair_market_open(pair, now_ms) \
+                and pair not in self.active:
+            return {**base, "state": "market_closed",
+                    "label": "Market closed"}
+        if self.mode == "stopped":
+            return {**base, "state": "stopped", "label": "Stopped"}
+        if pair in self._needs_sync:
+            return {**base, "state": "syncing", "label": "Syncing"}
+        colour = m.run_colour
+        if pair in self.active or m.in_round:
+            label = (f"{m.run_count} {colour} · in trade"
+                     if colour else "In trade")
+            return {**base, "state": "in_trade", "label": label}
+        if m.cooldown_colour is not None:
+            label = (f"{m.run_count} {colour} · cooldown"
+                     if colour else "Cooldown")
+            return {**base, "state": "cooldown", "label": label}
+        if colour and m.run_count:
+            nxt = "Down" if colour == "green" else "Up"
+            return {**base, "state": "watching",
+                    "next_direction": nxt,
+                    "label": f"{m.run_count} {colour} · next {nxt}"}
+        return {**base, "state": "watching", "label": "Watching"}
+
+    def _open_trades(self, now_ms):
+        """Open bot rounds for the Bot tab live view.
+
+        Filled rounds awaiting settlement carry stake/payout and
+        winning/losing from the current candle colour vs entry
+        direction (None until the trade candle is running and a
+        current candle for it is known). Entry-pending rounds are
+        labelled as such with no payout yet. Paper/live tagged,
+        never mixed into one total.
+        """
+        out = []
+        for pair, rnd in self.active.items():
+            if rnd["state"] not in ("awaiting_settle",
+                                    "awaiting_entry"):
+                continue
+            cfg = PAIRS[pair]
+            settle_ms = rnd["candle_start_ms"] + cfg["tf_sec"] * 1000
+            fill = rnd["fills"][-1] if rnd.get("fills") else None
+            winning = None
+            if rnd["state"] == "awaiting_settle" \
+                    and now_ms >= rnd["candle_start_ms"]:
+                cur = self._current_candles.get(pair)
+                if cur and cur.get("start_ms") == \
+                        rnd["candle_start_ms"] \
+                        and cur.get("open_px"):
+                    colour = candle_colour(cur["open_px"],
+                                           cur["close_px"])
+                    winning = (rnd["direction"] == "UP") == \
+                        (colour == "green")
+            out.append({
+                "pair": pair, "label": pair_label(pair),
+                "direction": rnd["direction"],
+                "step": rnd["step"], "state": rnd["state"],
+                "mode": rnd["mode"],
+                "advance": bool(rnd.get("advance")),
+                "stake": fill["stake"] if fill else None,
+                "payout": fill["payout"] if fill else None,
+                "candle_start_ms": rnd["candle_start_ms"],
+                "settle_at_ms": settle_ms,
+                "countdown_sec": max(
+                    0, int((settle_ms - now_ms) / 1000)),
+                "winning": winning,
+            })
+        out.sort(key=lambda r: r["settle_at_ms"])
+        return out
+
+    def status(self, now_ms=None):
+        now_ms = now_ms or int(time.time() * 1000)
         with self.lock:
             return {
                 "mode": self.mode,
@@ -1915,6 +2134,9 @@ class AutoTrader:
                             "mode": r["mode"],
                             "advance": bool(r.get("advance"))}
                            for r in self.active.values()],
+                "run_state": {k: self._run_state(k, now_ms)
+                              for k in PAIRS},
+                "open_trades": self._open_trades(now_ms),
                 "recent_rounds": list(reversed(self.rounds[-10:])),
                 "feed_source": dict(self.feed_source),
                 "last_error": self.last_error,

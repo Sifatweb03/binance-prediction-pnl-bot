@@ -3264,3 +3264,416 @@ class EarlySellPnlTest(unittest.TestCase):
         rows = c.settled_positions()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["pnl"], Decimal("1"))
+
+
+class BatchNotes20261218Test(unittest.TestCase):
+    """Sifat's 8 pending notes, started 2026-12-18 14:57 Dhaka:
+    daily pin, monthly pic, advance skip payout log, run counter,
+    open trade view, 5s liquidity retry, short names, NVDA hours."""
+
+    # ----- 1. daily pin -----
+    def test_daily_pin_replaces_only_own_previous_pin(self):
+        import bot as botmod
+        calls = []
+
+        class Resp:
+            ok = True
+            def json(self):
+                return {"ok": True, "result": {"message_id": 222}}
+        old_tg, old_id = botmod.tg, botmod.ALLOWED_ID
+        old_pin = botmod.AUTO.daily_pinned_message_id
+        old_set = botmod.AUTO.set_daily_pinned_message_id
+        stored = []
+        botmod.ALLOWED_ID = "123"
+        botmod.AUTO.daily_pinned_message_id = 111
+        botmod.AUTO.set_daily_pinned_message_id = stored.append
+        botmod.tg = lambda method, **kw: (
+            calls.append((method, kw)) or Resp())
+        try:
+            self.assertTrue(botmod.pin_daily_message(222))
+        finally:
+            botmod.tg, botmod.ALLOWED_ID = old_tg, old_id
+            botmod.AUTO.daily_pinned_message_id = old_pin
+            botmod.AUTO.set_daily_pinned_message_id = old_set
+        self.assertEqual([c[0] for c in calls],
+                         ["unpinChatMessage", "pinChatMessage"])
+        self.assertEqual(calls[0][1]["json"]["message_id"], 111)
+        self.assertEqual(calls[1][1]["json"]["message_id"], 222)
+        self.assertTrue(calls[1][1]["json"]["disable_notification"])
+        self.assertEqual(stored, [None, 222])
+
+    def test_daily_pin_failure_never_raises(self):
+        import bot as botmod
+
+        class Bad:
+            ok = False
+            def json(self):
+                return {"ok": False}
+        old_tg, old_id = botmod.tg, botmod.ALLOWED_ID
+        old_pin = botmod.AUTO.daily_pinned_message_id
+        botmod.ALLOWED_ID = "123"
+        botmod.AUTO.daily_pinned_message_id = None
+        botmod.tg = lambda method, **kw: Bad()
+        try:
+            self.assertFalse(botmod.pin_daily_message(222))
+            self.assertFalse(botmod.pin_daily_message(None))
+        finally:
+            botmod.tg, botmod.ALLOWED_ID = old_tg, old_id
+            botmod.AUTO.daily_pinned_message_id = old_pin
+        errors = [e["error"] for e in
+                  botmod._ERROR_ALERTER.recent_errors()]
+        self.assertTrue(any("daily pin" in e for e in errors))
+
+    # ----- 2. monthly pic -----
+    def test_monthly_due_logic(self):
+        import bot as botmod
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("Asia/Dhaka")
+        running = datetime(2026, 12, 31, 22, 0, tzinfo=tz)
+        now = datetime(2027, 1, 1, 0, 1, tzinfo=tz)
+        # Jan 1 -> previous December.
+        self.assertEqual(
+            botmod.monthly_report_due(now, "", started_at=running),
+            (2026, 12))
+        # Dedupe + restart-after-midnight + window + disabled.
+        self.assertIsNone(botmod.monthly_report_due(
+            now, "2026-12", started_at=running))
+        self.assertIsNone(botmod.monthly_report_due(
+            now, "", started_at=now))
+        self.assertIsNone(botmod.monthly_report_due(
+            datetime(2027, 1, 1, 0, 10, tzinfo=tz), "",
+            started_at=running))
+        self.assertIsNone(botmod.monthly_report_due(
+            now, "", enabled=False, started_at=running))
+        # Not the 1st: never.
+        self.assertIsNone(botmod.monthly_report_due(
+            datetime(2027, 1, 2, 0, 1, tzinfo=tz), "",
+            started_at=running))
+        # Mar 1 in a leap year -> February.
+        self.assertEqual(
+            botmod.monthly_report_due(
+                datetime(2028, 3, 1, 0, 5, tzinfo=tz), "2028-01",
+                started_at=datetime(2028, 2, 29, 22, 0, tzinfo=tz)),
+            (2028, 2))
+
+    def test_month_summary_bounds_and_total(self):
+        from datetime import datetime
+        from decimal import Decimal
+        from zoneinfo import ZoneInfo
+        from pnl import month_summary
+        from pnl_card import _date_range
+        tz = ZoneInfo("Asia/Dhaka")
+        def pos(pnl, y, mo, d):
+            t = int(datetime(y, mo, d, 12, tzinfo=tz).timestamp()
+                    * 1000)
+            return {"title": "Bitcoin Up or Down - December 13, "
+                    "2:00AM-2:15AM", "market_title": "",
+                    "outcome": "Up", "pnl": Decimal(pnl),
+                    "cost": Decimal("10"),
+                    "claim": Decimal("10") + Decimal(pnl),
+                    "settled_ms": t}
+        positions = [pos("5", 2026, 12, 1), pos("-2", 2026, 12, 31),
+                     pos("9", 2027, 1, 1)]
+        s = month_summary(positions, 2026, 12)
+        self.assertEqual(float(s["total"]), 3.0)
+        self.assertEqual(s["count"], 2)
+        self.assertEqual(_date_range(s), "December 1 - 31, 2026")
+        feb = month_summary([], 2028, 2)
+        self.assertEqual(_date_range(feb), "February 1 - 29, 2028")
+
+    def test_pin_and_monthly_state_persist(self):
+        t = make_trader(demo=True)
+        t.set_daily_pinned_message_id(4242)
+        t.mark_monthly_report_sent("2026-12")
+        t2 = AutoTrader(state_file=t.state_file,
+                        notify=lambda x: None, demo=True)
+        self.assertEqual(t2.daily_pinned_message_id, 4242)
+        self.assertEqual(t2.monthly_report_last_sent, "2026-12")
+
+    # ----- 3. advance skip exact payout -----
+    def test_advance_skip_logs_exact_next_payout(self):
+        os.environ["PAPER_USE_QUOTES"] = "1"
+        try:
+            client = _AdvanceQuoteClient(same_payout=1.0096,
+                                         next_payout=1.83)
+            t = make_trader(live_client_factory=lambda: client)
+            t.set_pairs({"BTC5M7": True})
+            t.set_settings({"advance_5m": True})
+            t.start_paper()
+            tf = 300_000
+            entry = 1_700_000_100_000 - (1_700_000_100_000 % tf)
+            closed = [candle(entry - (7 - i) * tf, "red")
+                      for i in range(6)]
+            current = {"start_ms": entry - tf, "open_px": 100.0,
+                       "close_px": 99.0}
+            t.tick(entry - 10_000,
+                   candles_by_pair={"BTC5M7": closed},
+                   current_by_pair={"BTC5M7": current})
+        finally:
+            os.environ.pop("PAPER_USE_QUOTES", None)
+        adv = t.last_advance
+        self.assertEqual(adv["decision"], "entry_skipped")
+        self.assertEqual(adv["next_payout"], 1.83)
+        self.assertIn("1.83x", adv["reason"])
+        self.assertIn("1.90x early rule", adv["reason"])
+        self.assertEqual(t.health()["last_advance"]["next_payout"],
+                         1.83)
+        self.assertNotIn("BTC5M7", t.active)
+
+    # ----- 4. run counter -----
+    def test_run_counter_states(self):
+        t = make_trader()
+        t.set_pairs({"BTC5M7": True, "ETH": True, "BTC15": False})
+        t.start_paper()
+        tf = 300_000
+        base = 1_700_000_100_000 - (1_700_000_100_000 % tf)
+        closed = [candle(base + i * tf, "red") for i in range(6)]
+        t.tick(base + 6 * tf + 60_000,
+               candles_by_pair={"BTC5M7": closed})
+        st = t.status(now_ms=base + 6 * tf + 60_000)
+        self.assertEqual(st["run_state"]["BTC5M7"]["label"],
+                         "6 red · next Up")
+        self.assertEqual(
+            st["run_state"]["BTC5M7"]["next_direction"], "Up")
+        # OFF pair never shows a stale count.
+        t.machines["BTC15"].run_colour = "green"
+        t.machines["BTC15"].run_count = 2
+        st = t.status(now_ms=base + 6 * tf + 60_000)
+        self.assertEqual(st["run_state"]["BTC15"]["label"], "Off")
+        # Cooldown wording.
+        m = t.machines["ETH"]
+        m.run_colour, m.run_count = "green", 3
+        m.cooldown_colour = "green"
+        t._needs_sync.discard("ETH")
+        st = t.status(now_ms=base + 6 * tf + 60_000)
+        self.assertEqual(st["run_state"]["ETH"]["label"],
+                         "3 green · cooldown")
+        # Stopped is honest, not a live count.
+        t.stop()
+        st = t.status(now_ms=base + 6 * tf + 60_000)
+        self.assertEqual(st["run_state"]["BTC5M7"]["label"],
+                         "Stopped")
+
+    # ----- 5. open trade view -----
+    def test_open_trade_view(self):
+        t = make_trader()
+        t.set_pairs({"BTC5M7": True})
+        t.start_paper()
+        now = 1_700_000_400_000
+        t.active["BTC5M7"] = {
+            "id": "x", "pair": "BTC5M7", "direction": "UP",
+            "run_colour": "red", "step": 1,
+            "state": "awaiting_settle",
+            "candle_start_ms": now - 60_000, "mode": "live",
+            "pnl": 0.0,
+            "fills": [{"step": 1, "stake": 1.0, "payout": 2.10}],
+            "started_ms": now - 60_000}
+        t._current_candles["BTC5M7"] = {
+            "start_ms": now - 60_000, "open_px": 100.0,
+            "close_px": 101.0}
+        rows = t.status(now_ms=now)["open_trades"]
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual((r["direction"], r["step"], r["mode"]),
+                         ("UP", 1, "live"))
+        self.assertEqual(r["payout"], 2.10)
+        self.assertTrue(r["winning"])
+        self.assertEqual(r["countdown_sec"], 240)
+        # Same candle, Down entry would be losing.
+        t.active["BTC5M7"]["direction"] = "DOWN"
+        self.assertFalse(
+            t.status(now_ms=now)["open_trades"][0]["winning"])
+        # Advance round before its candle starts: not winning yet.
+        t.active["BTC5M7"]["direction"] = "UP"
+        t.active["BTC5M7"]["candle_start_ms"] = now + 30_000
+        t.active["BTC5M7"]["advance"] = True
+        r = t.status(now_ms=now)["open_trades"][0]
+        self.assertIsNone(r["winning"])
+        self.assertTrue(r["advance"])
+        # Entry-pending: no payout yet; empty state is an empty list.
+        t.active["BTC5M7"]["state"] = "awaiting_entry"
+        t.active["BTC5M7"]["fills"] = []
+        r = t.status(now_ms=now)["open_trades"][0]
+        self.assertIsNone(r["payout"])
+        t.active.clear()
+        self.assertEqual(t.status(now_ms=now)["open_trades"], [])
+
+    # ----- 6. liquidity retry -----
+    def _live_trader_with_client(self, client):
+        t = make_trader(live_client_factory=lambda: client)
+        t.set_pairs({"BTC15": True})
+        t.mode = "live"
+        base = 1_700_000_100_000 - (1_700_000_100_000 % TF)
+        t.active["BTC15"] = {
+            "id": f"BTC15-{base}", "pair": "BTC15",
+            "direction": "UP", "run_colour": "red", "step": 1,
+            "state": "awaiting_entry", "candle_start_ms": base,
+            "mode": "live", "pnl": 0.0, "fills": [],
+            "started_ms": base}
+        return t, base
+
+    def test_liquidity_retry_5s_and_no_autostop(self):
+        class Client:
+            def __init__(self):
+                self.quotes = 0
+            def quote_for(self, pair, direction, stake, end_ms,
+                          fresh_retry=False):
+                self.quotes += 1
+                if self.quotes <= 4:
+                    raise RuntimeError(
+                        "Binance error -9000: The market lacks "
+                        "enough liquidity for this trade.")
+                return {"payout": 2.10, "quote_id": "q"}
+            def place_market_order(self, q, stake):
+                return {"orderId": "o1"}
+        client = Client()
+        t, base = self._live_trader_with_client(client)
+        for offset in (1_000, 6_000, 11_000, 16_000):
+            t._try_entry("BTC15", base + offset)
+            self.assertEqual(t.mode, "live")  # never auto-stopped
+            self.assertEqual(t.live_errors, 0)
+        # 5th try at +21s fills (5s cadence, not 10s).
+        t._try_entry("BTC15", base + 21_000)
+        self.assertEqual(client.quotes, 5)
+        self.assertEqual(t.active["BTC15"]["state"],
+                         "awaiting_settle")
+
+    def test_band_retry_cadence_unchanged_and_real_errors_stop(self):
+        class BandClient:
+            def __init__(self):
+                self.quotes = 0
+            def quote_for(self, pair, direction, stake, end_ms,
+                          fresh_retry=False):
+                self.quotes += 1
+                return {"payout": 1.50, "quote_id": "q"}
+        client = BandClient()
+        t, base = self._live_trader_with_client(client)
+        t._try_entry("BTC15", base + 100_000)  # after early window
+        t._try_entry("BTC15", base + 105_000)  # 5s: too soon
+        self.assertEqual(client.quotes, 1)
+        t._try_entry("BTC15", base + 110_000)  # 10s: retry
+        self.assertEqual(client.quotes, 2)
+
+        class BoomClient:
+            def quote_for(self, pair, direction, stake, end_ms,
+                          fresh_retry=False):
+                raise RuntimeError("boom")
+        t2, base2 = self._live_trader_with_client(BoomClient())
+        for offset in (1_000, 11_000, 21_000):
+            t2._try_entry("BTC15", base2 + offset)
+        self.assertEqual(t2.mode, "stopped")  # 3 real errors stop
+
+    # ----- 7. short pair names -----
+    def test_short_pair_names(self):
+        from pnl import pair_name
+        cases = {
+            "Micron Technology, Inc. Up or Down - December 18, "
+            "2:00PM-2:15PM ET": "MU 15m",
+            "Micron Technology, Inc. Up or Down": "MU",
+            "Crude Oil Up or Down - December 18, "
+            "2:00PM-2:15PM ET": "OIL 15m",
+            "Crude Oil Up or Down": "OIL",
+            "Apple Inc. Up or Down - December 18, "
+            "2:00PM-2:15PM ET": "AAPL 15m",
+            "Tesla, Inc. Up or Down - December 18, "
+            "2:00PM-2:15PM ET": "TSLA 15m",
+            "Meta Platforms, Inc. Up or Down - December 18, "
+            "2:00PM-2:15PM ET": "META 15m",
+            "Solana Up or Down - December 18, "
+            "2:00PM-2:05PM ET": "SOL 5m",
+        }
+        for title, want in cases.items():
+            self.assertEqual(pair_name(title), want, title)
+
+    # ----- 8. NVDA US hours -----
+    def test_us_market_hours_dst_and_weekend(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from auto_trade import us_market_open
+        dhaka = ZoneInfo("Asia/Dhaka")
+        def ms(y, mo, d, h, mi=0):
+            return int(datetime(y, mo, d, h, mi,
+                                tzinfo=dhaka).timestamp() * 1000)
+        # Winter (EST): 09:30 ET = 20:30 Dhaka, Fri 2026-12-18.
+        self.assertFalse(us_market_open(ms(2026, 12, 18, 20, 29)))
+        self.assertTrue(us_market_open(ms(2026, 12, 18, 20, 30)))
+        # 16:00 ET close = 03:00 Dhaka next day.
+        self.assertTrue(us_market_open(ms(2026, 12, 19, 2, 59)))
+        self.assertFalse(us_market_open(ms(2026, 12, 19, 3, 0)))
+        # Saturday: closed all day.
+        self.assertFalse(us_market_open(ms(2026, 12, 19, 21, 0)))
+        # Summer (EDT): 09:30 ET = 19:30 Dhaka, Wed 2026-07-01.
+        self.assertFalse(us_market_open(ms(2026, 7, 1, 19, 29)))
+        self.assertTrue(us_market_open(ms(2026, 7, 1, 19, 30)))
+        self.assertTrue(us_market_open(ms(2026, 7, 2, 1, 59)))
+        self.assertFalse(us_market_open(ms(2026, 7, 2, 2, 0)))
+
+    def test_nvda_no_signal_outside_hours_toggle_kept(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        dhaka = ZoneInfo("Asia/Dhaka")
+        # Saturday 20:45 Dhaka: market closed.
+        entry = int(datetime(2026, 12, 19, 20, 45,
+                             tzinfo=dhaka).timestamp() * 1000)
+        t = make_trader()
+        t.set_pairs({"NVDA15": True})
+        t.start_paper()
+        closed = [candle(entry - (5 - i) * TF, "red")
+                  for i in range(5)]
+        # Sync on 4, then the 5th closes outside hours: no signal.
+        t.tick(entry - TF + 60_000,
+               candles_by_pair={"NVDA15": closed[:4]})
+        t.tick(entry + 60_000, candles_by_pair={"NVDA15": closed})
+        self.assertNotIn("NVDA15", t.active)
+        self.assertTrue(t.pairs_on["NVDA15"])  # toggle untouched
+        st = t.status(now_ms=entry + 60_000)
+        self.assertEqual(st["run_state"]["NVDA15"]["label"],
+                         "Market closed")
+        # Friday 20:45 Dhaka (US open): same run signals.
+        entry2 = int(datetime(2026, 12, 18, 20, 45,
+                              tzinfo=dhaka).timestamp() * 1000)
+        t2 = make_trader()
+        t2.set_pairs({"NVDA15": True})
+        t2.start_paper()
+        closed2 = [candle(entry2 - (5 - i) * TF, "red")
+                   for i in range(5)]
+        t2.tick(entry2 - TF + 60_000,
+                candles_by_pair={"NVDA15": closed2[:4]})
+        t2.tick(entry2 + 60_000,
+                candles_by_pair={"NVDA15": closed2})
+        self.assertIn("NVDA15", t2.active)
+
+    def test_nvda_open_round_settles_and_step2_outside_hours(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        dhaka = ZoneInfo("Asia/Dhaka")
+        # Step-1 candle Sat 20:30 Dhaka (closed), settles red:
+        # UP loses, round must move to step 2, not vanish.
+        start = int(datetime(2026, 12, 19, 20, 30,
+                             tzinfo=dhaka).timestamp() * 1000)
+        t = make_trader()
+        t.set_pairs({"NVDA15": True})
+        t.start_paper()
+        t.active["NVDA15"] = {
+            "id": f"NVDA15-{start}", "pair": "NVDA15",
+            "direction": "UP", "run_colour": "red", "step": 1,
+            "state": "awaiting_settle", "candle_start_ms": start,
+            "mode": "paper", "pnl": 0.0,
+            "fills": [{"step": 1, "stake": 1.0, "payout": 2.10,
+                       "simulated": True}],
+            "started_ms": start}
+        t.machines["NVDA15"].in_round = True
+        t.machines["NVDA15"].cooldown_colour = "red"
+        t.tick(start + TF + 60_000,
+               candles_by_pair={"NVDA15": [candle(start, "red")]})
+        self.assertIn("NVDA15", t.active)
+        self.assertEqual(t.active["NVDA15"]["step"], 2)
+        self.assertEqual(t.rounds, [])  # not finished/lost
+
+    def test_ui_labels_present(self):
+        with open("webapp.html", encoding="utf-8") as f:
+            html = f.read()
+        for text in ("Open Trade", "No open trade", "open_trades",
+                     "run_state", "Settles in"):
+            self.assertIn(text, html)

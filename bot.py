@@ -26,7 +26,7 @@ import requests
 from binance_client import BinanceError, BinancePredictionClient
 from mock_data import mock_positions
 from pnl import (DHAKA, RANGE_LABELS, aggregate, available_pairs,
-                 day_summary, money)
+                 day_summary, money, month_summary)
 from pnl_card import render_bot_card, render_card
 from auto_trade import AutoTrader, ErrorAlerter
 
@@ -238,43 +238,186 @@ def daily_summary_text(summary, day):
     return "\n".join(lines)
 
 
+def _tg_ok(resp):
+    try:
+        if resp is not None and not resp.ok:
+            return False
+        data = resp.json() if resp is not None else {}
+        return data.get("ok", True) is not False
+    except Exception:
+        return False
+
+
+def pin_daily_message(message_id):
+    """Pin today's daily PnL photo, replacing only the bot's own
+    previous daily pin (Sifat 2026-12-18). His other pinned
+    messages (help/Open App) are never unpinned. Pin failure is
+    recorded for /healthz only and never breaks the report."""
+    if not message_id:
+        _error_alert("daily pin: no photo message id")
+        return False
+    chat_id = int(ALLOWED_ID)
+    previous = AUTO.daily_pinned_message_id
+    if previous and previous != message_id:
+        try:
+            resp = tg("unpinChatMessage", json={
+                "chat_id": chat_id, "message_id": previous})
+            if _tg_ok(resp):
+                AUTO.set_daily_pinned_message_id(None)
+            else:
+                _error_alert("daily pin: unpin previous failed")
+        except Exception as e:
+            _error_alert(f"daily pin unpin: {type(e).__name__}: {e}")
+    try:
+        resp = tg("pinChatMessage", json={
+            "chat_id": chat_id, "message_id": message_id,
+            "disable_notification": True})
+    except Exception as e:
+        _error_alert(f"daily pin: {type(e).__name__}: {e}")
+        return False
+    if not _tg_ok(resp):
+        _error_alert("daily pin: pinChatMessage failed")
+        return False
+    AUTO.set_daily_pinned_message_id(message_id)
+    return True
+
+
 def send_daily_report(day):
     """Card photo + summary for one Dhaka date. Raises on API failure
-    so the scheduler can retry once."""
+    so the scheduler can retry once. The photo is auto-pinned."""
     _cache["at"] = 0  # fresh settled history for the finished day
     summary = day_summary(positions(), day)
     png = render_card(summary, demo=DEMO)
-    tg("sendPhoto", data={"chat_id": int(ALLOWED_ID)},
-       files={"photo": ("daily-pnl-card.png", png, "image/png")})
+    resp = tg("sendPhoto", data={"chat_id": int(ALLOWED_ID)},
+              files={"photo": ("daily-pnl-card.png", png,
+                               "image/png")})
+    message_id = None
+    try:
+        message_id = resp.json()["result"]["message_id"]
+    except Exception:
+        message_id = None
+    pin_daily_message(message_id)
     tg("sendMessage", json={"chat_id": int(ALLOWED_ID),
                             "text": daily_summary_text(summary, day),
                             "parse_mode": "HTML"})
+
+
+# ---------- monthly report (1st, previous month, Dhaka) ----------
+def previous_month(day):
+    """(year, month) of the calendar month before `day`'s month."""
+    if day.month == 1:
+        return day.year - 1, 12
+    return day.year, day.month - 1
+
+
+def monthly_report_due(now_dhaka, last_sent, enabled=True,
+                       started_at=None):
+    """(year, month) to report now, or None. Pure, unit-tested.
+
+    Same dedupe rules as the daily report: only on the 1st in the
+    00:00-00:10 Dhaka window, once per reported month, and only
+    if this process was running before midnight (no startup
+    catch-up, no duplicates on restart/deploy).
+    """
+    if not enabled or now_dhaka.day != 1:
+        return None
+    if not (now_dhaka.hour == 0 and now_dhaka.minute < 10):
+        return None
+    year, month = previous_month(now_dhaka.date())
+    label = f"{year:04d}-{month:02d}"
+    if last_sent and last_sent >= label:
+        return None
+    if started_at is not None:
+        midnight = now_dhaka.replace(hour=0, minute=0, second=0,
+                                      microsecond=0)
+        if started_at >= midnight:
+            return None
+    return year, month
+
+
+def monthly_summary_text(summary, year, month):
+    import calendar as _cal
+    decided = summary["wins"] + summary["losses"]
+    win_rate = (summary["wins"] / decided * 100) if decided else 0.0
+    lines = [f"<b>📅 Monthly Report — {_cal.month_name[month]} "
+             f"{year}</b>",
+             f"<b>Prediction PnL: {money(summary['total'])}</b> "
+             f"(after fees · {summary['count']} settled · "
+             f"{summary['wins']}W/{summary['losses']}L · "
+             f"{win_rate:.1f}% win rate)"]
+    if summary["pairs"]:
+        best = summary["pairs"][0]
+        lines.append(f"Best pair: <b>{best['name']}</b> {money(best['pnl'])}")
+    from datetime import date as _date
+    first = _date(year, month, 1)
+    last = _date(year, month, _cal.monthrange(year, month)[1])
+    for mode in ("live", "paper"):
+        r = AUTO.bot_period_result(first, last, mode)
+        if r["rounds"]:
+            lines.append(
+                f"🤖 Bot Trade ({mode}): <b>{money(r['pnl'])}</b> · "
+                f"{r['rounds']} rounds · {r['wins']}W/{r['losses']}L")
+    lines.append("<i>Bot PnL is separate from Prediction PnL.</i>")
+    return "\n".join(lines)
+
+
+def send_monthly_report(year, month):
+    """Previous month's PnL card + summary. Not pinned (only the
+    daily pic is pinned, per Sifat). Raises on API failure so the
+    scheduler can retry once."""
+    _cache["at"] = 0
+    summary = month_summary(positions(), year, month)
+    png = render_card(summary, demo=DEMO)
+    tg("sendPhoto", data={"chat_id": int(ALLOWED_ID)},
+       files={"photo": ("monthly-pnl-card.png", png, "image/png")})
+    tg("sendMessage", json={
+        "chat_id": int(ALLOWED_ID),
+        "text": monthly_summary_text(summary, year, month),
+        "parse_mode": "HTML"})
+
+
+def _send_report_with_retry(send_fn, label):
+    try:
+        send_fn()
+    except Exception as e:
+        print(f"{label} failed, retrying once:", e)
+        time.sleep(60)
+        try:
+            send_fn()
+        except Exception as e2:
+            print(f"{label} retry failed:", e2)
+            _error_alert(f"{label}: {type(e2).__name__}: {e2}")
 
 
 def _daily_report_loop():
     while True:
         try:
             now = datetime.now(DHAKA)
+            enabled = AUTO.settings.get("daily_report", True)
             day = daily_report_due(
                 now, AUTO.daily_report_last_sent,
-                enabled=AUTO.settings.get("daily_report", True),
+                enabled=enabled,
                 started_at=PROCESS_STARTED_AT)
             if day is not None and ALLOWED_ID and not DEMO:
                 # Mark BEFORE sending: a crash/restart mid-send must
                 # not produce a duplicate (startup guard also blocks).
                 AUTO.mark_daily_report_sent(day.isoformat())
-                try:
-                    send_daily_report(day)
-                except Exception as e:
-                    print("daily report failed, retrying once:", e)
-                    time.sleep(60)
-                    try:
-                        send_daily_report(day)
-                    except Exception as e2:
-                        print("daily report retry failed:", e2)
-                        _error_alert(
-                            f"daily report {day.isoformat()}: "
-                            f"{type(e2).__name__}: {e2}")
+                _send_report_with_retry(
+                    lambda: send_daily_report(day),
+                    f"daily report {day.isoformat()}")
+            # Monthly pic on the 1st, in addition to that night's
+            # daily report; same report switch and dedupe rules.
+            ym = monthly_report_due(
+                now, AUTO.monthly_report_last_sent,
+                enabled=enabled,
+                started_at=PROCESS_STARTED_AT)
+            if ym is not None and ALLOWED_ID and not DEMO:
+                year, month = ym
+                AUTO.mark_monthly_report_sent(
+                    f"{year:04d}-{month:02d}")
+                _send_report_with_retry(
+                    lambda: send_monthly_report(year, month),
+                    f"monthly report {year:04d}-{month:02d}")
         except Exception as e:  # scheduler must never crash the bot
             print("daily scheduler error:", type(e).__name__, e)
             _error_alert(f"daily scheduler: {type(e).__name__}: {e}")

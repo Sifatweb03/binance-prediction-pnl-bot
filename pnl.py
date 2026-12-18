@@ -44,6 +44,7 @@ def range_cutoff_ms(range_key, now_ms):
 # Every market of the same pair/timeframe groups into ONE line, so
 # Sifat can see which pairs he actually profits on.
 _ASSET_NAMES = [  # full name (lowercase) -> ticker, longest first
+    ("micron technology", "MU"), ("crude oil", "OIL"),
     ("binance coin", "BNB"), ("nvidia corporation", "NVDA"),
     ("nvidia", "NVDA"), ("bitcoin", "BTC"), ("ethereum", "ETH"),
     ("solana", "SOL"), ("ripple", "XRP"), ("dogecoin", "DOGE"),
@@ -51,14 +52,22 @@ _ASSET_NAMES = [  # full name (lowercase) -> ticker, longest first
     ("litecoin", "LTC"), ("avalanche", "AVAX"), ("polygon", "MATIC"),
     ("apple", "AAPL"), ("tesla", "TSLA"), ("microsoft", "MSFT"),
     ("amazon", "AMZN"), ("alphabet", "GOOGL"), ("google", "GOOGL"),
-    ("meta platforms", "META"), ("netflix", "NFLX"),
+    ("meta platforms", "META"), ("meta", "META"),
+    ("netflix", "NFLX"), ("broadcom", "AVGO"),
+    ("advanced micro devices", "AMD"), ("intel", "INTC"),
+    ("palantir", "PLTR"), ("coinbase", "COIN"),
+    ("microstrategy", "MSTR"),
+    ("berkshire hathaway", "BRK"), ("jpmorgan", "JPM"),
+    ("walmart", "WMT"), ("costco", "COST"), ("disney", "DIS"),
     ("s&p 500", "SPX"), ("nasdaq", "NDX"), ("gold", "GOLD"),
-    ("silver", "SILVER"),
+    ("silver", "SILVER"), ("natural gas", "GAS"),
+    ("micron", "MU"), ("oil", "OIL"),
 ]
 _ASSETS = ["BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "DOT",
            "LINK", "LTC", "AVAX", "MATIC", "NVDA", "AAPL", "TSLA",
            "MSFT", "AMZN", "META", "GOOGL", "NFLX", "SPX", "NDX",
-           "GOLD", "XAU"]
+           "GOLD", "XAU", "MU", "OIL", "AVGO", "AMD", "INTC", "PLTR",
+           "COIN", "MSTR", "JPM", "WMT", "COST", "DIS"]
 _TF = re.compile(
     r"\b(5|15|30)\s*(?:m|min|mins|minute|minutes)\b"
     r"|\b(1|4)\s*(?:h|hr|hrs|hour|hours)\b"
@@ -342,13 +351,9 @@ def _settled_date(p):
     return datetime.fromtimestamp(p["settled_ms"] / 1000, DHAKA).date()
 
 
-def day_summary(positions, day):
-    """All-pairs summary for ONE Dhaka calendar date (card-compatible).
-
-    day: datetime.date. Period bounds stay inside that date so the card
-    title shows the single date. After-fee realizedPnl, as everywhere.
-    """
-    rows = [p for p in positions if _settled_date(p) == day]
+def _period_summary(rows, period_start_ms, period_end_ms, label,
+                    date_str):
+    """Card-compatible all-pairs summary over pre-filtered rows."""
     pairs = defaultdict(lambda: {"pnl": Decimal(0), "cost": Decimal(0),
                                   "claim": Decimal(0), "wins": 0,
                                   "losses": 0, "count": 0})
@@ -367,14 +372,49 @@ def day_summary(positions, day):
             r["losses"] += 1; losses += 1
     pair_rows = [{"name": k, **v} for k, v in pairs.items()]
     pair_rows.sort(key=lambda r: r["pnl"], reverse=True)
-    start = datetime(day.year, day.month, day.day, tzinfo=DHAKA)
-    start_ms = int(start.timestamp() * 1000)
-    return {"range": "1d", "label": day.isoformat(), "pair": None,
-            "date": day.isoformat(), "total": total, "cost": cost,
+    return {"range": "1d", "label": label, "pair": None,
+            "date": date_str, "total": total, "cost": cost,
             "claim": claim, "wins": wins, "losses": losses,
             "count": len(rows), "pairs": pair_rows,
-            "period_start_ms": start_ms,
-            "period_end_ms": start_ms + 86399_000}
+            "period_start_ms": period_start_ms,
+            "period_end_ms": period_end_ms}
+
+
+def day_summary(positions, day):
+    """All-pairs summary for ONE Dhaka calendar date (card-compatible).
+
+    day: datetime.date. Period bounds stay inside that date so the card
+    title shows the single date. After-fee realizedPnl, as everywhere.
+    """
+    rows = [p for p in positions if _settled_date(p) == day]
+    start = datetime(day.year, day.month, day.day, tzinfo=DHAKA)
+    start_ms = int(start.timestamp() * 1000)
+    return _period_summary(rows, start_ms, start_ms + 86399_000,
+                           day.isoformat(), day.isoformat())
+
+
+def month_summary(positions, year, month):
+    """All-pairs summary for ONE Dhaka calendar month.
+
+    Card-compatible: period bounds span the full month so the card
+    title shows the date range (e.g. December 1 - 31, 2026).
+    After-fee realizedPnl, as everywhere; early-sell rows included
+    via the same positions list, never summed with Bot PnL.
+    """
+    rows = []
+    for p in positions:
+        d = _settled_date(p)
+        if d is not None and d.year == year and d.month == month:
+            rows.append(p)
+    start = datetime(year, month, 1, tzinfo=DHAKA)
+    if month == 12:
+        nxt = datetime(year + 1, 1, 1, tzinfo=DHAKA)
+    else:
+        nxt = datetime(year, month + 1, 1, tzinfo=DHAKA)
+    label = f"{year:04d}-{month:02d}"
+    return _period_summary(
+        rows, int(start.timestamp() * 1000),
+        int(nxt.timestamp() * 1000) - 1, label, label)
 
 
 def compute_stats(positions, range_key="all", now_ms=None):

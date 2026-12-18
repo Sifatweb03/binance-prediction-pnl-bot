@@ -197,6 +197,11 @@ box-shadow:0 2px 8px rgba(0,0,0,.35)}
 border:1px solid var(--border);border-radius:15px;padding:13px 16px;margin-bottom:8px;font-size:14.5px}
 .round-row .amt{margin-left:auto;font-weight:800;font-variant-numeric:tabular-nums}
 .round-row .ct{color:var(--gray);font-size:12px}
+.run-line{color:var(--gray);font-size:13px;font-weight:700;margin-top:7px;
+font-variant-numeric:tabular-nums}
+.run-line .red{color:var(--red)}.run-line .green{color:var(--green)}
+.open-row .win{color:var(--green);font-weight:800}
+.open-row .lose{color:var(--red);font-weight:800}
 .note{color:var(--gray);font-size:13px;line-height:1.6;margin:16px 2px}
 .skl{position:relative;overflow:hidden;background:var(--panel2);border-radius:16px;
 color:transparent!important;min-height:64px}
@@ -394,6 +399,7 @@ transition-duration:.01ms!important}}
 <div class="total" id="botTotal" style="margin-top:16px">— <small>USDT</small></div>
 <div class="meta" id="botMeta">Loading bot status…</div>
 </div>
+<div><h2>Open Trade</h2><div id="openTrades"></div></div>
 <div class="grid" id="botGrid"></div>
 <div class="bot-btns">
 <button class="btn-paper" id="btnPaper" data-sound="none">▶ Start Paper</button>
@@ -1085,6 +1091,17 @@ async function loadBot() {
   catch (e) { toast(e.message, "error"); }
 }
 let lastRoundId = null;
+function tickCountdowns() {
+  document.querySelectorAll("[data-countdown]").forEach(el => {
+    const left = Math.max(0,
+      Math.round((Number(el.dataset.countdown) - Date.now()) / 1000));
+    const h = Math.floor(left / 3600), m = Math.floor(left % 3600 / 60),
+      s = left % 60;
+    el.textContent = "Settles in " + (h ? h + ":" : "")
+      + String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
+  });
+}
+setInterval(tickCountdowns, 1000);
 function renderBot(st) {
   botState = st;
   if (st.settings) {
@@ -1127,6 +1144,28 @@ function renderBot(st) {
       ["All time", bp.windows.all]].map(([lb, v]) =>
     statCard("Bot PnL · " + lb, money(v), "", v >= 0 ? "green" : "red")).join("");
   $("btnLive").textContent = st.live_available ? "🔴 Live" : "🔒 Live";
+  const open = st.open_trades || [];
+  $("openTrades").innerHTML = open.length ? open.map(r => {
+    const dir = r.direction === "UP" ? "Up" : "Down";
+    const state = r.state === "awaiting_entry"
+      ? "Entry pending"
+      : (r.winning === true ? '<span class="win">Winning</span>'
+        : r.winning === false ? '<span class="lose">Losing</span>'
+        : "Checking");
+    const detail = r.payout
+      ? "step " + r.step + " · $" + Number(r.stake).toFixed(2)
+        + " @ " + Number(r.payout).toFixed(2) + "x"
+      : "step " + r.step;
+    return '<div class="round-row open-row"><span>'
+      + (r.mode === "live" ? "🔴" : "📄") + " "
+      + escapeHtml(r.label || r.pair) + " " + dir
+      + (r.advance ? ' <span class="ct">⏩ ADVANCE</span>' : '')
+      + '<br><span class="ct">' + detail + " · " + r.mode
+      + '</span></span><span class="amt">' + state
+      + '<br><span class="ct" data-countdown="'
+      + r.settle_at_ms + '"></span></span></div>';
+  }).join("") : '<p class="note">No open trade.</p>';
+  tickCountdowns();
   const box = $("botPairs");
   box.innerHTML = "";
   BOT_PAIR_GROUPS.forEach(([groupLabel, keys]) => {
@@ -1141,10 +1180,17 @@ function renderBot(st) {
         || {step1: 1, step2: 2, max_loss: 3};
       const card = document.createElement("div");
       card.className = "pair-card" + (on ? "" : " off");
+      const run = (st.run_state && st.run_state[k]) || null;
+      const runHtml = run
+        ? '<div class="run-line"><span class="'
+          + (run.run_colour === "red" ? "red"
+             : run.run_colour === "green" ? "green" : "") + '">●</span> '
+          + escapeHtml(run.label) + '</div>'
+        : "";
       card.innerHTML = '<div class="top"><span>' + BOT_PAIRS[k]
         + ' <span class="ct" style="color:var(--gray);font-size:12px">'
         + (on ? "ON" : "OFF") + '</span></span><span class="switch'
-        + (on ? " on" : "") + '"></span></div>'
+        + (on ? " on" : "") + '"></span></div>' + runHtml
         + '<div class="stake-row"><label>Step 1 $</label>'
         + '<input type="number" inputmode="decimal" min="0.5" max="5" '
         + 'step="0.5" value="' + stakes.step1 + '" data-stake1="' + k + '">'
