@@ -1439,7 +1439,8 @@ class AutoTrader:
         # Advance / first seconds of a candle: next-candle market
         # may list late, so quote_for does one fresh re-search
         # (bypassing topics cache) if the first search finds none.
-        fresh = bool(rnd.get("advance")) or elapsed < 30
+        fresh = bool(rnd.get("advance")) or elapsed < 30 \
+            or bool(rnd.get("sanity_retry"))
         try:
             q = client.quote_for(pair, rnd["direction"], stake,
                                  end_ms, fresh_retry=fresh)
@@ -1453,6 +1454,11 @@ class AutoTrader:
             rnd["unfilled_reason"] = (
                 getattr(client, "last_market_reason", "")
                 or "market not found or ambiguous")
+            # Sanity reject / market not found is transient: keep
+            # retrying with a fresh market search every tick until
+            # the retry window ends (step 1 and step 2 alike);
+            # never end the round on the first reject.
+            rnd["sanity_retry"] = True
             self._set_error(
                 f"market matching {pair} {rnd['direction']}: "
                 f"{rnd['unfilled_reason']}")

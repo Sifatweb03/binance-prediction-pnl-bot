@@ -287,6 +287,24 @@ border-radius:26px 26px 0 0;padding:14px 22px calc(30px + env(safe-area-inset-bo
 #sheet.show{transform:translate(-50%,0)}
 #sheet .grab{width:44px;height:5px;border-radius:99px;background:rgba(128,128,128,.45);
 margin:0 auto 18px}
+/* responsive guard: no horizontal overflow / clipped left edge */
+html,body{width:100%;max-width:100%;overflow-x:hidden}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+img,svg,canvas,video{max-width:100%}
+main,header,.hero,.pair,.pair-card,.round-row,.hist-row,.stat{min-width:0;max-width:100%}
+.pair .nm,.pair-card .top,.round-row>*,.hist-row>*{min-width:0;overflow-wrap:anywhere}
+.round-row .ct,.hist-row .ct,.note,#toast{overflow-wrap:anywhere;word-break:break-word}
+.grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.cal-grid{grid-template-columns:repeat(7,minmax(0,1fr))}
+@media (max-width:400px){
+main{padding-left:14px;padding-right:14px}
+header{padding-left:14px;padding-right:14px}
+.brand{font-size:16px;letter-spacing:1.2px}
+h1{font-size:23px}.hero{padding:20px 16px 16px}
+.pair,.switch-row{padding-left:14px;padding-right:14px}
+.stat{padding:14px 13px}.stat .vl{font-size:19px}
+.seg button{font-size:14px}.bot-btns button{font-size:14px}
+}
 @media (prefers-reduced-motion:reduce){
 *,*::before,*::after{animation-duration:.01ms!important;animation-delay:0ms!important;
 transition-duration:.01ms!important}}

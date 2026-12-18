@@ -857,11 +857,11 @@ def certainty_payout(self, pair_key, direction, stake_usdt,
 
     Returns {"payout", "price", "source"} or None. Tries the stake
     quote, then $0.10 / $0.01 quotes on liquidity (-9000) or any
-    quote error, then the market outcome price. If quotes failed
-    with -9000 liquidity and no price contradicts it, returns
-    source "no-liquidity" (Sifat rule: no liquidity near candle
-    end = certainty). Never orders. Raises only if every route
-    fails without a liquidity signal (caller logs + skips).
+    quote error. Order (Sifat, 2026-12-18): 1) quote payout,
+    2) -9000 no-liquidity = certainty (source "no-liquidity"),
+    3) market outcome price LAST, only when no liquidity signal.
+    Never orders. Raises only if every route fails without a
+    liquidity signal (caller logs + skips).
     """
     amounts = []
     for amt in (stake_usdt, 0.10, 0.01):
@@ -889,6 +889,18 @@ def certainty_payout(self, pair_key, direction, stake_usdt,
         # Market not found/ambiguous: smaller amount cannot help,
         # but the price fallback below still can.
         break
+    if liquidity_err:
+        # Sifat rule (2026-12-18): no liquidity in the
+        # same-direction market near candle end = certainty,
+        # and market price is the LAST option - it is not even
+        # consulted once -9000 was seen, so a stale/contradicting
+        # price cannot veto the advance. Payout recorded as the
+        # 1.00-1.01 midpoint; source makes the basis explicit in
+        # /healthz last_advance.
+        return {"payout": 1.005, "price": None,
+                "source": "no-liquidity"}
+    # Last option only: market outcome price, when quotes failed
+    # without any liquidity signal.
     try:
         price = self.outcome_price_for(pair_key, direction,
                                        candle_end_ms, now_ms=now_ms)
@@ -896,17 +908,8 @@ def certainty_payout(self, pair_key, direction, stake_usdt,
         last_err = last_err or e
         price = None
     if price:
-        # A real price wins over the liquidity signal: if it says
-        # payout >1.01x, market is NOT ~99% certain, no advance.
         return {"payout": 1.0 / price, "price": price,
                 "source": "market-price"}
-    if liquidity_err:
-        # Sifat rule: no liquidity in the same-direction market
-        # near candle end = certainty. Payout recorded as the
-        # 1.00-1.01 midpoint; source makes the basis explicit in
-        # /healthz last_advance.
-        return {"payout": 1.005, "price": None,
-                "source": "no-liquidity"}
     if last_err is not None:
         raise last_err
     return None
@@ -932,7 +935,8 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
         return None
     wallet = self._wallet_info()
     last_sanity = ""
-    for attempt in range(2):
+    rejected_tokens = set()
+    for attempt in range(3):
         if attempt:
             cache = getattr(self, "_topics_cache", None)
             if cache is not None:
@@ -951,7 +955,8 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
                             break
                 except Exception as e:
                     print(f"market detail {pair_key}: {e}")
-            if token and token not in seen_tokens:
+            if token and token not in seen_tokens \
+                    and token not in rejected_tokens:
                 seen_tokens.add(token)
                 filled.append((t, m, token))
         if not filled:
@@ -962,16 +967,16 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
                 # Sanitized open-asset titles for /healthz diagnosis
                 # (advance next-candle window parse, 2026-12-18).
                 why += " titles: " + " | ".join(dbg["titles"])
-            self.last_market_reason = why
+            self.last_market_reason = last_sanity or why
             print(f"market mapping {pair_key} {direction}: {why}")
-            if attempt == 0 and (last_sanity or fresh_retry):
+            if attempt < 2 and (last_sanity or fresh_retry):
                 # Next-candle market may list late (advance entry
                 # 2026-12-18 00:59 ETH: window 0 of 4 open); one
                 # fresh re-search bypassing the topics cache.
                 continue
             return None
         sane = []
-        for topic, market, token in filled[:3]:
+        for topic, market, token in filled[:6]:
             title = _title_of(topic, market)
             w_start, w_end = _window_of(topic, market, title,
                                         candle_end_ms)
@@ -993,6 +998,7 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
                                f"{fmt(w_start)}-{fmt(w_end)} UTC")
                 print(f"quote sanity {pair_key} {direction}: "
                       f"{last_sanity}")
+                rejected_tokens.add(token)
                 continue
             q.update({"token_id": token, "market_title": title,
                       "window_start_ms": w_start,

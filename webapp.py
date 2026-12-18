@@ -7,6 +7,7 @@ bypasses auth and serves sample data for local testing.
 
 Standalone local test:  DEMO_MODE=1 PORT=8080 python3 webapp.py
 """
+import gzip
 import hashlib
 import hmac
 import json
@@ -227,6 +228,16 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
             pass
 
         def _send(self, code, body, ctype, headers=None):
+            # Gzip text/JSON bodies (webapp page ~80KB -> ~22KB on
+            # slow mobile net) when the client accepts it.
+            headers = dict(headers or {})
+            if (len(body) > 1024
+                    and ctype.startswith(("text/", "application/json"))
+                    and "gzip" in self.headers.get(
+                        "Accept-Encoding", "").lower()):
+                body = gzip.compress(body, compresslevel=6)
+                headers["Content-Encoding"] = "gzip"
+                headers["Vary"] = "Accept-Encoding"
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))

@@ -1897,7 +1897,7 @@ class CertaintyPayoutTest(unittest.TestCase):
         self.assertEqual(cert["source"], "quote-small")
         self.assertAlmostEqual(cert["price"], 0.995, places=3)
 
-    def test_all_quotes_9000_detail_price_fallback(self):
+    def test_all_quotes_9000_no_liquidity_beats_price(self):
         from binance_client import BinanceError
 
         def signed(method, path, params=None):
@@ -1914,9 +1914,10 @@ class CertaintyPayoutTest(unittest.TestCase):
                  "price": 0.5}]}]
         cert = c.certainty_payout("ETH", "UP", 1, self.END,
                                   now_ms=self.END - 30_000)
-        self.assertEqual(cert["source"], "market-price")
-        self.assertAlmostEqual(cert["price"], 0.995, places=3)
-        self.assertAlmostEqual(cert["payout"], 1 / 0.995, places=4)
+        # Market price is LAST: -9000 already decided certainty,
+        # price (even a confirming 99.5%) is not consulted.
+        self.assertEqual(cert["source"], "no-liquidity")
+        self.assertIsNone(cert["price"])
         self.assertTrue(1.00 <= cert["payout"] <= 1.01)
 
     def test_no_liquidity_itself_is_certainty(self):
@@ -1938,9 +1939,10 @@ class CertaintyPayoutTest(unittest.TestCase):
         self.assertTrue(1.00 <= cert["payout"] <= 1.01)
         self.assertIsNone(cert["price"])
 
-    def test_liquidity_but_price_contradicts_no_certainty(self):
-        # -9000 quotes, but outcome price 0.90 (payout 1.11x):
-        # real price wins, advance_signal will reject >1.01x.
+    def test_liquidity_beats_contradicting_price(self):
+        # Sifat order: quote -> no-liquidity certainty -> market
+        # price LAST. -9000 quotes + price 0.90 (1.11x): price
+        # must not veto; certainty stands.
         from binance_client import BinanceError
 
         def signed(method, path, params=None):
@@ -1949,8 +1951,21 @@ class CertaintyPayoutTest(unittest.TestCase):
         c = self._client(self._topic(up_price=0.90), signed)
         cert = c.certainty_payout("ETH", "UP", 1, self.END,
                                   now_ms=self.END - 30_000)
+        self.assertEqual(cert["source"], "no-liquidity")
+        self.assertTrue(1.00 <= cert["payout"] <= 1.01)
+
+    def test_market_price_last_when_no_liquidity_signal(self):
+        # Quotes fail WITHOUT -9000: only then market price.
+        from binance_client import BinanceError
+
+        def signed(method, path, params=None):
+            raise BinanceError("Binance error -1000: internal")
+
+        c = self._client(self._topic(up_price=0.995), signed)
+        cert = c.certainty_payout("ETH", "UP", 1, self.END,
+                                  now_ms=self.END - 30_000)
         self.assertEqual(cert["source"], "market-price")
-        self.assertGreater(cert["payout"], 1.01)
+        self.assertAlmostEqual(cert["price"], 0.995, places=3)
 
     def test_list_price_fallback_no_quote_needed(self):
         # Price already in list payload (wei scale): no detail call.
@@ -2543,3 +2558,68 @@ class AdvanceNextCandleMatchingTest(unittest.TestCase):
             t.stop()
         finally:
             os.environ.pop("PAPER_USE_QUOTES", None)
+
+
+class GzipResponsiveSanityRetryTest(unittest.TestCase):
+    def test_gzip_page_and_responsive_css(self):
+        import gzip as gz
+        auto = make_trader(demo=True)
+        os.environ["PORT"] = "18101"
+        srv = webapp.start_webapp_thread(
+            mock_positions, demo=True, token="", allowed_id="",
+            auto=auto)
+        try:
+            req = urllib.request.Request(
+                "http://127.0.0.1:18101/",
+                headers={"Accept-Encoding": "gzip"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                body = resp.read()
+                self.assertEqual(resp.headers.get("Content-Encoding"),
+                                 "gzip")
+            html = gz.decompress(body).decode()
+            self.assertLess(len(body), 40000)
+            for needle in ("overflow-x:hidden", "max-width:400px",
+                           "overflow-wrap:anywhere",
+                           "text-size-adjust:100%"):
+                self.assertIn(needle, html)
+        finally:
+            srv.shutdown()
+
+    def test_sanity_reject_retries_fresh_not_end_round(self):
+        # Step2 sanity reject (29.04x) must retry fresh search on
+        # next tick within retry window, not finish the round.
+        calls = []
+
+        class FlakyClient:
+            last_market_reason = ""
+
+            def quote_for(self, pair, direction, stake, end_ms,
+                          fresh_retry=False):
+                calls.append(fresh_retry)
+                if len(calls) == 1:
+                    self.last_market_reason = (
+                        "quote sanity rejected payout 29.04x "
+                        "(wrong/expired market suspected); no order")
+                    return None
+                return {"payout": 2.10, "quote_id": "q2"}
+
+            def place_market_order(self, q, stake):
+                return {"orderId": "o1"}
+
+        client = FlakyClient()
+        t = make_trader(live_client_factory=lambda: client)
+        t.mode = "live"
+        entry = 1797534900000
+        t.active["ETH"] = {
+            "id": f"ETH-{entry}", "pair": "ETH", "direction": "UP",
+            "run_colour": "red", "step": 2, "state": "awaiting_entry",
+            "candle_start_ms": entry, "mode": "live", "pnl": -1.0,
+            "fills": [{"step": 1, "stake": 1, "payout": 2.0}],
+            "started_ms": entry}
+        t._try_entry("ETH", entry + 60_000)
+        self.assertIn("ETH", t.active)  # round NOT ended
+        self.assertEqual(t.active["ETH"]["state"], "awaiting_entry")
+        t._try_entry("ETH", entry + 70_000)
+        self.assertEqual(calls[1], True)  # fresh re-search
+        self.assertEqual(t.active["ETH"]["state"], "awaiting_settle")
+        t.stop()
