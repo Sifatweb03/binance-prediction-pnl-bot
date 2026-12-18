@@ -42,6 +42,8 @@ after explicit user confirmation in app/bot.
 import hashlib
 import hmac
 import os
+import re
+import threading
 import time
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlencode
@@ -53,6 +55,40 @@ BASE_URL = os.environ.get("BINANCE_BASE_URL", "https://api.binance.com")
 
 class BinanceError(Exception):
     pass
+
+
+# Sanitized sold-merge diagnostics for /healthz ONLY (Muse checks;
+# never Sifat's Telegram). Counts + last error + fetch time only:
+# NO PnL/balance/stake amounts, NO wallet/user ids, NO secrets.
+# Module-level because a fresh client is built per PnL fetch.
+_PNL_DIAG_LOCK = threading.Lock()
+_PNL_DIAGNOSTICS = {
+    "last_fetch_at_ms": None,
+    "settled_rows": None,
+    "settled_deduped_dropped": None,
+    "order_rows": None,
+    "order_deduped_dropped": None,
+    "sold_rows_merged": None,
+    "last_sold_error": None,
+}
+
+
+def _sanitize_diag_error(msg):
+    s = re.sub(r"0x[0-9a-fA-F]{16,}", "0x...", str(msg))
+    s = re.sub(r"(signature|apiKey|api_key|secret|token)=[^\s&]+",
+               r"\1=...", s, flags=re.I)
+    return s[:200]
+
+
+def _set_pnl_diagnostics(**kw):
+    with _PNL_DIAG_LOCK:
+        _PNL_DIAGNOSTICS.update(kw)
+
+
+def pnl_diagnostics():
+    """Copy of the sanitized sold-merge diagnostics (healthz)."""
+    with _PNL_DIAG_LOCK:
+        return dict(_PNL_DIAGNOSTICS)
 
 
 def _dec(value):
@@ -138,15 +174,33 @@ class BinancePredictionClient:
             offset += len(positions)
             if not positions or (total is not None and offset >= int(total)):
                 break
-        settled = [normalize_position(p)
-                   for p in dedupe_settled_rows(out)]
+        deduped_raw = dedupe_settled_rows(out)
+        settled = [normalize_position(p) for p in deduped_raw]
+        diag = {
+            "last_fetch_at_ms": int(time.time() * 1000),
+            "settled_rows": len(out),
+            "settled_deduped_dropped": len(out) - len(deduped_raw),
+        }
         try:
             orders = self._order_history_all(wallet, max_pages=max_pages)
         except Exception as e:  # keep settled PnL working
-            self.last_sold_error = str(e)[:200]
+            # Recorded for /healthz (was silent): settled-only PnL
+            # understates early-sell profit, Muse must see why.
+            self.last_sold_error = _sanitize_diag_error(e)
+            _set_pnl_diagnostics(
+                order_rows=None, order_deduped_dropped=None,
+                sold_rows_merged=0,
+                last_sold_error=self.last_sold_error, **diag)
             return settled
         self.last_sold_error = None
-        return merge_sold_positions(settled, orders)
+        deduped_orders = dedupe_order_rows(orders)
+        result = merge_sold_positions(settled, deduped_orders)
+        _set_pnl_diagnostics(
+            order_rows=len(orders),
+            order_deduped_dropped=len(orders) - len(deduped_orders),
+            sold_rows_merged=sum(1 for r in result if r.get("sold")),
+            last_sold_error=None, **diag)
+        return result
 
     def _order_history_all(self, wallet, max_pages=50):
         out, offset = [], 0
@@ -237,13 +291,24 @@ def _order_key(title, market_title, outcome, topic_id, market_id):
             str(outcome or "").strip().lower())
 
 
-_DEDUPE_ORDER_ID_KEYS = ("orderId", "order_id", "bundleId",
-                         "bundle_id", "clientOrderId",
-                         "client_order_id", "id")
-_DEDUPE_POSITION_ID_KEYS = ("positionId", "position_id", "id")
+def _canonical_row(value):
+    """Hashable canonical form of a raw row (exact identity).
+
+    Type-tagged so 1, "1" and True stay distinct; dict key order
+    ignored. Two rows are exact duplicates only if every field
+    matches — a distinct trade can never be dropped by this.
+    """
+    if isinstance(value, dict):
+        return ("dict", tuple(sorted(
+            (str(k), _canonical_row(v)) for k, v in value.items())))
+    if isinstance(value, (list, tuple)):
+        return ("list", tuple(_canonical_row(v) for v in value))
+    if isinstance(value, Decimal):
+        return ("dec", str(value))
+    return (type(value).__name__, repr(value))
 
 
-def _first_id(row, keys):
+def _strong_id(row, keys):
     for k in keys:
         v = row.get(k)
         if v not in (None, "", 0, "0"):
@@ -251,45 +316,89 @@ def _first_id(row, keys):
     return ""
 
 
+def _order_identity_key(o):
+    """Composite identity for a pagination-shifted order row.
+
+    Only a real orderId counts — bundleId/clientOrderId/generic
+    id can be SHARED by the BUY and its SELL (2026-12-18 evening
+    regression: ID-only dedupe dropped the SELL, Dec 17 PnL fell
+    +$0.85 -> +$0.30). Side/amounts/market/time are part of the
+    key, so distinct rows sharing an id are always kept; only
+    the same order reappearing (even if modifyTime moved) drops.
+    """
+    oid = _strong_id(o, ("orderId", "order_id"))
+    if not oid:
+        return None
+    return ("order", oid,
+            str(o.get("side") or o.get("tradeSide") or "").upper(),
+            str(o.get("filledUsdtAmount")
+                or o.get("filledAmount") or o.get("amount") or ""),
+            str(o.get("filledShareQty")
+                or o.get("filledShares") or o.get("shareQty") or ""),
+            str(o.get("marketTopicId") or ""),
+            str(o.get("marketId") or ""),
+            str(o.get("outcome") or o.get("outcomeName") or ""),
+            str(o.get("terminalTime") or o.get("createTime")
+                or o.get("createdTime") or ""))
+
+
+def _settled_identity_key(r):
+    """Composite identity for a pagination-shifted settled row.
+
+    Only a real positionId counts (generic id can collide across
+    distinct positions); amounts/time/outcome/market are part of
+    the key so distinct rows sharing an id are always kept.
+    """
+    pid = _strong_id(r, ("positionId", "position_id"))
+    if not pid:
+        return None
+    return ("position", pid,
+            str(r.get("totalCost") or ""),
+            str(r.get("claimAmount") or ""),
+            str(r.get("realizedPnl") if r.get("realizedPnl")
+                is not None else r.get("pnl") or ""),
+            str(r.get("outcomeName") or r.get("outcome") or ""),
+            str(r.get("marketTopicId") or ""),
+            str(r.get("marketId") or ""),
+            str(r.get("settledDate") or r.get("endDate") or ""))
+
+
+def _dedupe_rows(rows, identity_key):
+    seen_exact, seen_identity, out = set(), set(), []
+    for r in rows or []:
+        exact = _canonical_row(r)
+        ident = identity_key(r) if isinstance(r, dict) else None
+        if exact in seen_exact or (ident is not None
+                                   and ident in seen_identity):
+            continue
+        seen_exact.add(exact)
+        if ident is not None:
+            seen_identity.add(ident)
+        out.append(r)
+    return out
+
+
 def dedupe_order_rows(orders):
-    """Drop exact duplicate order/history rows by order id.
+    """Drop duplicate order/history rows, never a distinct trade.
 
     Pagination can shift while paging (new orders arriving), so
     the same row can appear on two pages and a SELL would be
     counted twice in PnL (Yesterday +$0.85 -> +$1.34,
-    2026-12-18). Rows WITHOUT an id are kept as-is: no composite
-    key can prove two identical-looking $1 orders are the same
-    trade rather than two genuine ones, so merging them could
-    understate PnL. First occurrence wins.
+    2026-12-18). A row drops only if it is an exact copy of an
+    earlier row or the same orderId+side+amounts+market+time.
+    BUY and SELL sharing bundleId/id both survive.
     """
-    seen, out = set(), []
-    for o in orders or []:
-        if isinstance(o, dict):
-            oid = _first_id(o, _DEDUPE_ORDER_ID_KEYS)
-            if oid:
-                if oid in seen:
-                    continue
-                seen.add(oid)
-        out.append(o)
-    return out
+    return _dedupe_rows(orders, _order_identity_key)
 
 
 def dedupe_settled_rows(rows):
-    """Drop exact duplicate settled-history rows by position id.
+    """Drop duplicate settled-history rows, never a distinct one.
 
-    Same pagination-shift risk as order/history. Rows without an
-    id are kept (see dedupe_order_rows for why no composite key).
+    Same pagination-shift risk as order/history; same rule:
+    exact copy, or same positionId+amounts+time+outcome+market.
+    Distinct rows sharing a generic id both survive.
     """
-    seen, out = set(), []
-    for r in rows or []:
-        if isinstance(r, dict):
-            pid = _first_id(r, _DEDUPE_POSITION_ID_KEYS)
-            if pid:
-                if pid in seen:
-                    continue
-                seen.add(pid)
-        out.append(r)
-    return out
+    return _dedupe_rows(rows, _settled_identity_key)
 
 
 def merge_sold_positions(settled, orders):
@@ -306,20 +415,12 @@ def merge_sold_positions(settled, orders):
       cost, and the sold portion is added as its own row.
     """
     # Dedupe first: a duplicated SELL row (pagination shift)
-    # must never double-count sell proceeds. Settled rows with a
-    # position id are deduped the same way.
+    # must never double-count sell proceeds, and dedupe must
+    # never drop a distinct trade (BUY/SELL can share a
+    # bundleId/id; distinct positions can share a generic id).
+    # Normalized settled rows dedupe on exact row identity only.
     orders = dedupe_order_rows(orders)
-    seen_pos, settled = set(), list(settled or [])
-    deduped_settled = []
-    for row in settled:
-        pid = str(row.get("position_id") or "") \
-            if isinstance(row, dict) else ""
-        if pid:
-            if pid in seen_pos:
-                continue
-            seen_pos.add(pid)
-        deduped_settled.append(row)
-    settled = deduped_settled
+    settled = _dedupe_rows(list(settled or []), lambda r: None)
     groups = {}
     for o in orders or []:
         if not isinstance(o, dict):

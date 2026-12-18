@@ -4274,9 +4274,11 @@ class FiveItems20261218EveningTest(unittest.TestCase):
         self.assertEqual(rows[0]["pnl"], Decimal("2.07"))
         self.assertEqual(rows[0]["claim"], Decimal("5.07"))
         self.assertEqual(len(dedupe_order_rows(dup)), 2)
-        # Rows without ids are kept (cannot prove same trade).
+        # Exact duplicate rows drop even without ids (pagination
+        # copy); distinct rows are never dropped (see regression
+        # class below for shared bundleId/id BUY+SELL).
         noid = EarlySellPnlTest()._orders()
-        self.assertEqual(len(dedupe_order_rows(noid + [noid[1]])), 3)
+        self.assertEqual(len(dedupe_order_rows(noid + [noid[1]])), 2)
         # Settled duplicates by position id dropped once.
         raw = {"positionId": "pos-1",
                "marketTopicTitle": "Bitcoin Up or Down",
@@ -4304,3 +4306,174 @@ class FiveItems20261218EveningTest(unittest.TestCase):
         self.assertIn("last_advance", h)
         self.assertIn("advance_by_pair", h)
         t.stop()
+
+class PnlDedupeRegression20261218Test(unittest.TestCase):
+    """Dec 17 PnL +$0.85 -> +$1.34 -> +$0.30 regression.
+
+    ID-only dedupe (orderId/bundleId/clientOrderId/id) dropped
+    real SELL rows sharing an id with their BUY. Correct Dec 17
+    is +$0.85 stable: dedupe must drop exact/identity duplicates
+    only, never a distinct trade, and a silent order/history
+    failure must be visible in healthz diagnostics.
+    """
+
+    def _orders(self):
+        return EarlySellPnlTest()._orders()
+
+    def test_buy_sell_sharing_bundle_and_generic_id_both_kept(self):
+        from decimal import Decimal
+        from binance_client import (dedupe_order_rows,
+                                    merge_sold_positions)
+        orders = self._orders()
+        for o in orders:  # BUY and SELL share every weak id
+            o["bundleId"] = "bundle-1"
+            o["clientOrderId"] = "client-1"
+            o["id"] = 424242
+        self.assertEqual(len(dedupe_order_rows(orders)), 2)
+        rows = merge_sold_positions([], orders)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["pnl"], Decimal("2.07"))
+        # Even sharing a real orderId, opposite sides survive.
+        for o in orders:
+            o["orderId"] = "ord-shared"
+        self.assertEqual(len(dedupe_order_rows(orders)), 2)
+        rows = merge_sold_positions([], orders)
+        self.assertEqual(rows[0]["pnl"], Decimal("2.07"))
+
+    def test_exact_and_identity_duplicate_sell_counted_once(self):
+        from decimal import Decimal
+        from binance_client import merge_sold_positions
+        orders = self._orders()
+        for i, o in enumerate(orders):
+            o["orderId"] = f"ord-{i}"
+        dup = orders + [dict(orders[1])]  # exact pagination copy
+        rows = merge_sold_positions([], dup)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["pnl"], Decimal("2.07"))
+        # Same order reappearing with a moved modifyTime also once.
+        shifted = dict(orders[1], modifyTime=1797570999000)
+        rows = merge_sold_positions([], orders + [shifted])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["claim"], Decimal("5.07"))
+        # A distinct second sell (different amount/time) is kept:
+        # proceeds add up instead of being deduped away.
+        other = dict(orders[1], orderId="ord-9",
+                     filledUsdtAmount="1.00", filledShareQty="1",
+                     terminalTime=1797571200000)
+        rows = merge_sold_positions([], orders + [other])
+        self.assertEqual(rows[0]["claim"], Decimal("6.07"))
+
+    def test_distinct_settled_sharing_generic_id_kept(self):
+        from decimal import Decimal
+        from binance_client import (dedupe_settled_rows,
+                                    merge_sold_positions,
+                                    normalize_position)
+        base = {"id": 777, "marketTopicTitle": "Bitcoin Up or Down",
+                "outcomeName": "Up", "totalCost": "1",
+                "claimAmount": "2", "realizedPnl": "1",
+                "settledDate": 1797570900000}
+        other = dict(base, claimAmount="0", realizedPnl="-1",
+                     settledDate=1797571800000)
+        self.assertEqual(len(dedupe_settled_rows([base, other])), 2)
+        # Exact duplicate settled row counted once.
+        self.assertEqual(
+            len(dedupe_settled_rows([base, dict(base)])), 1)
+        # Same positionId but different amounts: distinct, kept.
+        a = dict(base, positionId="pos-1")
+        b = dict(other, positionId="pos-1")
+        self.assertEqual(len(dedupe_settled_rows([a, b])), 2)
+        rows = merge_sold_positions(
+            [normalize_position(base), normalize_position(other)],
+            [])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(sum(r["pnl"] for r in rows), Decimal("0"))
+
+    def test_dec17_shape_settled_plus_sell_is_085_stable(self):
+        from decimal import Decimal
+        from binance_client import (merge_sold_positions,
+                                    normalize_position)
+        # Settled-only day total +$0.30; one early sell +$0.55
+        # (bought $1.00, sold $1.55) in another market.
+        settled = [normalize_position({
+            "marketTopicTitle": "Bitcoin Up or Down",
+            "outcomeName": "Up", "marketTopicId": 1, "marketId": 2,
+            "totalCost": "1", "claimAmount": "1.30",
+            "realizedPnl": "0.30", "settledDate": 1797570900000})]
+        orders = [
+            {"side": "BUY", "status": "FILLED", "bundleId": "b1",
+             "id": 99, "marketTopicTitle": "Ethereum Up or Down",
+             "outcome": "Down", "marketTopicId": 3, "marketId": 4,
+             "filledUsdtAmount": "1", "filledShareQty": "2",
+             "createTime": 1797570000000},
+            {"side": "SELL", "status": "FILLED", "bundleId": "b1",
+             "id": 99, "marketTopicTitle": "Ethereum Up or Down",
+             "outcome": "Down", "marketTopicId": 3, "marketId": 4,
+             "filledUsdtAmount": "1.55", "filledShareQty": "2",
+             "terminalTime": 1797570600000},
+        ]
+        for extra in ([], [dict(orders[1])]):  # refresh / dup page
+            rows = merge_sold_positions(settled, orders + extra)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(sum(r["pnl"] for r in rows),
+                             Decimal("0.85"))
+
+    def test_order_history_failure_recorded_in_diagnostics(self):
+        from decimal import Decimal
+        from binance_client import (BinancePredictionClient,
+                                    pnl_diagnostics)
+        c = BinancePredictionClient.__new__(BinancePredictionClient)
+        c._wallet_address = "0xabc"
+
+        def boom(path, params=None):
+            if "settled-history" in path:
+                return {"totalCount": 1, "positions": [{
+                    "marketTopicTitle": "Bitcoin Up or Down",
+                    "outcomeName": "Up", "totalCost": "1",
+                    "claimAmount": "1.30", "realizedPnl": "0.30",
+                    "settledDate": 1797570900000}]}
+            raise RuntimeError("order history down")
+        c._signed_get = boom
+        rows = c.settled_positions()
+        self.assertEqual(len(rows), 1)  # settled PnL still returns
+        self.assertEqual(rows[0]["pnl"], Decimal("0.30"))
+        diag = pnl_diagnostics()
+        self.assertIn("order history down", diag["last_sold_error"])
+        self.assertEqual(diag["settled_rows"], 1)
+        self.assertEqual(diag["sold_rows_merged"], 0)
+        self.assertIsNotNone(diag["last_fetch_at_ms"])
+
+        # Success path: counts recorded, error cleared.
+        orders = self._orders()
+        for o in orders:
+            o["bundleId"] = "bundle-1"
+            o["id"] = 424242
+
+        def ok(path, params=None):
+            if "settled-history" in path:
+                return {"totalCount": 0, "positions": []}
+            return {"total": 3, "orders": orders + [dict(orders[1])]}
+        c._signed_get = ok
+        rows = c.settled_positions()
+        self.assertEqual(rows[0]["pnl"], Decimal("2.07"))
+        diag = pnl_diagnostics()
+        self.assertIsNone(diag["last_sold_error"])
+        self.assertEqual(diag["order_rows"], 3)
+        self.assertEqual(diag["order_deduped_dropped"], 1)
+        self.assertEqual(diag["sold_rows_merged"], 1)
+
+    def test_healthz_sold_merge_diagnostics_sanitized(self):
+        import time as _time
+        from binance_client import pnl_diagnostics
+        h = webapp._health_json(None, None, _time.time(),
+                                pnl_diagnostics)
+        self.assertIn("sold_merge_diagnostics", h)
+        diag = h["sold_merge_diagnostics"]
+        for key in ("last_fetch_at_ms", "settled_rows",
+                    "settled_deduped_dropped", "order_rows",
+                    "order_deduped_dropped", "sold_rows_merged",
+                    "last_sold_error"):
+            self.assertIn(key, diag)
+        # Counts/error/time only: no amount/id/secret fields.
+        for bad in ("pnl", "balance", "stake", "wallet",
+                    "user_id", "secret", "token"):
+            self.assertNotIn(bad, json.dumps(diag).lower())

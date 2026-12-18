@@ -186,7 +186,8 @@ def _wallet_json(w, bot_active):
             "errors": w.get("errors", [])}
 
 
-def _health_json(auto, health_errors, started_at):
+def _health_json(auto, health_errors, started_at,
+                 sold_merge_diagnostics=None):
     """Public read-only health (GET /healthz, no auth).
 
     NO secrets, NO balances/PnL amounts, NO user ids, NO stakes.
@@ -216,11 +217,27 @@ def _health_json(auto, health_errors, started_at):
     h["last_errors"] = sorted(
         by_text.values(), key=lambda e: e.get("last_at", ""),
         reverse=True)[:10]
+    # Sanitized sold-merge diagnostics (counts/error/time only,
+    # no amounts/ids/secrets) so a silent early-sell fallback is
+    # visible to Muse instead of quietly understating totals.
+    diag = None
+    if sold_merge_diagnostics is not None:
+        try:
+            diag = sold_merge_diagnostics()
+        except Exception:
+            diag = None
+    if not isinstance(diag, dict):
+        diag = {"last_fetch_at_ms": None, "settled_rows": None,
+                "settled_deduped_dropped": None, "order_rows": None,
+                "order_deduped_dropped": None,
+                "sold_rows_merged": None, "last_sold_error": None}
+    h["sold_merge_diagnostics"] = diag
     return h
 
 
 def make_handler(get_positions, demo, token, allowed_id, auto=None,
-                 get_wallet=None, health_errors=None):
+                 get_wallet=None, health_errors=None,
+                 sold_merge_diagnostics=None):
     _started_at = time.time()
 
     class Handler(BaseHTTPRequestHandler):
@@ -307,7 +324,8 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
             try:
                 if url.path == "/healthz":
                     body = json.dumps(_health_json(
-                        auto, health_errors, _started_at)).encode()
+                        auto, health_errors, _started_at,
+                        sold_merge_diagnostics)).encode()
                     self._send(200, body, "application/json",
                                {"Cache-Control": "no-store"})
                 elif url.path in ("/", "/index.html"):
@@ -609,16 +627,20 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
 
 
 def start_webapp_thread(get_positions, demo=False, token="", allowed_id="",
-                        auto=None, get_wallet=None, health_errors=None):
+                        auto=None, get_wallet=None, health_errors=None,
+                        sold_merge_diagnostics=None):
     port = int(os.environ.get("PORT", "8080"))
     if get_wallet is None and demo:
         from mock_data import mock_wallet
         get_wallet = mock_wallet
+    if sold_merge_diagnostics is None:
+        from binance_client import pnl_diagnostics
+        sold_merge_diagnostics = pnl_diagnostics
     server = ThreadingHTTPServer(
-        ("0.0.0.0", port), make_handler(get_positions, demo, token,
-                                        allowed_id, auto=auto,
-                                        get_wallet=get_wallet,
-                                        health_errors=health_errors))
+        ("0.0.0.0", port), make_handler(
+            get_positions, demo, token, allowed_id, auto=auto,
+            get_wallet=get_wallet, health_errors=health_errors,
+            sold_merge_diagnostics=sold_merge_diagnostics))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"Mini App server listening on port {port} (demo={demo})")
     return server

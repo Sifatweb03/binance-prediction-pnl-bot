@@ -23,7 +23,8 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from binance_client import BinanceError, BinancePredictionClient
+from binance_client import (BinanceError, BinancePredictionClient,
+                            pnl_diagnostics)
 from mock_data import mock_positions
 from pnl import (DHAKA, RANGE_LABELS, aggregate, available_pairs,
                  day_summary, money, month_summary)
@@ -613,7 +614,8 @@ def main():
         start_webapp_thread(positions, demo=DEMO, token=TOKEN,
                             allowed_id=ALLOWED_ID, auto=AUTO,
                             get_wallet=_wallet,
-                            health_errors=_ERROR_ALERTER.recent_errors)
+                            health_errors=_ERROR_ALERTER.recent_errors,
+                            sold_merge_diagnostics=pnl_diagnostics)
     else:
         print("WEBAPP_URL not set — Mini App button hidden, "
               "buttons-only mode.")
