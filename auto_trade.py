@@ -92,6 +92,19 @@ ADVANCE_PAYOUT_RANGE = (1.00, 1.01)  # same-direction, current candle
 PAPER_START_BALANCE = 50.0
 DHAKA = timezone(timedelta(hours=6))
 
+# One-time approved ledger correction (Sifat 2026-12-18 16:25
+# Dhaka): the 16:10 BTC5M7 Up live round was booked WIN +1.29
+# although Binance showed Buy Failed and no entry filled (the
+# fill-verification fix deployed 16:24 prevents repeats). On
+# first load this exact round becomes UNFILLED pnl 0; exactly
+# one strict match is required, anything else changes nothing.
+LEDGER_CORRECTION_ID = "btc5m7-2026-12-18-1610-false-win"
+_LEDGER_CORRECTION_WINDOW_MS = (
+    int(datetime(2026, 12, 18, 16, 10, tzinfo=DHAKA).timestamp()
+        * 1000),
+    int(datetime(2026, 12, 18, 16, 20, tzinfo=DHAKA).timestamp()
+        * 1000))
+
 ERROR_ALERT_DEDUPE_SEC = 30 * 60  # max 1 alert per same error / 30 min
 
 
@@ -844,6 +857,11 @@ class AutoTrader:
         # state so a restart/deploy mid-round resumes checking
         # and never re-places blindly or books unverified PnL.
         self.pending_verify = {}
+        # Applied one-time ledger correction ids (healthz count
+        # only) + ids already processed, so a correction can
+        # never re-run or touch a later legitimate round.
+        self.ledger_corrections = []
+        self._ledger_corrections_done = set()
         self._load_state()
         self._thread = None
         self._stop_thread = threading.Event()
@@ -907,6 +925,14 @@ class AutoTrader:
             pin_id = s.get("daily_pinned_message_id")
             self.daily_pinned_message_id = (
                 int(pin_id) if str(pin_id or "").isdigit() else None)
+            self.ledger_corrections = [
+                str(x) for x in (s.get("ledger_corrections") or [])
+                if isinstance(x, str)]
+            self._ledger_corrections_done = {
+                str(x)
+                for x in (s.get("ledger_corrections_done") or [])
+                if isinstance(x, str)}
+            self._apply_ledger_correction()
             if s.get("defaults_version") != DEFAULTS_VERSION:
                 # One-time reset to Sifat's baked defaults (23:53
                 # screenshots): toggles, stakes, advance switches.
@@ -940,6 +966,79 @@ class AutoTrader:
         # stopped; Sifat presses Start again. (Safety, deliberate.)
         self.mode = "stopped"
 
+    @staticmethod
+    def _is_false_win_round(r):
+        """Strict identity of the one approved correction target:
+        live BTC5M7 Up WIN pnl ~+1.29 finished 2026-12-18
+        16:10-16:20 Dhaka, single step-1 fill stake ~$1 payout
+        ~2.29x when fills are present. Anything else: no match."""
+        if not isinstance(r, dict) or r.get("corrected_from"):
+            return False
+        if (r.get("pair") != "BTC5M7" or r.get("mode") != "live"
+                or str(r.get("direction") or "").upper() != "UP"
+                or r.get("result") != "WIN"):
+            return False
+        try:
+            if abs(float(r.get("pnl")) - 1.29) > 0.005:
+                return False
+            finished = int(r.get("finished_ms") or 0)
+        except (TypeError, ValueError):
+            return False
+        lo, hi = _LEDGER_CORRECTION_WINDOW_MS
+        if not lo <= finished < hi:
+            return False
+        fills = r.get("fills")
+        if fills:
+            if not isinstance(fills, list) or len(fills) != 1:
+                return False
+            fill = fills[0]
+            if not isinstance(fill, dict):
+                return False
+            if fill.get("step") not in (None, 1):
+                return False
+            try:
+                if abs(float(fill.get("stake")) - 1.0) > 0.005:
+                    return False
+                if fill.get("payout") is not None and abs(
+                        float(fill["payout"]) - 2.29) > 0.005:
+                    return False
+            except (TypeError, ValueError):
+                return False
+        return True
+
+    def _apply_ledger_correction(self):
+        """One-time, idempotent: correct the single false WIN to
+        UNFILLED pnl 0. Zero/multiple matches change nothing and
+        leave a sanitized /healthz note. Marked done in state
+        either way so it never re-runs."""
+        if LEDGER_CORRECTION_ID in self._ledger_corrections_done:
+            return
+        matches = [r for r in self.rounds
+                   if self._is_false_win_round(r)]
+        self._ledger_corrections_done.add(LEDGER_CORRECTION_ID)
+        if len(matches) != 1:
+            self.error_alerter.alert(
+                f"ledger correction {LEDGER_CORRECTION_ID}: "
+                f"{len(matches)} matches, no change")
+            self._save_state()
+            return
+        r = matches[0]
+        r["corrected_from"] = {
+            "correction_id": LEDGER_CORRECTION_ID,
+            "result": r.get("result"), "pnl": r.get("pnl"),
+            "reason": r.get("reason", ""),
+            "fills": r.get("fills") or []}
+        r["result"] = "UNFILLED"
+        r["pnl"] = 0.0
+        r["reason"] = "order failed (fill not verified; corrected)"
+        # No fill ever happened: clearing fills keeps Bot card
+        # staked/count and History bot-matching honest too. The
+        # original fill stays in corrected_from for audit.
+        r["fills"] = []
+        if LEDGER_CORRECTION_ID not in self.ledger_corrections:
+            self.ledger_corrections.append(LEDGER_CORRECTION_ID)
+        self._save_state()
+
     def _save_state(self):
         try:
             parent = os.path.dirname(self.state_file)
@@ -965,7 +1064,13 @@ class AutoTrader:
                                self.monthly_report_last_sent,
                            "daily_pinned_message_id":
                                self.daily_pinned_message_id,
-                           "pending_verify": self.pending_verify}, f)
+                           "pending_verify": self.pending_verify,
+                           "ledger_corrections":
+                               self.ledger_corrections,
+                           "ledger_corrections_done":
+                               sorted(
+                                   self._ledger_corrections_done)},
+                          f)
             os.replace(tmp, self.state_file)
         except OSError as e:
             print("auto state save failed:", e)
@@ -2269,6 +2374,7 @@ class AutoTrader:
                      "age_sec": int(now - (r.get("placed_ms")
                                            or 0) / 1000)}
                     for r in self.pending_verify.values()],
+                "ledger_corrections": len(self.ledger_corrections),
                 "past_markets": self._past_health(),
                 "state_file": self.state_file,
                 "state_persistent": bool(

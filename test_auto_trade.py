@@ -4001,3 +4001,104 @@ class VerifyMatchingTest(unittest.TestCase):
         c = self._client([])
         v = c.verify_order_fill(self._pending(place_status="FAILED"))
         self.assertEqual(v["state"], "failed")
+
+
+class LedgerCorrectionTest(unittest.TestCase):
+    """Approved one-time correction (Sifat 2026-12-18 16:25):
+    false BTC5M7 WIN +1.29 (Buy Failed, no fill) -> UNFILLED 0."""
+
+    FINISHED = 1_797_588_900_000  # 2026-12-18 16:15 Dhaka
+
+    def _round(self, **over):
+        r = {"id": "r-target", "pair": "BTC5M7", "direction": "UP",
+             "mode": "live", "result": "WIN", "reason": "",
+             "advance": False, "advance_flip": False,
+             "last_payout": 2.29, "pnl": 1.29,
+             "fills": [{"step": 1, "stake": 1.0, "payout": 2.29,
+                        "simulated": False,
+                        "source": "binance-live"}],
+             "started_ms": self.FINISHED - 300_000,
+             "finished_ms": self.FINISHED}
+        r.update(over)
+        return r
+
+    def _trader(self, rounds):
+        fd, path = tempfile.mkstemp(suffix=".json")
+        os.close(fd)
+        with open(path, "w") as f:
+            json.dump({"defaults_version": 2, "rounds": rounds,
+                       "paper_balance": 50.0}, f)
+        return AutoTrader(state_file=path, notify=lambda t: None)
+
+    def test_exact_match_corrected_once_and_idempotent(self):
+        other = self._round(id="r-other", pair="ETH", pnl=1.04,
+                            fills=[{"step": 1, "stake": 1.0,
+                                    "payout": 2.04}])
+        t = self._trader([other, self._round()])
+        r = t.rounds[1]
+        self.assertEqual(r["result"], "UNFILLED")
+        self.assertEqual(r["pnl"], 0.0)
+        self.assertEqual(r["fills"], [])
+        self.assertIn("corrected", r["reason"])
+        self.assertEqual(r["corrected_from"]["result"], "WIN")
+        self.assertEqual(r["corrected_from"]["pnl"], 1.29)
+        self.assertEqual(len(t.rounds), 2)  # not deleted
+        self.assertEqual(t.rounds[0]["pnl"], 1.04)  # untouched
+        self.assertEqual(t.health()["ledger_corrections"], 1)
+        # Aggregates: PnL drops by 1.29, win count drops by 1.
+        bp = t.bot_pnl("live")
+        self.assertEqual(bp["windows"]["all"], 1.04)
+        self.assertEqual(bp["wins"], 1)
+        self.assertEqual(bp["per_pair"]["BTC5M7"]["wins"], 0)
+        self.assertEqual(bp["per_pair"]["BTC5M7"]["pnl"], 0.0)
+        card = t.bot_card_summary("all", "live")
+        self.assertEqual(float(card["total"]), 1.04)
+        self.assertEqual(float(card["cost"]), 1.0)  # target unstaked
+        self.assertEqual(card["wins"], 1)
+        self.assertEqual(card["count"], 1)
+        # Second load: no re-run, no double correction.
+        t2 = AutoTrader(state_file=t.state_file,
+                        notify=lambda x: None)
+        self.assertEqual(t2.rounds[1]["result"], "UNFILLED")
+        self.assertEqual(t2.rounds[1]["pnl"], 0.0)
+        self.assertEqual(t2.health()["ledger_corrections"], 1)
+        self.assertEqual(t2.bot_pnl("live")["windows"]["all"], 1.04)
+
+    def test_near_miss_rounds_untouched(self):
+        variants = [
+            self._round(id="a", pnl=1.30),
+            self._round(id="b", finished_ms=self.FINISHED + 600_000),
+            self._round(id="c", pair="ETH5M7"),
+            self._round(id="d", result="STOP", pnl=-3.0),
+            self._round(id="e", direction="DOWN"),
+            self._round(id="f", mode="paper"),
+            self._round(id="g", fills=[{"step": 1, "stake": 2.0,
+                                        "payout": 2.29}]),
+            self._round(id="h", fills=[{"step": 1, "stake": 1.0,
+                                        "payout": 2.46}]),
+        ]
+        for v in variants:
+            t = self._trader([v])
+            self.assertEqual(t.rounds[0]["result"], v["result"], v)
+            self.assertEqual(t.rounds[0]["pnl"], v["pnl"], v)
+            self.assertNotIn("corrected_from", t.rounds[0])
+            self.assertEqual(t.health()["ledger_corrections"], 0)
+            errs = [e["error"]
+                    for e in t.health()["last_errors"]]
+            self.assertTrue(any("0 matches" in e for e in errs))
+
+    def test_multiple_matches_change_nothing(self):
+        t = self._trader([self._round(id="one"),
+                          self._round(id="two")])
+        for r in t.rounds:
+            self.assertEqual(r["result"], "WIN")
+            self.assertEqual(r["pnl"], 1.29)
+            self.assertNotIn("corrected_from", r)
+        self.assertEqual(t.health()["ledger_corrections"], 0)
+        errs = [e["error"] for e in t.health()["last_errors"]]
+        self.assertTrue(any("2 matches" in e for e in errs))
+        # Marked done: a later load does not retry the correction.
+        t2 = AutoTrader(state_file=t.state_file,
+                        notify=lambda x: None)
+        self.assertEqual(t2.rounds[0]["result"], "WIN")
+        self.assertEqual(t2.health()["ledger_corrections"], 0)
