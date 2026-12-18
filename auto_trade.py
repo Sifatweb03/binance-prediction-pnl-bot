@@ -1065,7 +1065,14 @@ class AutoTrader:
         if not self.live_client_factory:
             return candles
         try:
-            past = self._client().past_candles(cfg, now_ms)
+            key = (cfg["asset"], cfg["tf_sec"])
+            cache = getattr(self, "_past_tick_cache", None)
+            if cache is not None and key in cache:
+                past = cache[key]
+            else:
+                past = self._client().past_candles(cfg, now_ms)
+                if cache is not None:
+                    cache[key] = past
         except Exception as e:
             self._set_error(f"past markets {pair}: {e}")
             return candles
@@ -1119,7 +1126,11 @@ class AutoTrader:
             self.last_tick_at = now_ms / 1000.0
             if candles_by_pair is None:
                 self._prefetch_feeds()
+            self._past_tick_cache = {}
             for pair, cfg in PAIRS.items():
+                if candles_by_pair is None and not self.demo \
+                        and not self.pairs_on.get(pair):
+                    continue  # OFF pairs: no feed/past/API work
                 if candles_by_pair is not None:
                     candles = candles_by_pair.get(pair, [])
                 elif self.demo:

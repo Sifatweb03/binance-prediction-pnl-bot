@@ -75,7 +75,7 @@ class BinancePredictionClient:
         ).hexdigest()
         url = f"{BASE_URL}{path}?{query}&signature={signature}"
         resp = requests.get(
-            url, headers={"X-MBX-APIKEY": self.api_key}, timeout=20
+            url, headers={"X-MBX-APIKEY": self.api_key}, timeout=6
         )
         try:
             data = resp.json()
@@ -209,7 +209,7 @@ def _signed_request(self, method, path, params=None):
     url = f"{BASE_URL}{path}?{query}&signature={signature}"
     resp = requests.request(method, url,
                             headers={"X-MBX-APIKEY": self.api_key},
-                            timeout=20)
+                            timeout=6)
     try:
         data = resp.json()
     except ValueError:
@@ -282,98 +282,64 @@ def _topics_from(data):
 
 
 def _market_topics(self, asset=None, deep=False):
-    """Topics from keyword search + category lists, deduped, cached
-    8s per asset (entry retries every 10s; do not hammer the API).
-    Any single source failing is ignored if another succeeds.
-    deep=True (advance fresh re-search): paginate the full list
-    (25 pages/sort) until the next-candle topic is found; the
-    shallow path stops at 3 pages/sort since CREATED_TIME DESC /
-    END_DATE ASC put current+next topics first."""
+    """Topics via PARALLEL search+list, cached 20s per asset.
+
+    Old sequential version made 35+ signed calls per refresh
+    (5 keywords x pages + 2 sorts x 5 categories x pages, 20s
+    timeout each) -> tick 46s live 2026-12-18, advance window
+    missed. Now: 1 page per keyword + list pages for the two
+    relevant categories only, all fetched concurrently (8
+    workers, 6s timeout). deep=True paginates 12 pages/sort/
+    category in parallel to find a buried next-candle topic.
+    """
     cache = getattr(self, "_topics_cache", None)
     if cache is None:
         cache = self._topics_cache = {}
     now = time.time()
     hit = cache.get(asset)
-    if hit and now - hit[0] < 8 and (hit[2] or not deep):
+    if hit and now - hit[0] < 20 and (hit[2] or not deep):
         return hit[1]
-    topics, seen, errors = [], set(), []
-
-    def add(batch):
-        for t in batch:
-            if not isinstance(t, dict):
-                continue
-            key = str(t.get("marketTopicId") or t.get("id")
-                      or t.get("title") or t.get("marketTopicTitle")
-                      or id(t))
-            if key not in seen:
-                seen.add(key)
-                topics.append(t)
-
-    # Keyword search: documented param is `query`, limit max 50.
-    # (The old code sent `keyword` first and broke on any success,
-    # so a silently-ignored param returned too few topics.)
-    # Paginate each keyword until a short page / no new topics.
+    jobs = []
     for kw in _SEARCH_KEYWORDS.get(asset, ()):
-        offset = 0
-        for _ in range(4):
-            before = len(topics)
-            try:
-                data = self._signed_get(
-                    "/sapi/v1/w3w/wallet/prediction/market/search",
-                    {"query": kw, "offset": offset, "limit": 50})
-            except Exception as e:
-                errors.append(f"search {kw}: {e}")
-                break
-            batch = _topics_from(data)
-            add(batch)
-            offset += len(batch)
-            if len(batch) < 50 or len(topics) == before:
-                break
-            if isinstance(data, dict) and data.get("hasMore") is False:
-                break
-    # Market list: newest-first + soonest-ending, paginated well
-    # past the old 5-page RECOMMENDED cap (total topics >2k, the
-    # next-candle topic sat beyond it). Stop on short page,
-    # hasMore=false, offset>=total, or a page with nothing new.
+        jobs.append(("/sapi/v1/w3w/wallet/prediction/market/search",
+                     {"query": kw, "offset": 0, "limit": 50}))
+    cats = (None, "stocks") if asset == "NVDA" else (None, "crypto")
+    pages = 12 if deep else 2
     for sort_by, order_by in _LIST_SORTS:
-        for cat in _LIST_CATEGORIES:
-            # Full pagination only for the unfiltered + crypto
-            # lists; other categories are a NVDA safety net.
-            max_pages = (25 if deep else 3) \
-                if cat in (None, "crypto") else 3
-            offset = 0
-            for _ in range(max_pages):
-                params = {"offset": offset, "limit": 100,
+        for cat in cats:
+            for page in range(pages):
+                params = {"offset": page * 100, "limit": 100,
                           "sortBy": sort_by, "orderBy": order_by}
                 if cat:
                     params["l1Category"] = cat
-                try:
-                    data = self._signed_get(
-                        "/sapi/v1/w3w/wallet/prediction/market/list",
-                        params)
-                except Exception as e:
-                    errors.append(f"list {cat} {sort_by}: {e}")
-                    break
-                batch = _topics_from(data)
-                before = len(topics)
-                add(batch)
-                offset += len(batch)
-                if not batch or len(batch) < 100:
-                    break
-                if len(topics) == before:
-                    break  # server ignoring offset; do not loop
-                if isinstance(data, dict):
-                    if data.get("hasMore") is False:
-                        break
-                    total = data.get("total")
-                    if total is not None and offset >= int(total):
-                        break
+                jobs.append(
+                    ("/sapi/v1/w3w/wallet/prediction/market/list",
+                     params))
+    topics, seen, errors = [], set(), []
+    from concurrent.futures import ThreadPoolExecutor
+    def fetch(job):
+        try:
+            return _topics_from(self._signed_get(job[0], job[1])), None
+        except Exception as e:
+            return [], str(e)
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        for batch, err in ex.map(fetch, jobs):
+            if err:
+                errors.append(err)
+            for t in batch:
+                if not isinstance(t, dict):
+                    continue
+                key = str(t.get("marketTopicId") or t.get("id")
+                          or t.get("title")
+                          or t.get("marketTopicTitle") or id(t))
+                if key not in seen:
+                    seen.add(key)
+                    topics.append(t)
     if not topics and errors:
         raise BinanceError("market list/search failed: "
                            + "; ".join(errors)[:200])
     cache[asset] = (now, topics, deep)
     return topics
-
 
 def _iter_markets(topic):
     markets = topic.get("markets") if isinstance(topic, dict) else None
@@ -1197,7 +1163,7 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
             # fall through to full search / fresh re-search
     last_sanity = ""
     rejected_tokens = set()
-    for attempt in range(3):
+    for attempt in range(2):
         if attempt:
             cache = getattr(self, "_topics_cache", None)
             if cache is not None:
@@ -1244,7 +1210,7 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
                                         "window")},
                 "candidates": dbg.get("candidates", [])}
             print(f"market mapping {pair_key} {direction}: {why}")
-            if attempt < 2 and (last_sanity or fresh_retry):
+            if attempt < 1 and (last_sanity or fresh_retry):
                 # Next-candle market may list late (advance entry
                 # 2026-12-18 00:59 ETH: window 0 of 4 open); one
                 # fresh re-search bypassing the topics cache.

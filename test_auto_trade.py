@@ -3055,7 +3055,7 @@ class AdvanceMarketSearchPaginationTest(unittest.TestCase):
         topics = c._market_topics("ETH", deep=True)
         self.assertEqual(len(topics), 100)
         lists = [q for p, q in c.calls if "list" in p]
-        self.assertLess(len(lists), 30)  # no infinite loop
+        self.assertLessEqual(len(lists), 48)  # bounded parallel pages
 
 
 class PersistentStateTest(unittest.TestCase):
