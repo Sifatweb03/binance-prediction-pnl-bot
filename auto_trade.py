@@ -1260,6 +1260,8 @@ class AutoTrader:
         return {"tracked": len(state.get("tracked", {})),
                 "settled": len(state.get("settled", {})),
                 "last_reason": getattr(client, "last_past_reason",
+                                       None),
+                "detail_keys": getattr(client, "last_detail_keys",
                                        None)}
 
     def _fetch_current(self, pair, cfg):

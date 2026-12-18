@@ -857,9 +857,11 @@ def _detail_rows(self, topic_id):
         "/sapi/v1/w3w/wallet/prediction/market/detail",
         {"marketTopicId": topic_id})
     if isinstance(data, dict) and isinstance(data.get("markets"), list):
+        self.last_detail_keys = _detail_keys([data])
         return [data]
     rows = _topics_from(data)
     if rows:
+        self.last_detail_keys = _detail_keys(rows)
         return rows
     if isinstance(data, dict) and data:
         return [data]
@@ -872,6 +874,106 @@ def _detail_markets(self, topic):
         if isinstance(row, dict):
             out.extend(m for _, m in _iter_markets(row))
     return out
+
+
+# --- Next-candle topic from current detail timeline ---
+# Binance app shows next time tabs beside current; detail docs
+# carry timeline[] + variantData. List/search snapshot only had
+# current markets (seen 4, 2026-12-18 12:44 ETH advance), so the
+# next topic must come from current topic detail. Extract only
+# explicit topic ids whose structured window == next candle,
+# then fetch that topic detail and verify asset/window/status
+# before remembering token. No id guessing.
+def _detail_keys(rows):
+    def keys(d):
+        return sorted(str(k)[:40] for k in d)[:40] if isinstance(d, dict) else []
+    out={"top":[],"timeline":[],"variantData":[],"markets":[]}
+    for row in rows or []:
+        if not isinstance(row,dict): continue
+        out["top"]=sorted(set(out["top"])|set(keys(row)))
+        for it in row.get("timeline") or []:
+            out["timeline"]=sorted(set(out["timeline"])|set(keys(it)))
+        vd=row.get("variantData") or row.get("variant_data")
+        if isinstance(vd,dict):
+            out["variantData"]=sorted(set(out["variantData"])|set(keys(vd)))
+        for m in row.get("markets") or []:
+            out["markets"]=sorted(set(out["markets"])|set(keys(m)))
+    return out
+
+
+def _walk_dicts(obj, depth=0):
+    if depth>6: return
+    if isinstance(obj,dict):
+        yield obj
+        for v in obj.values():
+            yield from _walk_dicts(v,depth+1)
+    elif isinstance(obj,list):
+        for v in obj:
+            yield from _walk_dicts(v,depth+1)
+
+
+def timeline_topic_ids(rows, cfg, start_ms):
+    """Explicit topic ids in detail timeline/variant/related
+    whose structured window is exactly the candle at start_ms."""
+    end_ms=start_ms+cfg["tf_sec"]*1000
+    found=[]
+    for row in rows or []:
+        if not isinstance(row,dict): continue
+        pools=[]
+        for key in ("timeline","variantData","variant_data",
+                    "relatedMarkets","related","series","variants",
+                    "nextMarkets","markets"):
+            if row.get(key) is not None:
+                pools.append(row[key])
+        for pool in pools:
+            for d in _walk_dicts(pool):
+                tid=_topic_id(d)
+                if not tid: continue
+                st,en=_structured_window(d,{})
+                if en is not None and abs(en-end_ms)<=10_000 and \
+                        (st is None or abs(st-start_ms)<=60_000):
+                    if tid not in found: found.append(tid)
+    return found
+
+
+def discover_next_from_detail(self, cfg, start_ms):
+    """Remember next-candle market via current topic detail.
+
+    Returns True if tracked. Current topic must already be
+    tracked (discovery/quote remembered it)."""
+    state=_past_state(self)
+    key=(cfg["asset"],cfg["tf_sec"],int(start_ms))
+    if key in state["tracked"]:
+        return True
+    cur_key=(cfg["asset"],cfg["tf_sec"],
+             int(start_ms)-cfg["tf_sec"]*1000)
+    cur=state["tracked"].get(cur_key)
+    if not cur:
+        return False
+    try:
+        rows=_detail_rows(self,cur["topic_id"])
+    except Exception as e:
+        self.last_past_reason=f"detail-next {cfg['asset']}: {e}"[:160]
+        return False
+    self.last_detail_keys=_detail_keys(rows)
+    for tid in timeline_topic_ids(rows,cfg,start_ms):
+        if tid==cur["topic_id"]: continue
+        try:
+            nrows=_detail_rows(self,tid)
+        except Exception:
+            continue
+        self.last_detail_keys=_detail_keys(nrows)
+        cands,_dbg=find_market_candidates(
+            nrows,cfg,"UP",start_ms+cfg["tf_sec"]*1000)
+        ids={_topic_id(t) for t,_m,_tok in cands}
+        if len(cands)==1 and ids=={tid}:
+            t,m,_tok=cands[0]
+            _remember_market(self,cfg,t,start_ms,market=m)
+            if key in state["tracked"]:
+                self.last_past_reason=(
+                    f"next market via detail timeline {cfg['asset']}")
+                return True
+    return False
 
 
 # --- Quote sanity (96.00x bug, Sifat 2026-12-17 23:25) ---
@@ -1210,6 +1312,33 @@ def quote_for(self, pair_key, direction, stake_usdt, candle_end_ms,
                                         "window")},
                 "candidates": dbg.get("candidates", [])}
             print(f"market mapping {pair_key} {direction}: {why}")
+            if fresh_retry:
+                try:
+                    if discover_next_from_detail(
+                            self, cfg,
+                            candle_end_ms - cfg["tf_sec"] * 1000):
+                        tok, rec = _cached_candidate_token(
+                            self, cfg, direction, candle_end_ms)
+                        if tok:
+                            data = self._signed_request(
+                                "POST",
+                                "/sapi/v1/w3w/wallet/prediction/trade/get-quote",
+                                {"walletAddress": wallet["walletAddress"],
+                                 "tokenId": tok, "side": "BUY",
+                                 "orderType": "MARKET",
+                                 "amountIn": str(int(round(stake_usdt * _WEI))),
+                                 "slippageBps": 100, "chainId": "56"})
+                            q = parse_quote(data, stake_usdt,
+                                            allow_low_payout=allow_low_payout)
+                            q.update({"token_id": tok,
+                                      "market_title": rec.get("title", ""),
+                                      "window_start_ms": candle_end_ms - cfg["tf_sec"] * 1000,
+                                      "window_end_ms": candle_end_ms,
+                                      "wallet": wallet, "raw": data,
+                                      "via_detail_timeline": True})
+                            return q
+                except Exception as e:
+                    print(f"detail-next quote {pair_key}: {e}")
             if attempt < 1 and (last_sanity or fresh_retry):
                 # Next-candle market may list late (advance entry
                 # 2026-12-18 00:59 ETH: window 0 of 4 open); one
@@ -1648,6 +1777,12 @@ def past_candles(self, cfg, now_ms):
         if len(candidates) == 1 and len(topic_ids) == 1:
             t, m, _tok = candidates[0]
             _remember_market(self, cfg, t, start, market=m)
+        elif start > current_start and start - now_ms <= 180_000:
+            # Next absent from list/search: current detail timeline
+            try:
+                discover_next_from_detail(self, cfg, start)
+            except Exception as e:
+                self.last_past_reason = f"detail-next: {e}"[:160]
     # Fetch detail for tracked candles that have closed.
     due = [(key, rec) for key, rec in list(state["tracked"].items())
            if key[0] == asset and key[1] == tf_sec

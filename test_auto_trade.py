@@ -2683,7 +2683,7 @@ class PastDetailFeedTest(unittest.TestCase):
         from auto_trade import PAIRS
         c = self._client([self._detail(winner="Down")])
         # Before close: discovery remembers topic, no detail yet.
-        out = c.past_candles(PAIRS["ETH"], self.END - 60_000)
+        out = c.past_candles(PAIRS["ETH"], self.END - 300_000)
         self.assertEqual(out, [])
         self.assertEqual(c._detail_calls, [])
         state = c._past_markets_state
@@ -2705,7 +2705,7 @@ class PastDetailFeedTest(unittest.TestCase):
         from auto_trade import PAIRS
         c = self._client([self._detail(winner=None, status="OPEN"),
                           self._detail(winner="Up")])
-        c.past_candles(PAIRS["ETH"], self.END - 60_000)
+        c.past_candles(PAIRS["ETH"], self.END - 300_000)
         out = c.past_candles(PAIRS["ETH"], self.END + 5_000)
         self.assertEqual(out, [])  # not resolved yet: spot fallback
         self.assertEqual(len(c._detail_calls), 1)
@@ -3091,3 +3091,48 @@ class PersistentStateTest(unittest.TestCase):
         self.assertEqual(h["state_file"], t.state_file)
         self.assertIn("state_persistent", h)
         t.stop()
+
+
+class DetailTimelineNextTest(unittest.TestCase):
+    def test_next_topic_from_current_detail_timeline(self):
+        from auto_trade import PAIRS
+        from binance_client import (BinancePredictionClient,
+                                    _past_state, _remember_market,
+                                    timeline_topic_ids)
+        cfg = PAIRS["ETH"]
+        start = 1797571800000
+        cur = {"marketTopicId": "cur", "symbol": "ETHUSDT",
+               "markets": [{"marketId": "m1", "tradingStatus": "OPEN",
+                            "symbol": "ETHUSDT",
+                            "startTime": start - 900000,
+                            "endTime": start,
+                            "outcomes": [{"name": "Up", "tokenId": "cu"},
+                                         {"name": "Down", "tokenId": "cd"}]}]}
+        nxt_detail = {"marketTopicId": "nxt", "symbol": "ETHUSDT",
+                      "title": "Ethereum Up or Down",
+                      "markets": [{"marketId": "m2",
+                                   "tradingStatus": "OPEN",
+                                   "symbol": "ETHUSDT",
+                                   "startTime": start,
+                                   "endTime": start + 900000,
+                                   "outcomes": [
+                                       {"name": "Up", "tokenId": "nu"},
+                                       {"name": "Down", "tokenId": "nd"}]}]}
+        cur_detail = dict(cur, timeline=[
+            {"marketTopicId": "cur", "startDate": start - 900000,
+             "endDate": start},
+            {"marketTopicId": "nxt", "startDate": start,
+             "endDate": start + 900000}])
+        self.assertEqual(timeline_topic_ids([cur_detail], cfg, start),
+                         ["nxt"])
+        c = BinancePredictionClient.__new__(BinancePredictionClient)
+        _remember_market(c, cfg, cur, start - 900000,
+                         market=cur["markets"][0])
+        c._signed_get = lambda path, params=None: (
+            cur_detail if params["marketTopicId"] == "cur"
+            else nxt_detail)
+        from binance_client import discover_next_from_detail
+        self.assertTrue(discover_next_from_detail(c, cfg, start))
+        rec = _past_state(c)["tracked"][("ETH", 900, start)]
+        self.assertEqual(rec["tokens"], {"UP": "nu", "DOWN": "nd"})
+        self.assertIn("timeline", c.last_detail_keys)
