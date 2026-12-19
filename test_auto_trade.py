@@ -1433,8 +1433,9 @@ class _AdvanceQuoteClient:
 
 
 class AdvanceEntryTest(unittest.TestCase):
-    """Advance entry payout rule (Sifat 2026-12-17): same-direction
-    payout 1.00x-1.01x counts current candle as the Nth."""
+    """Advance entry payout rule (Sifat 2026-12-17, bound
+    1.01x -> 1.04x 2026-12-19): same-direction payout
+    1.00x-1.04x counts current candle as the Nth."""
 
     def setUp(self):
         os.environ["PAPER_USE_QUOTES"] = "1"
@@ -1471,16 +1472,17 @@ class AdvanceEntryTest(unittest.TestCase):
         return closed
 
     def test_signal_detection_payout_rule_both_directions(self):
-        # Green run (N=2): current Up payout 1.00-1.01 -> advance DOWN.
+        # Green run (N=2): current Up payout 1.00-1.04 -> advance DOWN.
         m = PairMachine("BTC15")
         m.on_closed_candle(0, "green")
         cur = {"start_ms": TF, "open_px": 100.0, "close_px": 100.05}
-        for payout in (1.00, 1.005, 1.01):
+        for payout in (1.00, 1.005, 1.01, 1.02, 1.04):
             self.assertEqual(
                 advance_signal("BTC15", m, cur, 2 * TF - 30_000,
                                payout), "DOWN", payout)
-        # >1.01x: not ~99% certain, no advance (weak or strong move).
-        for payout in (1.02, 1.10, 1.50, None):
+        # >1.04x: not certain enough, no advance (weak/strong move).
+        # Boundary: 1.04 passes (above), 1.05 fails.
+        for payout in (1.05, 1.10, 1.50, None):
             self.assertIsNone(
                 advance_signal("BTC15", m, cur, 2 * TF - 30_000,
                                payout), payout)
@@ -1493,15 +1495,15 @@ class AdvanceEntryTest(unittest.TestCase):
         opp = {"start_ms": TF, "open_px": 100.0, "close_px": 99.95}
         self.assertIsNone(
             advance_signal("BTC15", m, opp, 2 * TF - 30_000, 1.01))
-        # Red run: current Down payout 1.00-1.01 -> advance UP.
+        # Red run: current Down payout 1.00-1.04 -> advance UP.
         m2 = PairMachine("BTC15")
         m2.on_closed_candle(0, "red")
         cur_r = {"start_ms": TF, "open_px": 100.0, "close_px": 99.95}
         self.assertEqual(
-            advance_signal("BTC15", m2, cur_r, 2 * TF - 30_000, 1.01),
+            advance_signal("BTC15", m2, cur_r, 2 * TF - 30_000, 1.04),
             "UP")
         self.assertIsNone(
-            advance_signal("BTC15", m2, cur_r, 2 * TF - 30_000, 1.02))
+            advance_signal("BTC15", m2, cur_r, 2 * TF - 30_000, 1.05))
 
     def test_defaults_and_toggle_persist(self):
         t = make_trader(demo=True)
@@ -1612,8 +1614,9 @@ class AdvanceEntryTest(unittest.TestCase):
         self.assertTrue(t.active["BTC"]["advance"])
         t.stop()
 
-    def test_same_payout_above_101_no_advance(self):
-        t = self.make_advance_trader(same_payout=1.02)
+    def test_same_payout_above_104_no_advance(self):
+        # 1.04 passes (signal test); 1.05 is outside certainty.
+        t = self.make_advance_trader(same_payout=1.05)
         entry = self.find_entry("BTC15", TF, lambda p: True)
         self.drive_advance(t, entry)
         self.assertNotIn("BTC15", t.active)
@@ -1645,12 +1648,12 @@ class AdvanceEntryTest(unittest.TestCase):
         self.assertEqual(h["advance_by_pair"]["BTC15"]["decision"],
                          "fired")
         t.stop()
-        # Payout >1.01: decision + certainty logged, no advance.
+        # Payout >1.04: decision + certainty logged, no advance.
         t2 = self.make_advance_trader(same_payout=1.05)
         self.drive_advance(t2, entry)
         h2 = t2.health()
         self.assertEqual(h2["last_advance"]["decision"],
-                         "payout_outside_1_00_1_01")
+                         "payout_outside_1_00_1_04")
         self.assertAlmostEqual(
             h2["last_advance"]["certainty_payout"], 1.05, places=3)
         self.assertNotIn("BTC15", t2.active)
@@ -1674,7 +1677,8 @@ class AdvanceEntryTest(unittest.TestCase):
 class Step2AdvanceTest(unittest.TestCase):
     """Step 2 advance (Sifat 2026-12-18 20:54): step 1 certainly
     losing in last 60s (5m 30s) -> step 2 placed early on next
-    candle at >=1.88x. All timeframes, same toggles."""
+    candle; certainty 1.00x-1.06x, payout >=1.80x (2026-12-19).
+    All timeframes, same toggles."""
 
     def setUp(self):
         os.environ["PAPER_USE_QUOTES"] = "1"
@@ -1771,14 +1775,19 @@ class Step2AdvanceTest(unittest.TestCase):
             self.assertEqual(t.health()["last_advance"]["step"], 2)
             t.stop()
 
-    def test_no_certainty_no_fire_normal_step2(self):
-        t, base = self.make_step2_trader(certainty=1.05)
+    def test_certainty_106_fires_107_no_fire(self):
+        # Step-2 certainty boundary: 1.06 passes, 1.07 fails.
+        t, base = self.make_step2_trader(certainty=1.06)
+        self.tick_losing(t, "BTC15", base, TF)
+        self.assertTrue(t.active["BTC15"].get("step2_advance"))
+        t.stop()
+        t, base = self.make_step2_trader(certainty=1.07)
         self.tick_losing(t, "BTC15", base, TF)
         rnd = t.active["BTC15"]
         self.assertFalse(rnd.get("step2_advance"))
         self.assertEqual(
             t.health()["last_advance"]["decision"],
-            "payout_outside_1_00_1_01")
+            "payout_outside_1_00_1_06")
         # Step 1 loses: normal step 2 entry fills (not advance).
         t.tick(base + TF + 120_000,
                candles_by_pair={"BTC15": [candle(base, "green")]})
@@ -1789,9 +1798,9 @@ class Step2AdvanceTest(unittest.TestCase):
         t.stop()
 
     def test_low_next_payout_skips_normal_fallback(self):
-        # Sifat 2026-12-19: step-2 advance floor 1.85x, so the
-        # skip case is now 1.84x.
-        t, base = self.make_step2_trader(next_payout=1.84)
+        # Sifat 2026-12-19: step-2 advance floor 1.80x, so the
+        # skip case is now 1.79x.
+        t, base = self.make_step2_trader(next_payout=1.79)
         self.tick_losing(t, "BTC15", base, TF)
         rnd = t.active["BTC15"]
         self.assertFalse(rnd.get("step2_advance"))
@@ -1799,8 +1808,8 @@ class Step2AdvanceTest(unittest.TestCase):
         self.assertEqual(h["last_advance"]["decision"],
                          "entry_skipped")
         self.assertAlmostEqual(h["last_advance"]["next_payout"],
-                               1.84)
-        # Normal step 2 fallback tries, but 1.84x is also below
+                               1.79)
+        # Normal step 2 fallback tries, but 1.79x is also below
         # the normal 1.85x band: no fill booked.
         t.tick(base + TF + 120_000,
                candles_by_pair={"BTC15": [candle(base, "green")]})
@@ -1808,9 +1817,10 @@ class Step2AdvanceTest(unittest.TestCase):
         self.assertEqual(len(rnd["fills"]), 1)
         t.stop()
 
-    def test_fires_at_185_step2_floor(self):
-        # Sifat 2026-12-19: step-2 advance >= 1.85x (was 1.88x).
-        for payout in (1.85, 1.86, 1.87):
+    def test_fires_at_180_step2_floor(self):
+        # Sifat 2026-12-19: step-2 advance >= 1.80x (was 1.85x);
+        # 1.80/1.82 are below the normal 1.85x band yet advance.
+        for payout in (1.80, 1.82, 1.85):
             t, base = self.make_step2_trader(next_payout=payout)
             self.tick_losing(t, "BTC15", base, TF)
             rnd = t.active["BTC15"]
@@ -2221,7 +2231,7 @@ class CertaintyPayoutTest(unittest.TestCase):
         # price (even a confirming 99.5%) is not consulted.
         self.assertEqual(cert["source"], "no-liquidity")
         self.assertIsNone(cert["price"])
-        self.assertTrue(1.00 <= cert["payout"] <= 1.01)
+        self.assertTrue(1.00 <= cert["payout"] <= 1.04)
 
     def test_no_liquidity_itself_is_certainty(self):
         # Sifat rule: -9000 on every quote + no price anywhere ->
@@ -2239,7 +2249,7 @@ class CertaintyPayoutTest(unittest.TestCase):
         cert = c.certainty_payout("ETH", "UP", 1, self.END,
                                   now_ms=self.END - 30_000)
         self.assertEqual(cert["source"], "no-liquidity")
-        self.assertTrue(1.00 <= cert["payout"] <= 1.01)
+        self.assertTrue(1.00 <= cert["payout"] <= 1.04)
         self.assertIsNone(cert["price"])
 
     def test_liquidity_beats_contradicting_price(self):
@@ -2255,7 +2265,7 @@ class CertaintyPayoutTest(unittest.TestCase):
         cert = c.certainty_payout("ETH", "UP", 1, self.END,
                                   now_ms=self.END - 30_000)
         self.assertEqual(cert["source"], "no-liquidity")
-        self.assertTrue(1.00 <= cert["payout"] <= 1.01)
+        self.assertTrue(1.00 <= cert["payout"] <= 1.04)
 
     def test_market_price_last_when_no_liquidity_signal(self):
         # Quotes fail WITHOUT -9000: only then market price.
@@ -5021,7 +5031,7 @@ class SoldMergeGrouping20261218Test(unittest.TestCase):
 class Dec19BatchTest(unittest.TestCase):
     """Sifat 2026-12-19 batch: first check within ~3s of candle
     start, liquidity retry at reduced stake, step-2 advance
-    threshold 1.85x (step 1 stays 1.88x)."""
+    threshold 1.80x (step 1 stays 1.88x)."""
 
     def test_advance_thresholds_by_step(self):
         # Step 1 advance: 1.88x floor unchanged.
@@ -5031,18 +5041,18 @@ class Dec19BatchTest(unittest.TestCase):
                                        advance=True, step=1))
         self.assertTrue(entry_allowed("BTC15", 0, 1.88,
                                       advance=True, step=1))
-        # Step 2 advance: 1.85x floor, all timeframes, band max.
+        # Step 2 advance: 1.80x floor, all timeframes, band max.
         for pair in ("BTC15", "BTC5M7", "ETH1H"):
-            self.assertTrue(entry_allowed(pair, 0, 1.85,
+            self.assertTrue(entry_allowed(pair, 0, 1.80,
                                           advance=True, step=2),
                             pair)
-            self.assertFalse(entry_allowed(pair, 0, 1.84,
+            self.assertFalse(entry_allowed(pair, 0, 1.79,
                                            advance=True, step=2),
                              pair)
         self.assertFalse(entry_allowed("BTC15", 0, 3.01,
                                        advance=True, step=2))
-        self.assertIn("1.85x advance rule",
-                      entry_block_reason("BTC15", 0, 1.80,
+        self.assertIn("1.80x advance rule",
+                      entry_block_reason("BTC15", 0, 1.79,
                                          advance=True, step=2))
         self.assertIn("1.88x advance rule",
                       entry_block_reason("BTC15", 0, 1.86,

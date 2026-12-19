@@ -30,14 +30,14 @@ Strategy (exact, from his bot v4.18.6):
   Same step1+2.
 - ADVANCE ENTRY (Sifat 2026-12-17, payout rule): when N-1 closed
   candles are the same colour AND the current candle's SAME-direction
-  payout is 1.00x-1.01x (market ~99% certain the current candle
+  payout is 1.00x-1.04x (market ~96%+ certain the current candle
   closes that colour; checked in the last 60s, 5m last 30s), treat
   the current candle as the Nth and place step 1 for the NEXT candle.
   Both directions. Paper advance needs a real quote
   (PAPER_USE_QUOTES=1 + keys); without quotes paper skips advance
   and normal paper entry still tries.
   Advance payout rule (Sifat 2026-12-18 19:26): next-candle
-  payout >= 1.88x step 1 / >= 1.85x step 2 (Sifat
+  payout >= 1.88x step 1 / >= 1.80x step 2 (Sifat
   2026-12-19: missed step 2 books -$1 certain) and inside
   the band max;
   the normal early rule does NOT apply to advance. Below 1.88x,
@@ -50,11 +50,12 @@ Strategy (exact, from his bot v4.18.6):
   default ON, 5m default OFF.
 - STEP 2 ADVANCE (Sifat 2026-12-18 20:54): mirror for step 2.
   When step 1 is filled and its candle is in the last 60s (5m
-  30s) and the OPPOSITE direction is ~99% certain (same certainty
-  rules: payout 1.00x-1.01x, no-liquidity = certainty, market
+  30s) and the OPPOSITE direction is ~94%+ certain (step-2
+  certainty rules: payout 1.00x-1.06x, no-liquidity = certainty,
+  market
   price last only), step 1 is certainly losing, so step 2 is
   placed early on the next candle at the step-2 stake, same
-  direction, only at next payout >= 1.85x within band max. Same
+  direction, only at next payout >= 1.80x within band max. Same
   per-timeframe toggles. Skipped/unfilled -> normal step 2 entry
   proceeds. If step 1 flips and wins anyway, the placed step 2
   trade is real: both steps book honestly, no second step 2.
@@ -105,15 +106,25 @@ DEFAULT_STAKES = {1: 1.0, 2: 2.0}
 # Bump when baked defaults change: old saved toggles/stakes/advance
 # switches are replaced by the baked defaults once on load.
 DEFAULTS_VERSION = 2
-ADVANCE_PAYOUT_RANGE = (1.00, 1.01)  # same-direction, current candle
+# Sifat 2026-12-19 22:41-22:43: step-1 certainty bound
+# 1.01x -> 1.04x (implied flip ~3.8%); step 2 looser at
+# 1.06x (implied flip ~5.7%, actual ~5.4% in flip analysis)
+# because a missed step 2 books the step-1 loss certain.
+ADVANCE_PAYOUT_RANGE = (1.00, 1.04)  # step 1, same-direction
+ADVANCE_STEP2_PAYOUT_RANGE = (1.00, 1.06)  # step 2 certainty
 ADVANCE_MIN_PAYOUT = 1.88  # Sifat 2026-12-18: step-1 advance floor
-ADVANCE_STEP2_MIN_PAYOUT = 1.85  # Sifat 2026-12-19: step-2 advance
+ADVANCE_STEP2_MIN_PAYOUT = 1.80  # Sifat 2026-12-19: step-2 advance
 # floor lower: a missed step 2 books the step-1 loss certain.
 
 
 def advance_min_payout(step=1):
     return (ADVANCE_STEP2_MIN_PAYOUT if step == 2
             else ADVANCE_MIN_PAYOUT)
+
+
+def advance_certainty_range(step=1):
+    return (ADVANCE_STEP2_PAYOUT_RANGE if step == 2
+            else ADVANCE_PAYOUT_RANGE)
 PAPER_START_BALANCE = 50.0
 DHAKA = timezone(timedelta(hours=6))
 
@@ -276,7 +287,7 @@ def entry_allowed(pair_key, elapsed_sec, payout, advance=False,
     """Band + early-entry rule. Pure function, unit-tested.
 
     Advance (Sifat 2026-12-18/19): step 1 payout >= 1.88x,
-    step 2 >= 1.85x, within band max, every timeframe; the
+    step 2 >= 1.80x, within band max, every timeframe; the
     normal early rule (1.93x 15m/1H, 1.90x 5m) does not apply
     to advance. Normal entry rules are unchanged.
     """
@@ -367,7 +378,7 @@ def is_liquidity_error(exc):
 
 # Advance entry per timeframe: check window before candle close.
 # Trigger is the current candle's same-direction payout being
-# 1.00x-1.01x (ADVANCE_PAYOUT_RANGE), not price move size.
+# 1.00x-1.04x step 1 / 1.00x-1.06x step 2, not price move.
 ADVANCE_RULES = {
     300: {"window_sec": 30},
     900: {"window_sec": 60},
@@ -416,9 +427,10 @@ def advance_signal(pair_key, machine, current, now_ms,
     """Direction for an advance step-1 entry, or None. Pure/tested.
 
     Fires only when advance_ready AND the current candle's
-    same-direction payout is 1.00x-1.01x (Sifat 2026-12-17: market
-    ~99% certain, so count the current candle as the Nth). Both
-    directions; >1.01x (or no quote) never advances.
+    same-direction payout is 1.00x-1.04x (Sifat 2026-12-17,
+    bound raised 1.01x -> 1.04x 2026-12-19: market ~96%+
+    certain, so count the current candle as the Nth). Both
+    directions; >1.04x (or no quote) never advances.
     """
     direction = advance_ready(pair_key, machine, current, now_ms)
     if not direction or same_payout is None:
@@ -1886,7 +1898,7 @@ class AutoTrader:
             return
         same_dir = "UP" if direction == "DOWN" else "DOWN"
         # Payout rule: current candle's SAME-direction payout must
-        # be 1.00x-1.01x. Needs a real quote/price: live always;
+        # be 1.00x-1.04x. Needs a real quote/price: live always;
         # paper only with PAPER_USE_QUOTES=1 + keys, else skip
         # advance (normal paper entry still tries at candle open).
         if self.mode == "paper" and not (
@@ -1900,7 +1912,7 @@ class AutoTrader:
                               reason="no live client")
             return
         # Certainty check must NOT need a full-stake quote: at
-        # ~99% pricing the $1 quote failed Binance -9000 liquidity
+        # near-certain pricing the $1 quote failed Binance -9000 liquidity
         # (ETH 2026-12-18 00:29). certainty_payout retries $0.10 /
         # $0.01 quotes, then reads the market outcome price.
         client = self._client()
@@ -1949,10 +1961,10 @@ class AutoTrader:
         if advance_signal(pair, self.machines[pair], current,
                           now_ms, same_payout) != direction:
             self._log_advance(
-                pair, "payout_outside_1_00_1_01", same_dir,
+                pair, "payout_outside_1_00_1_04", same_dir,
                 certainty=certainty,
                 reason=f"same-direction payout {same_payout:.4f}x")
-            return  # >1.01x: not ~99% certain, no advance
+            return  # >1.04x: not certain enough, no advance
         self._advance_certainty[pair] = (end_ms, certainty)
         return self._advance_entry(pair, cfg, current, now_ms,
                                    direction, same_dir, certainty)
@@ -2049,11 +2061,11 @@ class AutoTrader:
         Mirror of step-1 advance: step 1 filled, its candle in the
         last 60s (5m 30s), current candle still the run colour
         (step 1 currently losing) and the opposite-of-trade
-        direction ~99% certain by the same certainty rules
-        (payout 1.00x-1.01x / no-liquidity = certainty / market
+        direction ~94%+ certain by the step-2 certainty rules
+        (payout 1.00x-1.06x / no-liquidity = certainty / market
         price last only). Then step 2 is placed early on the next
         candle, same direction, step-2 stake, only at next payout
-        >= 1.88x within band max. Same per-timeframe toggle.
+        >= 1.80x within band max. Same per-timeframe toggle.
         Skipped/unfilled -> normal step 2 entry proceeds. A placed
         step 2 (filled or pending-verify) blocks any normal step 2
         (guard held); if step 1 flips and wins, both steps book
@@ -2137,15 +2149,15 @@ class AutoTrader:
             self._log_advance(pair, "market_not_found", certainty_dir,
                               reason=reason, step=2)
             return
-        lo, hi = ADVANCE_PAYOUT_RANGE
+        lo, hi = advance_certainty_range(step=2)
         if not (lo <= certainty["payout"] <= hi):
             self._log_advance(
-                pair, "payout_outside_1_00_1_01", certainty_dir,
+                pair, "payout_outside_1_00_1_06", certainty_dir,
                 certainty=certainty,
                 reason=(f"opposite-direction payout "
                         f"{certainty['payout']:.4f}x"),
                 step=2)
-            return  # not ~99% certain step 1 loses: no advance
+            return  # not certain enough step 1 loses: no advance
         self._step2_advance_certainty[pair] = (
             end_ms, rnd["id"], certainty)
         return self._step2_advance_entry(

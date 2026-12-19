@@ -1520,7 +1520,8 @@ def parse_quote(data, stake_usdt, allow_low_payout=False):
               f"amountIn={amount_in:g} amountOut={amount_out:g} "
               f"fee={fee_shares:g}")
     # allow_low_payout: advance-entry certainty check quotes the
-    # current candle's same direction at 1.00x-1.01x (never ordered).
+    # current candle's same direction at 1.00x-1.04x step 1 /
+    # 1.00x-1.06x step 2 (never ordered).
     sane_lo = 0.99 if allow_low_payout else 1.0
     if not (sane_lo <= payout <= MAX_SANE_PAYOUT
             and (allow_low_payout or payout > 1.0)):
@@ -1541,14 +1542,19 @@ def parse_quote(data, stake_usdt, allow_low_payout=False):
 # --- Advance certainty without a full-stake quote (2026-12-18) ---
 # Live ETH 00:29: certainty quote at $1 failed Binance -9000
 # "market lacks enough liquidity ... try a smaller amount" — the
-# same-direction outcome is ~99% priced, so almost nobody sells it
+# same-direction outcome is near-certain priced, so almost
+# nobody sells it
 # at size. The certainty check never orders that quote; it only
 # reads the payout. So: retry progressively smaller quote amounts
 # ($0.10, $0.01), then fall back to the outcome price carried in
-# market list/detail payloads (price 0.9901-1.00 <=> payout
-# 1.00-1.01x) with no quote at all. Sifat rule (2026-12-18):
+# market list/detail payloads (price >= ~0.9615 <=> payout
+# 1.00-1.04x step 1, >= ~0.9434 <=> 1.00-1.06x step 2,
+# since 2026-12-19; bound checked per step in auto_trade)
+# with no quote at all.
+# Sifat rule (2026-12-18):
 # if the same-direction market has NO liquidity (-9000) near
-# candle end, that itself is certainty — nobody sells a ~99%
+# candle end, that itself is certainty — nobody sells a
+# near-certain
 # outcome — so count the current candle as the Nth and advance.
 _PRICE_KEYS = ("price", "outcomePrice", "currentPrice", "lastPrice",
                "probability", "prob", "bestAsk", "askPrice", "ask")
@@ -1702,7 +1708,8 @@ def certainty_payout(self, pair_key, direction, stake_usdt,
         # and market price is the LAST option - it is not even
         # consulted once -9000 was seen, so a stale/contradicting
         # price cannot veto the advance. Payout recorded as the
-        # 1.00-1.01 midpoint; source makes the basis explicit in
+        # value inside both certainty ranges; source
+        # makes the basis explicit in
         # /healthz last_advance.
         return {"payout": 1.005, "price": None,
                 "source": "no-liquidity"}
