@@ -5145,14 +5145,15 @@ class Dec19BatchTest(unittest.TestCase):
             "mode": "live", "pnl": 0.0,
             "fills": [{"step": 1, "stake": 1.0, "payout": 2.0}],
             "started_ms": base}
-        # Step-2 stake $2 -> liquidity fail -> $1 -> fail -> $0.50
-        # fills. Case: 2026-12-19 07:45 ETH step 2 missed twice.
+        # Step-2 stake $2 -> liquidity fail -> $1 -> fail -> $1
+        # again (floor $1: Binance rejects $0.50, live 2026-12-19
+        # 20:15 ETH) and fills.
         for offset in (100_000, 105_000, 110_000):
             t._try_entry("BTC15", base + offset)
-        self.assertEqual(client.stakes, [2.0, 1.0, 0.5])
+        self.assertEqual(client.stakes, [2.0, 1.0, 1.0])
         rnd = t.active["BTC15"]
         self.assertEqual(rnd["state"], "awaiting_settle")
-        self.assertEqual(rnd["fills"][-1]["stake"], 0.5)
+        self.assertEqual(rnd["fills"][-1]["stake"], 1.0)
         self.assertEqual(t.live_errors, 0)
         self.assertEqual(t.mode, "live")
         t.stop()
@@ -5161,7 +5162,7 @@ class Dec19BatchTest(unittest.TestCase):
         msgs = []
         client = _VerifyClient([
             _verdict("failed", 0.0, "FAILED"),
-            _verdict("filled", 0.5, "FILLED")], payout=2.10)
+            _verdict("filled", 1.0, "FILLED")], payout=2.10)
         stakes = []
         orig_quote = client.quote_for
 
@@ -5186,8 +5187,8 @@ class Dec19BatchTest(unittest.TestCase):
         t._try_entry("BTC15", base + 100_000)  # failed, no book
         self.assertEqual(t.active["BTC15"]["fills"], [])
         self.assertEqual(msgs, [])
-        t._try_entry("BTC15", base + 105_000)  # half stake fills
-        self.assertEqual(stakes, [1.0, 0.5])
+        t._try_entry("BTC15", base + 105_000)  # $1 floor retry fills
+        self.assertEqual(stakes, [1.0, 1.0])
         self.assertEqual(t.active["BTC15"]["fills"][-1]["stake"],
-                         0.5)
+                         1.0)
         t.stop()

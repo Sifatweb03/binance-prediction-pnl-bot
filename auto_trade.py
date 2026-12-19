@@ -96,6 +96,10 @@ from zoneinfo import ZoneInfo
 import requests
 
 MIN_STAKE = 0.5
+# Liquidity-retry floor: Binance rejects orders below its market
+# threshold (-9000 "order amount is too small", live 2026-12-19
+# 20:15 ETH $0.50 retry), so halving never goes under $1.
+RETRY_MIN_STAKE = 1.0
 STEP_STAKE_CAPS = {1: 5.0, 2: 10.0}  # hard caps, whatever config says
 DEFAULT_STAKES = {1: 1.0, 2: 2.0}
 # Bump when baked defaults change: old saved toggles/stakes/advance
@@ -915,7 +919,7 @@ class AutoTrader:
         self._entry_liquidity_retry = {}
         # guard -> stake scale after liquidity failures (Sifat
         # 2026-12-19): each -9000 / confirmed Buy Failed halves
-        # the retry stake (floor MIN_STAKE) inside the entry
+        # the retry stake (floor $1, Binance minimum) inside the entry
         # window, so a thin book can still fill part of the
         # intended stake instead of missing the entry entirely.
         self._liquidity_stake_scale = {}
@@ -1309,7 +1313,10 @@ class AutoTrader:
         scale = self._liquidity_stake_scale.get(guard, 1.0)
         if scale >= 1.0:
             return base
-        return max(MIN_STAKE, round(base * scale, 2))
+        # Floor $1 (Binance minimum); never above the intended
+        # stake, so a $1 step retries at $1, $2 -> $1, $4 -> $2.
+        return min(base, max(RETRY_MIN_STAKE,
+                             round(base * scale, 2)))
 
     def _halve_liquidity_stake(self, guard):
         scale = self._liquidity_stake_scale.get(guard, 1.0)
