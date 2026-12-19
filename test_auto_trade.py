@@ -1789,7 +1789,9 @@ class Step2AdvanceTest(unittest.TestCase):
         t.stop()
 
     def test_low_next_payout_skips_normal_fallback(self):
-        t, base = self.make_step2_trader(next_payout=1.85)
+        # Sifat 2026-12-19: step-2 advance floor 1.85x, so the
+        # skip case is now 1.84x.
+        t, base = self.make_step2_trader(next_payout=1.84)
         self.tick_losing(t, "BTC15", base, TF)
         rnd = t.active["BTC15"]
         self.assertFalse(rnd.get("step2_advance"))
@@ -1797,14 +1799,25 @@ class Step2AdvanceTest(unittest.TestCase):
         self.assertEqual(h["last_advance"]["decision"],
                          "entry_skipped")
         self.assertAlmostEqual(h["last_advance"]["next_payout"],
-                               1.85)
-        # Normal step 2 at 1.85x after early window fills.
+                               1.84)
+        # Normal step 2 fallback tries, but 1.84x is also below
+        # the normal 1.85x band: no fill booked.
         t.tick(base + TF + 120_000,
                candles_by_pair={"BTC15": [candle(base, "green")]})
         rnd = t.active["BTC15"]
-        self.assertEqual(len(rnd["fills"]), 2)
-        self.assertFalse(rnd["fills"][1].get("advance"))
+        self.assertEqual(len(rnd["fills"]), 1)
         t.stop()
+
+    def test_fires_at_185_step2_floor(self):
+        # Sifat 2026-12-19: step-2 advance >= 1.85x (was 1.88x).
+        for payout in (1.85, 1.86, 1.87):
+            t, base = self.make_step2_trader(next_payout=payout)
+            self.tick_losing(t, "BTC15", base, TF)
+            rnd = t.active["BTC15"]
+            self.assertTrue(rnd.get("step2_advance"), payout)
+            self.assertAlmostEqual(
+                rnd["step2_advance_fill"]["payout"], payout)
+            t.stop()
 
     def test_flip_step1_wins_both_booked(self):
         t, base = self.make_step2_trader()
@@ -5003,3 +5016,178 @@ class SoldMergeGrouping20261218Test(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(stats["guard_counts"]["already_includes"], 1)
         self.assertEqual(stats["sold_by_day"], {})
+
+
+class Dec19BatchTest(unittest.TestCase):
+    """Sifat 2026-12-19 batch: first check within ~3s of candle
+    start, liquidity retry at reduced stake, step-2 advance
+    threshold 1.85x (step 1 stays 1.88x)."""
+
+    def test_advance_thresholds_by_step(self):
+        # Step 1 advance: 1.88x floor unchanged.
+        self.assertFalse(entry_allowed("BTC15", 0, 1.85,
+                                       advance=True, step=1))
+        self.assertFalse(entry_allowed("BTC15", 0, 1.87,
+                                       advance=True, step=1))
+        self.assertTrue(entry_allowed("BTC15", 0, 1.88,
+                                      advance=True, step=1))
+        # Step 2 advance: 1.85x floor, all timeframes, band max.
+        for pair in ("BTC15", "BTC5M7", "ETH1H"):
+            self.assertTrue(entry_allowed(pair, 0, 1.85,
+                                          advance=True, step=2),
+                            pair)
+            self.assertFalse(entry_allowed(pair, 0, 1.84,
+                                           advance=True, step=2),
+                             pair)
+        self.assertFalse(entry_allowed("BTC15", 0, 3.01,
+                                       advance=True, step=2))
+        self.assertIn("1.85x advance rule",
+                      entry_block_reason("BTC15", 0, 1.80,
+                                         advance=True, step=2))
+        self.assertIn("1.88x advance rule",
+                      entry_block_reason("BTC15", 0, 1.86,
+                                         advance=True, step=1))
+        # Normal rules untouched.
+        self.assertFalse(entry_allowed("BTC15", 10, 1.92))
+        self.assertTrue(entry_allowed("BTC15", 100, 1.86))
+
+    def test_tick_wait_aligned_to_boundary(self):
+        w = AutoTrader._tick_wait_sec
+        boundary = 1_700_000_100  # divisible by 300
+        self.assertEqual(boundary % 300, 0)
+        # Just before boundary: tick at boundary +0.3s.
+        self.assertAlmostEqual(w(boundary - 2.0), 2.3)
+        self.assertAlmostEqual(w(boundary - 5.0), 5.3)
+        # Just after: 1s ticks through the first ~3s.
+        self.assertEqual(w(boundary + 0.3), 1.0)
+        self.assertEqual(w(boundary + 1.3), 1.0)
+        self.assertEqual(w(boundary + 2.3), 1.0)
+        # Mid-candle: normal 5s tick.
+        self.assertEqual(w(boundary + 60), 5.0)
+        self.assertEqual(w(boundary + 200), 5.0)
+
+    def test_pair_order_prearmed_first(self):
+        t = make_trader()
+        t.set_pairs({"BTC15": True, "ETH5": True, "ETH1H": True})
+        # ETH5 one candle short of signal (n=5, run 4).
+        m = t.machines["ETH5"]
+        m.run_colour, m.run_count = "red", 4
+        # BTC15 awaiting entry.
+        t.active["BTC15"] = {"pair": "BTC15", "direction": "UP",
+                             "step": 1, "state": "awaiting_entry",
+                             "candle_start_ms": 0, "mode": "paper",
+                             "pnl": 0.0, "fills": []}
+        order = [p for p, _ in t._pair_order(0)]
+        self.assertLess(order.index("BTC15"), order.index("ETH5"))
+        self.assertLess(order.index("ETH5"), order.index("ETH1H"))
+        t.stop()
+
+    def test_feed_cache_refetches_after_boundary(self):
+        from auto_trade import BinanceFeed
+        now = [1_700_000_100.0]  # boundary (divisible by 300)
+        feed = BinanceFeed(now_fn=lambda: now[0])
+        calls = []
+
+        def fake_klines(symbol, tf_sec, limit):
+            calls.append(now[0])
+            # Rows ending with the just-closed candle.
+            start = int(now[0]) - tf_sec
+            return [[(start - tf_sec) * 1000, "100", "101", "99",
+                     "100.5", "1", (start - 1) * 1000],
+                    [start * 1000, "100", "101", "99", "99.5",
+                     "1", (start + tf_sec - 1) * 1000],
+                    [int(now[0]) * 1000, "100", "101", "99",
+                     "100.2", "1", (int(now[0]) + tf_sec - 1) * 1000]]
+
+        feed._klines = fake_klines
+        # Cache from before the boundary (missing just-closed).
+        feed._cache[("BTCUSDT", 900)] = (
+            now[0] - 5,
+            [{"start_ms": (int(now[0]) - 1800) * 1000,
+              "colour": "red", "open_px": 100.0,
+              "close_px": 99.0}])
+        out = feed.closed_candles("BTCUSDT", 900)
+        self.assertEqual(len(calls), 1)  # refetched, not stale
+        self.assertEqual(out[-1]["start_ms"],
+                         (int(now[0]) - 900) * 1000)
+
+    def test_liquidity_retry_halves_stake(self):
+        class Client:
+            def __init__(self):
+                self.stakes = []
+
+            def quote_for(self, pair, direction, stake, end_ms,
+                          fresh_retry=False):
+                self.stakes.append(stake)
+                if len(self.stakes) <= 2:
+                    raise RuntimeError(
+                        "Binance error -9000: The market lacks "
+                        "enough liquidity for this trade.")
+                return {"payout": 2.10, "quote_id": "q"}
+
+            def place_market_order(self, q, stake):
+                return {"orderId": "o1"}
+
+            def verify_order_fill(self, pending):
+                return {"state": "filled",
+                        "filled_usdt": pending["stake"],
+                        "status": "FILLED", "detail": "ok"}
+
+        client = Client()
+        t = make_trader(live_client_factory=lambda: client)
+        t.set_pairs({"BTC15": True})
+        t.mode = "live"
+        base = 1_700_000_100_000 - (1_700_000_100_000 % TF)
+        t.active["BTC15"] = {
+            "id": f"BTC15-{base}", "pair": "BTC15",
+            "direction": "UP", "run_colour": "red", "step": 2,
+            "state": "awaiting_entry", "candle_start_ms": base,
+            "mode": "live", "pnl": 0.0,
+            "fills": [{"step": 1, "stake": 1.0, "payout": 2.0}],
+            "started_ms": base}
+        # Step-2 stake $2 -> liquidity fail -> $1 -> fail -> $0.50
+        # fills. Case: 2026-12-19 07:45 ETH step 2 missed twice.
+        for offset in (100_000, 105_000, 110_000):
+            t._try_entry("BTC15", base + offset)
+        self.assertEqual(client.stakes, [2.0, 1.0, 0.5])
+        rnd = t.active["BTC15"]
+        self.assertEqual(rnd["state"], "awaiting_settle")
+        self.assertEqual(rnd["fills"][-1]["stake"], 0.5)
+        self.assertEqual(t.live_errors, 0)
+        self.assertEqual(t.mode, "live")
+        t.stop()
+
+    def test_confirmed_failed_retry_halves_stake(self):
+        msgs = []
+        client = _VerifyClient([
+            _verdict("failed", 0.0, "FAILED"),
+            _verdict("filled", 0.5, "FILLED")], payout=2.10)
+        stakes = []
+        orig_quote = client.quote_for
+
+        def quote(pair, direction, stake, end_ms,
+                  fresh_retry=False):
+            stakes.append(stake)
+            return orig_quote(pair, direction, stake, end_ms,
+                              fresh_retry=fresh_retry)
+
+        client.quote_for = quote
+        t = make_trader(live_client_factory=lambda: client,
+                        notify=msgs.append)
+        t.set_pairs({"BTC15": True})
+        t.mode = "live"
+        base = 1_700_000_100_000 - (1_700_000_100_000 % TF)
+        t.active["BTC15"] = {
+            "id": f"BTC15-{base}", "pair": "BTC15",
+            "direction": "UP", "run_colour": "red", "step": 1,
+            "state": "awaiting_entry", "candle_start_ms": base,
+            "mode": "live", "pnl": 0.0, "fills": [],
+            "started_ms": base}
+        t._try_entry("BTC15", base + 100_000)  # failed, no book
+        self.assertEqual(t.active["BTC15"]["fills"], [])
+        self.assertEqual(msgs, [])
+        t._try_entry("BTC15", base + 105_000)  # half stake fills
+        self.assertEqual(stakes, [1.0, 0.5])
+        self.assertEqual(t.active["BTC15"]["fills"][-1]["stake"],
+                         0.5)
+        t.stop()
