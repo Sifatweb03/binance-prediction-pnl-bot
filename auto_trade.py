@@ -897,6 +897,7 @@ class AutoTrader:
         self.ledger_corrections = []
         self._ledger_corrections_done = set()
         self._load_state()
+        self._load_decision_log()
         self._thread = None
         self._stop_thread = threading.Event()
 
@@ -1137,6 +1138,59 @@ class AutoTrader:
         except OSError as e:
             print("auto state save failed:", e)
             self.error_alerter.alert(f"state save: {e}")
+
+    # Entry-decision log persistence (2026-12-18 night): the log
+    # was memory-only, so every deploy/restart wiped it and a
+    # "why no advance?" question minutes later had no exact
+    # answer. It now lives beside the state file (same Railway
+    # Volume, so /data/state.json.entry-decisions.json), in its
+    # own small file so a log write can never corrupt main
+    # state. Entries are already sanitized (no stake/balance/
+    # PnL/user id/secrets). Keep 100 stored; /healthz shows 20.
+    DECISION_LOG_KEEP = 100
+
+    def _decision_log_file(self):
+        return self.state_file + ".entry-decisions.json"
+
+    def _load_decision_log(self):
+        try:
+            with open(self._decision_log_file()) as f:
+                s = json.load(f)
+            if not isinstance(s, dict):
+                return
+            decisions = [d for d in (s.get("entry_decisions") or [])
+                         if isinstance(d, dict)
+                         and d.get("pair") in PAIRS]
+            self.entry_decisions = \
+                decisions[-self.DECISION_LOG_KEEP:]
+            by_pair = s.get("advance_by_pair") or {}
+            if isinstance(by_pair, dict):
+                self.advance_by_pair = {
+                    k: v for k, v in by_pair.items()
+                    if k in PAIRS and isinstance(v, dict)}
+            last = s.get("last_advance")
+            self.last_advance = last if isinstance(last, dict) \
+                else None
+        except (OSError, ValueError):
+            pass  # missing/corrupt log -> start empty, never crash
+
+    def _save_decision_log(self):
+        try:
+            parent = os.path.dirname(self._decision_log_file())
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            tmp = self._decision_log_file() + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump({
+                    "entry_decisions":
+                        self.entry_decisions[
+                            -self.DECISION_LOG_KEEP:],
+                    "last_advance": self.last_advance,
+                    "advance_by_pair": self.advance_by_pair}, f)
+            os.replace(tmp, self._decision_log_file())
+        except OSError as e:
+            # Log persistence must never break trading.
+            print("decision log save failed:", e)
 
     # ---------- control ----------
     def live_available(self):
@@ -1654,7 +1708,9 @@ class AutoTrader:
             "fill_result": fill_result,
         }
         self.entry_decisions.append(entry)
-        self.entry_decisions = self.entry_decisions[-20:]
+        self.entry_decisions = \
+            self.entry_decisions[-self.DECISION_LOG_KEEP:]
+        self._save_decision_log()
         return entry
 
     def _log_advance(self, pair, decision, same_dir=None,
@@ -1701,6 +1757,9 @@ class AutoTrader:
             reason=reason, certainty=certainty,
             next_payout=next_payout, fill_result=fill_result,
             throttle=decision not in ("fired", "pending_verify"))
+        # Persist even when the decision entry above was
+        # throttled, so last_advance survives a deploy too.
+        self._save_decision_log()
         return entry
 
     def _try_advance(self, pair, now_ms, current):
@@ -2892,7 +2951,7 @@ class AutoTrader:
                 "last_advance": self.last_advance,
                 "advance_by_pair": dict(self.advance_by_pair),
                 "entry_decisions": list(
-                    reversed(self.entry_decisions)),
+                    reversed(self.entry_decisions[-20:])),
                 "tick_duration_ms": self.tick_duration_ms,
                 "tick_max_ms": self.tick_max_ms,
                 "last_market_debug": self.last_market_debug,

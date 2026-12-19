@@ -4671,6 +4671,49 @@ class FiveItems20261218EveningTest(unittest.TestCase):
         self.assertIn("advance_by_pair", h)
         t.stop()
 
+    def test_decision_log_survives_restart(self):
+        # 2026-12-18 22:45 ETH case: deploy restart wiped the
+        # log, so "why no advance?" had no exact answer.
+        t = make_trader()
+        t._log_advance(
+            "ETH", "entry_skipped", same_dir="UP",
+            certainty={"payout": 1.0096, "price": 0.9905,
+                       "source": "quote"},
+            reason="next payout 1.79x below 1.88x advance rule",
+            next_payout=1.79)
+        t._log_decision("ETH", "normal", "filled", step=1,
+                        direction="DOWN", reason="filled 1.96x",
+                        payout=1.96, fill_result="filled")
+        state_file = t.state_file
+        t.stop()
+        # Fresh process on the same state file (deploy/restart).
+        t2 = AutoTrader(state_file=state_file,
+                        notify=lambda x: None)
+        h = t2.health()
+        reasons = [d["reason"] for d in h["entry_decisions"]]
+        self.assertIn("filled 1.96x", reasons)
+        self.assertTrue(any("1.79x" in r for r in reasons))
+        self.assertEqual(h["last_advance"]["pair"], "ETH")
+        self.assertEqual(h["last_advance"]["next_payout"], 1.79)
+        self.assertEqual(
+            h["advance_by_pair"]["ETH"]["decision"],
+            "entry_skipped")
+        # Trading still starts stopped after restart.
+        self.assertEqual(t2.mode, "stopped")
+        t2.stop()
+
+    def test_corrupt_decision_log_ignored(self):
+        t = make_trader()
+        with open(t._decision_log_file(), "w") as f:
+            f.write("{not json")
+        state_file = t.state_file
+        t.stop()
+        t2 = AutoTrader(state_file=state_file,
+                        notify=lambda x: None)
+        self.assertEqual(t2.health()["entry_decisions"], [])
+        self.assertIsNone(t2.health()["last_advance"])
+        t2.stop()
+
 class PnlDedupeRegression20261218Test(unittest.TestCase):
     """Dec 17 PnL +$0.85 -> +$1.34 -> +$0.30 regression.
 
