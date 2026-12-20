@@ -55,8 +55,10 @@ Strategy (exact, from his bot v4.18.6):
   market
   price last only), step 1 is certainly losing, so step 2 is
   placed early on the next candle at the step-2 stake, same
-  direction, only at next payout >= 1.75x within band max. Same
-  per-timeframe toggles. Skipped/unfilled -> normal step 2 entry
+  direction, only at next payout >= 1.75x within band max.
+  Timing (2026-12-20 17:53): payout 1.75x-1.80x waits until
+  ~2s before candle end before buying; >= 1.80x buys
+  immediately as before. Same per-timeframe toggles. Skipped/unfilled -> normal step 2 entry
   proceeds. If step 1 flips and wins anyway, the placed step 2
   trade is real: both steps book honestly, no second step 2.
 - Return-based PnL: win credits stake x (payout - 1) per filled step.
@@ -115,6 +117,13 @@ ADVANCE_STEP2_PAYOUT_RANGE = (1.00, 1.06)  # step 2 certainty
 ADVANCE_MIN_PAYOUT = 1.88  # Sifat 2026-12-18: step-1 advance floor
 ADVANCE_STEP2_MIN_PAYOUT = 1.75  # Sifat 2026-12-20: step-2 advance
 # floor lower: a missed step 2 books the step-1 loss certain.
+# Timing (Sifat 2026-12-20 17:53): the lowered 1.75x-1.80x band
+# does NOT buy immediately; it waits until ~2s before the current
+# candle ends, then buys if certainty still holds and the next
+# payout is still >= 1.75x. At >= 1.80x the old immediate
+# behaviour stays.
+ADVANCE_STEP2_IMMEDIATE_MIN_PAYOUT = 1.80
+ADVANCE_STEP2_LATE_WINDOW_SEC = 2.5  # buy inside last ~2.5s
 
 
 def advance_min_payout(step=1):
@@ -1424,13 +1433,21 @@ class AutoTrader:
         +0.3s, then +1.3s/+2.3s while the just-closed candle may
         still be missing from the feed, else the normal 5s tick.
         Entry quote checks stay throttled ~10s per round in
-        _try_entry (band retry rule unchanged).
+        _try_entry (band retry rule unchanged). Also ticks at
+        boundary-2.3s for the step-2 advance late window.
         """
         now = time.time() if now is None else now
         into = now % 300
         if into < 2.6:
             return 1.0
         to_boundary = 300 - into
+        # Sifat 2026-12-20: step-2 advance 1.75x-1.80x band buys
+        # ~2s before candle end, so tick at boundary-2.3s too
+        # (quote+order then lands around T-2s). Checked before
+        # the boundary+0.3s wait so a tick at T-5s does not jump
+        # straight past the late window.
+        if 2.3 < to_boundary <= 7.3:
+            return to_boundary - 2.3
         if to_boundary <= 5:
             return to_boundary + 0.3
         return 5.0
@@ -2183,6 +2200,35 @@ class AutoTrader:
         entry_rnd.pop("step2_advance_fill", None)
         entry_rnd.pop("step2_advance_pending_guard", None)
         stake = self._entry_stake(pair, entry_rnd)
+        # Late-window timing (Sifat 2026-12-20 17:53): a next
+        # payout in the lowered 1.75x-1.80x band must not buy
+        # yet; wait until ~2s before this candle ends. Quote the
+        # next candle first; >= 1.80x proceeds immediately as
+        # before, < 1.80x waits (certainty is cached and the
+        # run-colour check re-runs every tick, so the T-2s tick
+        # re-verifies step 1 is still losing before buying).
+        remaining = (rnd["candle_start_ms"] + tf_ms - now_ms) / 1000.0
+        if remaining > ADVANCE_STEP2_LATE_WINDOW_SEC:
+            try:
+                q = self._client().quote_for(
+                    pair, rnd["direction"], stake,
+                    rnd["candle_start_ms"] + 2 * tf_ms)
+            except Exception:
+                q = None
+            next_payout = q.get("payout") if q else None
+            if next_payout is None or \
+                    next_payout < ADVANCE_STEP2_IMMEDIATE_MIN_PAYOUT:
+                self._log_advance(
+                    pair, "waiting_late_window", certainty_dir,
+                    certainty=certainty,
+                    reason=(f"next payout "
+                            f"{next_payout:.4f}x in 1.75x-1.80x "
+                            f"band; buying ~2s before candle end"
+                            if next_payout is not None else
+                            "next payout unknown; waiting for "
+                            "late window"),
+                    next_payout=next_payout, step=2)
+                return
         guard = f"{rnd['id']}-s2"
         if guard in self.entered \
                 or rnd["id"] in self.finished_rounds:

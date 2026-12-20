@@ -1801,7 +1801,7 @@ class Step2AdvanceTest(unittest.TestCase):
         # Sifat 2026-12-20: step-2 advance floor 1.75x, so the
         # skip case is now 1.74x.
         t, base = self.make_step2_trader(next_payout=1.74)
-        self.tick_losing(t, "BTC15", base, TF)
+        self.tick_losing(t, "BTC15", base, TF, before_ms=2_000)
         rnd = t.active["BTC15"]
         self.assertFalse(rnd.get("step2_advance"))
         h = t.health()
@@ -1823,12 +1823,65 @@ class Step2AdvanceTest(unittest.TestCase):
         # advance fires (1.7886x missed twice on 2026-12-20).
         for payout in (1.75, 1.7886, 1.80):
             t, base = self.make_step2_trader(next_payout=payout)
-            self.tick_losing(t, "BTC15", base, TF)
+            # Inside the late window (~2s before candle end):
+            # the 1.75x-1.80x band buys here (2026-12-20 17:53).
+            self.tick_losing(t, "BTC15", base, TF, before_ms=2_000)
             rnd = t.active["BTC15"]
             self.assertTrue(rnd.get("step2_advance"), payout)
             self.assertAlmostEqual(
                 rnd["step2_advance_fill"]["payout"], payout)
             t.stop()
+
+    def test_175_band_waits_until_2s_before_end(self):
+        # Sifat 2026-12-20 17:53: 1.77x at T-30s must NOT buy
+        # yet; at T-2s, still >= 1.75x, it buys.
+        t, base = self.make_step2_trader(next_payout=1.77)
+        self.tick_losing(t, "BTC15", base, TF, before_ms=30_000)
+        rnd = t.active["BTC15"]
+        self.assertFalse(rnd.get("step2_advance"))
+        self.assertEqual(len(rnd["fills"]), 1)
+        self.assertEqual(t.health()["last_advance"]["decision"],
+                         "waiting_late_window")
+        self.tick_losing(t, "BTC15", base, TF, before_ms=2_000)
+        rnd = t.active["BTC15"]
+        self.assertTrue(rnd.get("step2_advance"))
+        self.assertAlmostEqual(
+            rnd["step2_advance_fill"]["payout"], 1.77)
+        t.stop()
+
+    def test_182_buys_immediately(self):
+        # >= 1.80x keeps the old immediate behaviour at T-30s.
+        t, base = self.make_step2_trader(next_payout=1.82)
+        self.tick_losing(t, "BTC15", base, TF, before_ms=30_000)
+        rnd = t.active["BTC15"]
+        self.assertTrue(rnd.get("step2_advance"))
+        self.assertAlmostEqual(
+            rnd["step2_advance_fill"]["payout"], 1.82)
+        t.stop()
+
+    def test_payout_drops_below_175_by_late_window_skips(self):
+        # 1.77x early (waits), drops to 1.70x by T-2s: no
+        # advance buy; normal step 2 fallback proceeds.
+        t, base = self.make_step2_trader(next_payout=1.77)
+        self.tick_losing(t, "BTC15", base, TF, before_ms=30_000)
+        self.assertFalse(t.active["BTC15"].get("step2_advance"))
+        t._advance_client.next_payout = 1.70
+        self.tick_losing(t, "BTC15", base, TF, before_ms=2_000)
+        rnd = t.active["BTC15"]
+        self.assertFalse(rnd.get("step2_advance"))
+        self.assertEqual(len(rnd["fills"]), 1)
+        self.assertEqual(t.health()["last_advance"]["decision"],
+                         "entry_skipped")
+        # Step 1 loses: normal step 2 entry tries (fills at
+        # the mock payout once raised into band).
+        t._advance_client.next_payout = 2.10
+        t.tick(base + TF + 120_000,
+               candles_by_pair={"BTC15": [candle(base, "green")]})
+        rnd = t.active["BTC15"]
+        self.assertEqual(rnd["step"], 2)
+        self.assertEqual(len(rnd["fills"]), 2)
+        self.assertFalse(rnd["fills"][1].get("advance"))
+        t.stop()
 
     def test_flip_step1_wins_both_booked(self):
         t, base = self.make_step2_trader()
@@ -1866,7 +1919,10 @@ class Step2AdvanceTest(unittest.TestCase):
         self.tick_losing(t, "BTC15", base, TF, before_ms=10_000)
         entry_quotes = [c for c in t._advance_client.calls
                         if not c[3]]
-        self.assertEqual(len(entry_quotes), 1)
+        # 2 quotes = late-window gate quote + entry quote
+        # (2026-12-20); still exactly one placed step 2.
+        self.assertEqual(len(entry_quotes), 2)
+        self.assertTrue(t.active["BTC15"].get("step2_advance"))
         t.tick(base + TF + 120_000,
                candles_by_pair={"BTC15": [candle(base, "green")]})
         self.assertEqual(len(t.active["BTC15"]["fills"]), 2)
@@ -5072,7 +5128,11 @@ class Dec19BatchTest(unittest.TestCase):
         self.assertEqual(boundary % 300, 0)
         # Just before boundary: tick at boundary +0.3s.
         self.assertAlmostEqual(w(boundary - 2.0), 2.3)
-        self.assertAlmostEqual(w(boundary - 5.0), 5.3)
+        # Late-window tick at boundary-2.3s (step-2 advance
+        # 1.75x-1.80x band, Sifat 2026-12-20): a tick at T-5s
+        # waits only to T-2.3s, not past the boundary.
+        self.assertAlmostEqual(w(boundary - 5.0), 2.7)
+        self.assertAlmostEqual(w(boundary - 7.0), 4.7)
         # Just after: 1s ticks through the first ~3s.
         self.assertEqual(w(boundary + 0.3), 1.0)
         self.assertEqual(w(boundary + 1.3), 1.0)
