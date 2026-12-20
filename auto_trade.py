@@ -119,13 +119,15 @@ ADVANCE_STEP2_MIN_PAYOUT = 1.75  # Sifat 2026-12-20: step-2 advance
 # floor lower: a missed step 2 books the step-1 loss certain.
 # Timing (Sifat 2026-12-20 17:53, revised 21:03): the lowered
 # 1.75x-1.80x band does NOT buy immediately; it waits until the
-# last ~15s of the current candle, then tries repeatedly (every
+# last ~20s of the current candle, then tries repeatedly (every
 # tick) while certainty holds and next payout stays >= 1.75x, so
 # a failed order still has time to retry before candle end
-# (21:00 case: single T-2s try failed, no time left). At
-# >= 1.80x the old immediate behaviour stays.
+# (21:00 case: single T-2s try failed, no time left).
+# Sifat 2026-12-20 21:15: ALL step-2 advance placement waits
+# for this window (certainty 1.01x-1.04x shows step 1 losing;
+# place step 2 only 10-20s before candle close, retrying).
 ADVANCE_STEP2_IMMEDIATE_MIN_PAYOUT = 1.80
-ADVANCE_STEP2_LATE_WINDOW_SEC = 15.0  # try inside last ~15s
+ADVANCE_STEP2_LATE_WINDOW_SEC = 20.0  # try inside last ~20s
 
 
 def advance_min_payout(step=1):
@@ -1445,12 +1447,12 @@ class AutoTrader:
             return 1.0
         to_boundary = 300 - into
         # Sifat 2026-12-20 21:03: step-2 advance tries from
-        # ~15s before candle end and retries on failure instead
+        # ~20s before candle end and retries on failure instead
         # of one last-second try. Tick every ~3s inside the
-        # last 20s, landing a tick near boundary-15.3s.
-        if 15.3 < to_boundary <= 20.3:
-            return to_boundary - 15.3
-        if 2.3 < to_boundary <= 15.3:
+        # last 25s, landing a tick near boundary-20.3s.
+        if 20.3 < to_boundary <= 25.3:
+            return to_boundary - 20.3
+        if 2.3 < to_boundary <= 20.3:
             return 3.0
         if to_boundary <= 5:
             return to_boundary + 0.3
@@ -2206,7 +2208,7 @@ class AutoTrader:
         stake = self._entry_stake(pair, entry_rnd)
         # Late-window timing (Sifat 2026-12-20 17:53, revised
         # 21:03): a next payout in the lowered 1.75x-1.80x band
-        # must not buy yet; wait until ~15s before this candle
+        # must not buy yet; wait until ~20s before this candle
         # ends, then try every tick so a failed order retries
         # before candle end. Quote the
         # next candle first; >= 1.80x proceeds immediately as
@@ -2222,19 +2224,16 @@ class AutoTrader:
             except Exception:
                 q = None
             next_payout = q.get("payout") if q else None
-            if next_payout is None or \
-                    next_payout < ADVANCE_STEP2_IMMEDIATE_MIN_PAYOUT:
-                self._log_advance(
-                    pair, "waiting_late_window", certainty_dir,
-                    certainty=certainty,
-                    reason=(f"next payout "
-                            f"{next_payout:.4f}x in 1.75x-1.80x "
-                            f"band; trying from ~15s before candle end"
-                            if next_payout is not None else
-                            "next payout unknown; waiting for "
-                            "late window"),
-                    next_payout=next_payout, step=2)
-                return
+            self._log_advance(
+                pair, "waiting_late_window", certainty_dir,
+                certainty=certainty,
+                reason=(f"next payout {next_payout:.4f}x; "
+                        f"trying from ~20s before candle end"
+                        if next_payout is not None else
+                        "next payout unknown; waiting for "
+                        "late window"),
+                next_payout=next_payout, step=2)
+            return
         guard = f"{rnd['id']}-s2"
         if guard in self.entered \
                 or rnd["id"] in self.finished_rounds:

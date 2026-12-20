@@ -1716,7 +1716,7 @@ class Step2AdvanceTest(unittest.TestCase):
         m.run_colour, m.run_count = "green", PAIRS[pair]["n"]
         return t, base
 
-    def tick_losing(self, t, pair, base, tf_ms, before_ms=30_000):
+    def tick_losing(self, t, pair, base, tf_ms, before_ms=19_000):
         current = {"start_ms": base, "open_px": 100.0,
                    "close_px": 100.3}  # green: DOWN step 1 losing
         t.tick(base + tf_ms - before_ms,
@@ -1763,9 +1763,9 @@ class Step2AdvanceTest(unittest.TestCase):
 
     def test_all_timeframes_fire(self):
         # Sifat 2026-12-18 20:56: 5m, 15m and 1H alike.
-        for pair, tf_ms, before in (("BTC5M7", 300_000, 20_000),
-                                    ("BTC15", TF, 30_000),
-                                    ("BTC1H6", 3_600_000, 30_000)):
+        for pair, tf_ms, before in (("BTC5M7", 300_000, 19_000),
+                                    ("BTC15", TF, 19_000),
+                                    ("BTC1H6", 3_600_000, 19_000)):
             t, base = self.make_step2_trader(pair=pair, tf_ms=tf_ms)
             self.tick_losing(t, pair, base, tf_ms, before)
             rnd = t.active[pair]
@@ -1865,10 +1865,13 @@ class Step2AdvanceTest(unittest.TestCase):
             rnd["step2_advance_fill"]["payout"], 1.77)
         t.stop()
 
-    def test_182_buys_immediately(self):
-        # >= 1.80x keeps the old immediate behaviour at T-30s.
+    def test_182_waits_for_late_window(self):
+        # Sifat 2026-12-20 21:15: ALL step-2 advance placement
+        # waits until ~20s before candle close, even >= 1.80x.
         t, base = self.make_step2_trader(next_payout=1.82)
         self.tick_losing(t, "BTC15", base, TF, before_ms=30_000)
+        self.assertFalse(t.active["BTC15"].get("step2_advance"))
+        self.tick_losing(t, "BTC15", base, TF, before_ms=19_000)
         rnd = t.active["BTC15"]
         self.assertTrue(rnd.get("step2_advance"))
         self.assertAlmostEqual(
@@ -1935,9 +1938,8 @@ class Step2AdvanceTest(unittest.TestCase):
         self.tick_losing(t, "BTC15", base, TF, before_ms=10_000)
         entry_quotes = [c for c in t._advance_client.calls
                         if not c[3]]
-        # 2 quotes = late-window gate quote + entry quote
-        # (2026-12-20); still exactly one placed step 2.
-        self.assertEqual(len(entry_quotes), 2)
+        # 1 entry quote; still exactly one placed step 2.
+        self.assertEqual(len(entry_quotes), 1)
         self.assertTrue(t.active["BTC15"].get("step2_advance"))
         t.tick(base + TF + 120_000,
                candles_by_pair={"BTC15": [candle(base, "green")]})
@@ -1970,7 +1972,7 @@ class Step2AdvanceTest(unittest.TestCase):
             "started_ms": base}
         current = {"start_ms": base, "open_px": 100.0,
                    "close_px": 100.3}
-        t.tick(base + TF - 30_000, candles_by_pair={"BTC15": []},
+        t.tick(base + TF - 19_000, candles_by_pair={"BTC15": []},
                current_by_pair={"BTC15": current})
         rnd = t.active["BTC15"]
         self.assertEqual(client.places, 1)
@@ -2024,10 +2026,10 @@ class Step2AdvanceTest(unittest.TestCase):
             "started_ms": base}
         current = {"start_ms": base, "open_px": 100.0,
                    "close_px": 100.3}
-        t.tick(base + TF - 30_000, candles_by_pair={"BTC15": []},
+        t.tick(base + TF - 19_000, candles_by_pair={"BTC15": []},
                current_by_pair={"BTC15": current})
         self.assertEqual(client.places, 1)
-        t._process_pending_verify(base + TF - 20_000)
+        t._process_pending_verify(base + TF - 15_000)
         rnd = t.active["BTC15"]
         self.assertFalse(rnd["step2_advance"])  # re-armed
         self.assertEqual(rnd["state"], "awaiting_settle")
@@ -5147,7 +5149,7 @@ class Dec19BatchTest(unittest.TestCase):
         # Step-2 advance retry window (Sifat 2026-12-20 21:03):
         # tick lands near boundary-15.3s, then every ~3s so a
         # failed advance order retries before candle end.
-        self.assertAlmostEqual(w(boundary - 18.0), 2.7)
+        self.assertAlmostEqual(w(boundary - 23.0), 2.7)
         self.assertEqual(w(boundary - 14.0), 3.0)
         self.assertEqual(w(boundary - 5.0), 3.0)
         # Just after: 1s ticks through the first ~3s.
