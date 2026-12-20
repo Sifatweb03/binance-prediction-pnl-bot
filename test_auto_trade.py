@@ -1832,9 +1832,10 @@ class Step2AdvanceTest(unittest.TestCase):
                 rnd["step2_advance_fill"]["payout"], payout)
             t.stop()
 
-    def test_175_band_waits_until_2s_before_end(self):
-        # Sifat 2026-12-20 17:53: 1.77x at T-30s must NOT buy
-        # yet; at T-2s, still >= 1.75x, it buys.
+    def test_175_band_waits_until_15s_before_end(self):
+        # Sifat 2026-12-20 17:53, revised 21:03: 1.77x at T-30s
+        # must NOT buy yet; from T-15s, still >= 1.75x, it buys
+        # (earlier than the old T-2s so failures can retry).
         t, base = self.make_step2_trader(next_payout=1.77)
         self.tick_losing(t, "BTC15", base, TF, before_ms=30_000)
         rnd = t.active["BTC15"]
@@ -1842,7 +1843,22 @@ class Step2AdvanceTest(unittest.TestCase):
         self.assertEqual(len(rnd["fills"]), 1)
         self.assertEqual(t.health()["last_advance"]["decision"],
                          "waiting_late_window")
-        self.tick_losing(t, "BTC15", base, TF, before_ms=2_000)
+        self.tick_losing(t, "BTC15", base, TF, before_ms=14_000)
+        rnd = t.active["BTC15"]
+        self.assertTrue(rnd.get("step2_advance"))
+        self.assertAlmostEqual(
+            rnd["step2_advance_fill"]["payout"], 1.77)
+        t.stop()
+
+    def test_175_band_retries_after_failed_try(self):
+        # Sifat 2026-12-20 21:03: a failed try inside the last
+        # ~15s must retry on the next tick, not sit idle until
+        # candle end (21:00 single T-2s try failed, no retry).
+        t, base = self.make_step2_trader(next_payout=None)
+        self.tick_losing(t, "BTC15", base, TF, before_ms=14_000)
+        self.assertFalse(t.active["BTC15"].get("step2_advance"))
+        t._advance_client.next_payout = 1.77
+        self.tick_losing(t, "BTC15", base, TF, before_ms=10_000)
         rnd = t.active["BTC15"]
         self.assertTrue(rnd.get("step2_advance"))
         self.assertAlmostEqual(
@@ -5128,11 +5144,12 @@ class Dec19BatchTest(unittest.TestCase):
         self.assertEqual(boundary % 300, 0)
         # Just before boundary: tick at boundary +0.3s.
         self.assertAlmostEqual(w(boundary - 2.0), 2.3)
-        # Late-window tick at boundary-2.3s (step-2 advance
-        # 1.75x-1.80x band, Sifat 2026-12-20): a tick at T-5s
-        # waits only to T-2.3s, not past the boundary.
-        self.assertAlmostEqual(w(boundary - 5.0), 2.7)
-        self.assertAlmostEqual(w(boundary - 7.0), 4.7)
+        # Step-2 advance retry window (Sifat 2026-12-20 21:03):
+        # tick lands near boundary-15.3s, then every ~3s so a
+        # failed advance order retries before candle end.
+        self.assertAlmostEqual(w(boundary - 18.0), 2.7)
+        self.assertEqual(w(boundary - 14.0), 3.0)
+        self.assertEqual(w(boundary - 5.0), 3.0)
         # Just after: 1s ticks through the first ~3s.
         self.assertEqual(w(boundary + 0.3), 1.0)
         self.assertEqual(w(boundary + 1.3), 1.0)
