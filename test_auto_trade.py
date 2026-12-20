@@ -4758,13 +4758,15 @@ class FiveItems20261218EveningTest(unittest.TestCase):
     # ----- 4. decision log bounded + healthz field -----
     def test_decision_log_bounded_and_in_health(self):
         t = make_trader()
-        for i in range(30):
+        for i in range(1100):
             t._log_decision("ETH", "normal", "filled", step=1,
                             direction="UP", reason=f"r{i}",
                             payout=2.0, fill_result="filled")
+        # Sifat 2026-12-21: keep 1000 stored, healthz shows 100.
+        self.assertEqual(len(t.entry_decisions), 1000)
         h = t.health()
-        self.assertEqual(len(h["entry_decisions"]), 20)
-        self.assertEqual(h["entry_decisions"][0]["reason"], "r29")
+        self.assertEqual(len(h["entry_decisions"]), 100)
+        self.assertEqual(h["entry_decisions"][0]["reason"], "r1099")
         self.assertIn("last_advance", h)
         self.assertIn("advance_by_pair", h)
         t.stop()

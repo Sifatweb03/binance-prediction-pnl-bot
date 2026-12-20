@@ -130,7 +130,7 @@ ADVANCE_STEP2_IMMEDIATE_MIN_PAYOUT = 1.80
 ADVANCE_STEP2_LATE_WINDOW_SEC = 20.0  # try inside last ~20s
 
 
-def advance_min_payout(step=1):
+def advance_min_payout(step=1, pair=None):
     return (ADVANCE_STEP2_MIN_PAYOUT if step == 2
             else ADVANCE_MIN_PAYOUT)
 
@@ -309,7 +309,7 @@ def entry_allowed(pair_key, elapsed_sec, payout, advance=False,
     if payout is None or payout > hi:
         return False
     if advance:
-        return payout >= advance_min_payout(step)
+        return payout >= advance_min_payout(step, pair_key)
     if payout < lo:
         return False
     if elapsed_sec > cfg["retry_sec"]:
@@ -333,9 +333,9 @@ def entry_block_reason(pair_key, elapsed_sec, payout, advance=False,
     if payout > 10.0 or payout <= 1.0:
         return (f"quote sanity rejected payout {payout:.2f}x "
                 "(wrong/expired market suspected); no order")
-    if advance and payout < advance_min_payout(step):
+    if advance and payout < advance_min_payout(step, pair_key):
         return (f"payout {payout:.2f}x below "
-                f"{advance_min_payout(step):.2f}x advance rule")
+                f"{advance_min_payout(step, pair_key):.2f}x advance rule")
     if payout < lo:
         return f"payout {payout:.2f}x below {lo:.2f}x band"
     if payout > hi:
@@ -1209,8 +1209,8 @@ class AutoTrader:
     # Volume, so /data/state.json.entry-decisions.json), in its
     # own small file so a log write can never corrupt main
     # state. Entries are already sanitized (no stake/balance/
-    # PnL/user id/secrets). Keep 100 stored; /healthz shows 20.
-    DECISION_LOG_KEEP = 100
+    # PnL/user id/secrets). Keep 1000 stored; /healthz shows 100.
+    DECISION_LOG_KEEP = 1000  # Sifat 2026-12-21: 100 -> 1000
 
     def _decision_log_file(self):
         return self.state_file + ".entry-decisions.json"
@@ -1795,7 +1795,7 @@ class AutoTrader:
         lo, hi = cfg["band"]
         if advance:
             return (f"advance payout >= "
-                    f"{advance_min_payout(step):.2f}x, "
+                    f"{advance_min_payout(step, pair):.2f}x, "
                     f"band max {hi:.2f}x")
         return (f"band {lo:.2f}x-{hi:.2f}x, first "
                 f"{cfg['early_sec'] / 60:g} min >= "
@@ -3121,7 +3121,7 @@ class AutoTrader:
                 "last_advance": self.last_advance,
                 "advance_by_pair": dict(self.advance_by_pair),
                 "entry_decisions": list(
-                    reversed(self.entry_decisions[-20:])),
+                    reversed(self.entry_decisions[-100:])),
                 "tick_duration_ms": self.tick_duration_ms,
                 "tick_max_ms": self.tick_max_ms,
                 "last_market_debug": self.last_market_debug,
