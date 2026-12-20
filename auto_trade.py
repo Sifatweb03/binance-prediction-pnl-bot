@@ -37,8 +37,8 @@ Strategy (exact, from his bot v4.18.6):
   (PAPER_USE_QUOTES=1 + keys); without quotes paper skips advance
   and normal paper entry still tries.
   Advance payout rule (Sifat 2026-12-18 19:26): next-candle
-  payout >= 1.88x step 1 / >= 1.80x step 2 (Sifat
-  2026-12-19: missed step 2 books -$1 certain) and inside
+  payout >= 1.88x step 1 / >= 1.75x step 2 (Sifat
+  2026-12-20: missed step 2 books -$1 certain) and inside
   the band max;
   the normal early rule does NOT apply to advance. Below 1.88x,
   advance is skipped and normal entry still
@@ -55,7 +55,7 @@ Strategy (exact, from his bot v4.18.6):
   market
   price last only), step 1 is certainly losing, so step 2 is
   placed early on the next candle at the step-2 stake, same
-  direction, only at next payout >= 1.80x within band max. Same
+  direction, only at next payout >= 1.75x within band max. Same
   per-timeframe toggles. Skipped/unfilled -> normal step 2 entry
   proceeds. If step 1 flips and wins anyway, the placed step 2
   trade is real: both steps book honestly, no second step 2.
@@ -113,7 +113,7 @@ DEFAULTS_VERSION = 2
 ADVANCE_PAYOUT_RANGE = (1.00, 1.04)  # step 1, same-direction
 ADVANCE_STEP2_PAYOUT_RANGE = (1.00, 1.06)  # step 2 certainty
 ADVANCE_MIN_PAYOUT = 1.88  # Sifat 2026-12-18: step-1 advance floor
-ADVANCE_STEP2_MIN_PAYOUT = 1.80  # Sifat 2026-12-19: step-2 advance
+ADVANCE_STEP2_MIN_PAYOUT = 1.75  # Sifat 2026-12-20: step-2 advance
 # floor lower: a missed step 2 books the step-1 loss certain.
 
 
@@ -287,7 +287,7 @@ def entry_allowed(pair_key, elapsed_sec, payout, advance=False,
     """Band + early-entry rule. Pure function, unit-tested.
 
     Advance (Sifat 2026-12-18/19): step 1 payout >= 1.88x,
-    step 2 >= 1.80x, within band max, every timeframe; the
+    step 2 >= 1.75x, within band max, every timeframe; the
     normal early rule (1.93x 15m/1H, 1.90x 5m) does not apply
     to advance. Normal entry rules are unchanged.
     """
@@ -2065,7 +2065,7 @@ class AutoTrader:
         (payout 1.00x-1.06x / no-liquidity = certainty / market
         price last only). Then step 2 is placed early on the next
         candle, same direction, step-2 stake, only at next payout
-        >= 1.80x within band max. Same per-timeframe toggle.
+        >= 1.75x within band max. Same per-timeframe toggle.
         Skipped/unfilled -> normal step 2 entry proceeds. A placed
         step 2 (filled or pending-verify) blocks any normal step 2
         (guard held); if step 1 flips and wins, both steps book
