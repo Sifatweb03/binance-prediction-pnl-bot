@@ -286,8 +286,11 @@ PAIRS = {
     "BTC5M7": {"asset": "BTC", "symbol": "BTCUSDT", "tf_sec": 300, "n": 7,
                "default_on": True, "label": "BTC 5m N=7",
                "title_names": ("bitcoin", "btc"), **_BAND_5M},
+    "ETH5M4": {"asset": "ETH", "symbol": "ETHUSDT", "tf_sec": 300, "n": 4,
+               "default_on": True, "label": "Eth 5m n=4",
+               "title_names": ("ethereum", "eth"), **_BAND_5M},
     "NVDA15": {"asset": "NVDA", "symbol": "NVDA", "tf_sec": 900, "n": 5,
-               "default_on": False, "label": "NVDA 15m N=5",
+               "default_on": True, "label": "NVDA 15m N=5",
                "title_names": ("nvidia", "nvda"), **_BAND_15M},
     "BTC1H6": {"asset": "BTC", "symbol": "BTCUSDT", "tf_sec": 3600, "n": 6,
                "default_on": True, "default_stakes": {1: 2.0, 2: 4.0}, "label": "BTC 1H N=6",
@@ -397,10 +400,16 @@ def us_market_open(now_ms):
 
 
 def pair_market_open(pair_key, now_ms):
-    """NVDA15 is gated to US hours; every other pair trades 24/7."""
-    if PAIRS[pair_key]["asset"] != "NVDA":
-        return True
-    return us_market_open(now_ms)
+    """All pairs trade whenever Binance lists a market.
+
+    NVDA US-hours gating removed (Sifat 2026-12-21: as long as
+    the NVDA pair exists on Binance it stays ON in the bot,
+    pre/after-hours included). Entry still needs a listed
+    market, payout in band and liquidity, so off-hours simply
+    skip when Binance has nothing tradeable. Manual toggle OFF
+    still works via pairs_on.
+    """
+    return True
 
 
 def is_liquidity_error(exc):
@@ -2609,7 +2618,7 @@ class AutoTrader:
         self._notify_safe(
             f"{'🔴 LIVE trade' if rnd['mode'] == 'live' else '📄 Paper trade'}"
             f"{' · ⏩ ADVANCE' if fill.get('advance') else ''}"
-            f" · {pair} {rnd['direction'].title()}"
+            f" · {pair_label(pair)} {rnd['direction'].title()}"
             f" · step {rnd['step']} · ${stake:g}"
             f" @ {fill['payout']:.2f}x · {now_dhaka} Dhaka"
             f"{' (simulated payout)' if fill.get('simulated') else ''}",
@@ -3122,7 +3131,7 @@ class AutoTrader:
             f"{icon} {'LIVE' if rnd['mode'] == 'live' else 'Paper'} result"
             f"{' · ⏩ ADVANCE' if rnd.get('advance') or rnd.get('step2_advance') else ''}"
             f"{' (signal flipped)' if rnd.get('advance_flip') or rnd.get('step2_advance_flip') else ''}"
-            f" · {pair} {rnd['direction'].title()} {result}"
+            f" · {pair_label(pair)} {rnd['direction'].title()} {result}"
             + (f" · {reason}" if reason else "")
             + f" · round {rnd['pnl']:+.2f} USDT"
             + (f" · paper balance ${self.paper_balance:.2f}"

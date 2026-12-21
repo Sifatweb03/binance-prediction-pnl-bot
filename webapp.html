@@ -613,7 +613,31 @@ let data = null, todayData = null, botState = null;
 let shownTotal = 0, shownRoi = 0;
 const cache = {};
 let toastTimer = null;
+// Error toast cap (Sifat 2026-12-21): one error message shows
+// at most 5 times per Dhaka day, then stays suppressed.
+// Counts persist in localStorage; healthz/log still record.
+const _errToastCounts = (() => {
+  try {
+    const day = new Intl.DateTimeFormat("en-CA",
+      {timeZone: "Asia/Dhaka"}).format(new Date());
+    const saved = JSON.parse(
+      localStorage.getItem("errToastCap") || "{}");
+    return saved.day === day ? (saved.counts || {}) : {};
+  } catch (e) { return {}; }
+})();
+function _errToastAllowed(msg) {
+  const n = (_errToastCounts[msg] || 0) + 1;
+  _errToastCounts[msg] = n;
+  try {
+    const day = new Intl.DateTimeFormat("en-CA",
+      {timeZone: "Asia/Dhaka"}).format(new Date());
+    localStorage.setItem("errToastCap",
+      JSON.stringify({day: day, counts: _errToastCounts}));
+  } catch (e) {}
+  return n <= 5;
+}
 function toast(msg, kind) {
+  if (kind === "error" && !_errToastAllowed(msg)) return;
   const t = $("toast");
   t.textContent = msg; t.className = "show " + (kind || "");
   clearTimeout(toastTimer);
@@ -1074,11 +1098,11 @@ const BOT_PAIRS = {
   BTC15: "BTC15 · 15m N=2", ETH5: "ETH5 · 15m N=5", ETH1H: "ETH1H · 1h N=2",
   BTC: "BTC · 5m N=4", ETH: "ETH · 15m N=2", ETH3: "ETH3 · 15m N=3",
   BTC1H: "BTC1H · 1h N=2",
-  ETH5M7: "ETH 5m N=7", BTC5M7: "BTC 5m N=7", NVDA15: "NVDA 15m N=5",
+  ETH5M7: "ETH 5m N=7", ETH5M4: "Eth 5m n=4", BTC5M7: "BTC 5m N=7", NVDA15: "NVDA 15m N=5",
   BTC1H6: "BTC 1H N=6", ETH1H6: "ETH 1H N=6"
 };
 const BOT_PAIR_GROUPS = [
-  ["5m · band 1.93–2.50x · whole candle", ["BTC", "BTC5M7", "ETH5M7"]],
+  ["5m · band 1.93–2.50x · whole candle", ["BTC", "BTC5M7", "ETH5M7", "ETH5M4"]],
   ["15m · band 1.93–2.50x · whole candle", ["BTC15", "ETH5", "ETH", "ETH3", "NVDA15"]],
   ["1H · band 1.93–2.50x · whole candle", ["ETH1H", "BTC1H", "BTC1H6", "ETH1H6"]]
 ];

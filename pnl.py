@@ -511,13 +511,13 @@ BOT_PAIR_DISPLAY = {
     "BTC15": "BTC 15m", "ETH5": "ETH 15m", "ETH1H": "ETH 1H",
     "BTC": "BTC 5m", "ETH": "ETH 15m", "ETH3": "ETH 15m",
     "BTC1H": "BTC 1H",
-    "ETH5M7": "ETH 5m", "BTC5M7": "BTC 5m", "NVDA15": "NVDA 15m",
+    "ETH5M7": "ETH 5m", "ETH5M4": "ETH 5m", "BTC5M7": "BTC 5m", "NVDA15": "NVDA 15m",
     "BTC1H6": "BTC 1H", "ETH1H6": "ETH 1H",
 }
 _BOT_TF_MS = {"BTC15": 900_000, "ETH5": 900_000, "ETH1H": 3_600_000,
               "BTC": 300_000, "ETH": 900_000, "ETH3": 900_000,
               "BTC1H": 3_600_000,
-              "ETH5M7": 300_000, "BTC5M7": 300_000, "NVDA15": 900_000,
+              "ETH5M7": 300_000, "ETH5M4": 300_000, "BTC5M7": 300_000, "NVDA15": 900_000,
               "BTC1H6": 3_600_000, "ETH1H6": 3_600_000}
 
 

@@ -466,8 +466,12 @@ class PairSetTest(unittest.TestCase):
         t = make_trader()
         self.assertEqual(
             {k for k, v in t.pairs_on.items() if v},
-            {"BTC5M7", "ETH5M7", "ETH5", "ETH", "BTC1H6", "ETH1H6"})
-        for k in ("BTC", "BTC15", "ETH3", "NVDA15", "ETH1H", "BTC1H"):
+            {"BTC5M7", "ETH5M7", "ETH5M4", "ETH5", "ETH",
+             "BTC1H6", "ETH1H6"})
+        # NVDA15 default_on is True (always ON 2026-12-21) but
+        # the legacy auto_state.json copied on first boot may
+        # carry an older saved toggle; prod state has it ON.
+        for k in ("BTC", "BTC15", "ETH3", "ETH1H", "BTC1H"):
             self.assertFalse(t.pairs_on[k], k)
         for k in t.pair_stakes:
             want = {1: 2.0, 2: 4.0} if k in ("BTC1H6", "ETH1H6") \
@@ -513,8 +517,8 @@ class PairSetTest(unittest.TestCase):
                                     "sound": False}}, f)
         t = AutoTrader(state_file=path, notify=lambda x: None)
         self.assertEqual({k for k, v in t.pairs_on.items() if v},
-                         {"BTC5M7", "ETH5M7", "ETH5", "ETH",
-                          "BTC1H6", "ETH1H6"})
+                         {"BTC5M7", "ETH5M7", "ETH5M4", "ETH5",
+                          "ETH", "BTC1H6", "ETH1H6", "NVDA15"})
         self.assertEqual(t.pair_stakes["BTC1H6"], {1: 2.0, 2: 4.0})
         self.assertEqual(t.pair_stakes["ETH1H6"], {1: 2.0, 2: 4.0})
         self.assertEqual(t.pair_stakes["ETH5"], {1: 1.0, 2: 2.0})
@@ -1160,11 +1164,13 @@ class NewPairsTest(unittest.TestCase):
                   "BTC5M7": (300, 7, "BTC 5m N=7"),
                   "NVDA15": (900, 5, "NVDA 15m N=5"),
                   "BTC1H6": (3600, 6, "BTC 1H N=6"),
-                  "ETH1H6": (3600, 6, "ETH 1H N=6")}
+                  "ETH1H6": (3600, 6, "ETH 1H N=6"),
+                  "ETH5M4": (300, 4, "Eth 5m n=4")}
         for k, (tf, n, label) in expect.items():
             self.assertEqual((PAIRS[k]["tf_sec"], PAIRS[k]["n"]), (tf, n), k)
-            # Baked defaults 2026-12-17 23:53: only NVDA15 OFF here.
-            self.assertEqual(PAIRS[k]["default_on"], k != "NVDA15", k)
+            # All ON by default here (NVDA always ON and
+            # Eth 5m n=4 added ON, Sifat 2026-12-21).
+            self.assertTrue(PAIRS[k]["default_on"], k)
             self.assertEqual(pair_label(k), label)
         # Existing pairs unchanged and distinct from the new ones.
         self.assertEqual(PAIRS["BTC"]["n"], 4)
@@ -2204,13 +2210,13 @@ class MarketMatchingAllPairsTest(unittest.TestCase):
                   status="CLOSED"),
         ]
 
-    def test_all_12_pairs_both_directions(self):
+    def test_all_13_pairs_both_directions(self):
         from binance_client import find_market_candidates
         from auto_trade import PAIRS
         end15, topics = self._topics()
         end1h = end15 + 45 * 60_000  # 18:00 UTC = 1PM ET
         want = {"BTC": (end15, "btc5"), "BTC5M7": (end15, "btc5"),
-                "ETH5M7": (end15, "eth5"), "BTC15": (end15, "btc15"),
+                "ETH5M7": (end15, "eth5"), "ETH5M4": (end15, "eth5"), "BTC15": (end15, "btc15"),
                 "ETH5": (end15, "eth15"), "ETH": (end15, "eth15"),
                 "ETH3": (end15, "eth15"), "NVDA15": (end15, "nvda15"),
                 "BTC1H": (end1h, "btc1h"), "BTC1H6": (end1h, "btc1h"),
@@ -4204,7 +4210,7 @@ class BatchNotes20261218Test(unittest.TestCase):
         self.assertTrue(us_market_open(ms(2026, 7, 2, 1, 59)))
         self.assertFalse(us_market_open(ms(2026, 7, 2, 2, 0)))
 
-    def test_nvda_no_signal_outside_hours_toggle_kept(self):
+    def test_nvda_signals_outside_us_hours_always_on(self):
         from datetime import datetime
         from zoneinfo import ZoneInfo
         dhaka = ZoneInfo("Asia/Dhaka")
@@ -4216,15 +4222,17 @@ class BatchNotes20261218Test(unittest.TestCase):
         t.start_paper()
         closed = [candle(entry - (5 - i) * TF, "red")
                   for i in range(5)]
-        # Sync on 4, then the 5th closes outside hours: no signal.
+        # Sync on 4, then the 5th closes outside US hours:
+        # NVDA always ON (Sifat 2026-12-21), so it signals
+        # whenever a market/candles exist.
         t.tick(entry - TF + 60_000,
                candles_by_pair={"NVDA15": closed[:4]})
         t.tick(entry + 60_000, candles_by_pair={"NVDA15": closed})
-        self.assertNotIn("NVDA15", t.active)
+        self.assertIn("NVDA15", t.active)
         self.assertTrue(t.pairs_on["NVDA15"])  # toggle untouched
         st = t.status(now_ms=entry + 60_000)
-        self.assertEqual(st["run_state"]["NVDA15"]["label"],
-                         "Market closed")
+        self.assertNotEqual(st["run_state"]["NVDA15"]["label"],
+                            "Market closed")
         # Friday 20:45 Dhaka (US open): same run signals.
         entry2 = int(datetime(2026, 12, 18, 20, 45,
                               tzinfo=dhaka).timestamp() * 1000)
@@ -5487,3 +5495,37 @@ class Dec19BatchTest(unittest.TestCase):
         self.assertEqual(t.active["BTC15"]["fills"][-1]["stake"],
                          1.0)
         t.stop()
+
+
+class BatchDec21EveningTest(unittest.TestCase):
+    """NVDA always ON + Eth 5m n=4 + error toast cap."""
+
+    def test_eth5m4_pair_and_history_mapping(self):
+        from auto_trade import PAIRS, pair_label, entry_allowed
+        cfg = PAIRS["ETH5M4"]
+        self.assertEqual((cfg["tf_sec"], cfg["n"]), (300, 4))
+        self.assertTrue(cfg["default_on"])
+        self.assertEqual(pair_label("ETH5M4"), "Eth 5m n=4")
+        self.assertEqual(cfg["band"], (1.93, 2.50))
+        self.assertTrue(entry_allowed("ETH5M4", 10, 2.00))
+        self.assertFalse(entry_allowed("ETH5M4", 10, 1.92))
+        self.assertTrue(entry_allowed("ETH5M4", 10, 1.92,
+                                     advance=True, step=1))
+        self.assertTrue(entry_allowed("ETH5M4", 10, 1.75,
+                                     advance=True, step=2))
+        import pnl
+        self.assertEqual(pnl.BOT_PAIR_DISPLAY["ETH5M4"], "ETH 5m")
+        self.assertEqual(pnl._BOT_TF_MS["ETH5M4"], 300_000)
+        self.assertEqual(len(PAIRS), 13)
+
+    def test_nvda_market_open_always(self):
+        from auto_trade import pair_market_open, PAIRS
+        # Saturday 03:00 Dhaka epoch-ish: still open.
+        self.assertTrue(pair_market_open("NVDA15", 0))
+        self.assertTrue(PAIRS["NVDA15"]["default_on"])
+
+    def test_error_toast_cap_in_webapp(self):
+        html = open("webapp.html", encoding="utf-8").read()
+        self.assertIn("_errToastAllowed", html)
+        self.assertIn("return n <= 5;", html)
+        self.assertIn('ETH5M4: "Eth 5m n=4"', html)
