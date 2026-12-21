@@ -160,6 +160,22 @@ _LEDGER_CORRECTION_WINDOW_MS = (
     int(datetime(2026, 12, 18, 16, 20, tzinfo=DHAKA).timestamp()
         * 1000))
 
+# Second approved ledger correction (Sifat 2026-12-21 15:19
+# Dhaka): ETH Up round, step-1 candle 14:30-14:45 near-flat
+# (+$0.04). Binance settled Up WIN +1.13 (cost $1 claim $2.13,
+# single position in History), but Past Markets result was not
+# in yet and spot fallback read red, so bot booked step-1 loss
+# and wrongly took step 2 ($2, lost). Booked STOP -3.00; real
+# round PnL -0.87. Correction adds +2.13 to Bot PnL. The
+# near-flat settle-wait guard (deployed 15:01 same day)
+# prevents repeats.
+LEDGER_CORRECTION2_ID = "eth-2026-12-21-1430-nearflat-step2"
+_LEDGER_CORRECTION2_WINDOW_MS = (
+    int(datetime(2026, 12, 21, 14, 59, tzinfo=DHAKA).timestamp()
+        * 1000),
+    int(datetime(2026, 12, 21, 15, 10, tzinfo=DHAKA).timestamp()
+        * 1000))
+
 ERROR_ALERT_DEDUPE_SEC = 30 * 60  # max 1 alert per same error / 30 min
 
 
@@ -1036,6 +1052,7 @@ class AutoTrader:
                 for x in (s.get("ledger_corrections_done") or [])
                 if isinstance(x, str)}
             self._apply_ledger_correction()
+            self._apply_ledger_correction2()
             if s.get("defaults_version") != DEFAULTS_VERSION:
                 # One-time reset to Sifat's baked defaults (23:53
                 # screenshots): toggles, stakes, advance switches.
@@ -1168,6 +1185,81 @@ class AutoTrader:
         r["fills"] = []
         if LEDGER_CORRECTION_ID not in self.ledger_corrections:
             self.ledger_corrections.append(LEDGER_CORRECTION_ID)
+        self._save_state()
+
+    @staticmethod
+    def _is_nearflat_step2_round(r):
+        """Strict identity of the second approved correction
+        target: live ETH Up STOP pnl -3.00 finished 2026-12-21
+        14:59-15:10 Dhaka, fills step1 $1 @~2.087x and step2
+        $2 @~2.00x. Anything else: no match."""
+        if not isinstance(r, dict) or r.get("corrected_from"):
+            return False
+        if (r.get("pair") != "ETH" or r.get("mode") != "live"
+                or str(r.get("direction") or "").upper() != "UP"
+                or r.get("result") != "STOP"):
+            return False
+        try:
+            if abs(float(r.get("pnl")) + 3.0) > 0.005:
+                return False
+            finished = int(r.get("finished_ms") or 0)
+        except (TypeError, ValueError):
+            return False
+        lo, hi = _LEDGER_CORRECTION2_WINDOW_MS
+        if not lo <= finished < hi:
+            return False
+        fills = r.get("fills")
+        if not isinstance(fills, list) or len(fills) != 2:
+            return False
+        by_step = {}
+        for fill in fills:
+            if not isinstance(fill, dict):
+                return False
+            by_step[fill.get("step")] = fill
+        if set(by_step) != {1, 2}:
+            return False
+        try:
+            if abs(float(by_step[1].get("stake")) - 1.0) > 0.005:
+                return False
+            if abs(float(by_step[1].get("payout")) - 2.087) > 0.005:
+                return False
+            if abs(float(by_step[2].get("stake")) - 2.0) > 0.005:
+                return False
+            if abs(float(by_step[2].get("payout")) - 2.0) > 0.005:
+                return False
+        except (TypeError, ValueError):
+            return False
+        return True
+
+    def _apply_ledger_correction2(self):
+        """One-time, idempotent: ETH 2026-12-21 14:30 near-flat
+        round STOP -3.00 -> -0.87 (step 1 really won +1.13,
+        step 2 wrongly taken and lost -2.00). Result stays STOP
+        (net negative); fills are real and stay. Zero/multiple
+        matches change nothing and leave a /healthz note."""
+        if LEDGER_CORRECTION2_ID in self._ledger_corrections_done:
+            return
+        matches = [r for r in self.rounds
+                   if self._is_nearflat_step2_round(r)]
+        self._ledger_corrections_done.add(LEDGER_CORRECTION2_ID)
+        if len(matches) != 1:
+            self.error_alerter.alert(
+                f"ledger correction {LEDGER_CORRECTION2_ID}: "
+                f"{len(matches)} matches, no change")
+            self._save_state()
+            return
+        r = matches[0]
+        r["corrected_from"] = {
+            "correction_id": LEDGER_CORRECTION2_ID,
+            "result": r.get("result"), "pnl": r.get("pnl"),
+            "reason": r.get("reason", ""),
+            "fills": r.get("fills") or []}
+        r["result"] = "STOP"
+        r["pnl"] = -0.87
+        r["reason"] = ("corrected: step 1 won +1.13 (near-flat "
+                       "feed disagreement), step 2 wrongly taken")
+        if LEDGER_CORRECTION2_ID not in self.ledger_corrections:
+            self.ledger_corrections.append(LEDGER_CORRECTION2_ID)
         self._save_state()
 
     def _save_state(self):

@@ -4691,6 +4691,66 @@ class LedgerCorrectionTest(unittest.TestCase):
         self.assertEqual(t2.health()["ledger_corrections"], 0)
 
 
+class LedgerCorrection2Test(unittest.TestCase):
+    """Approved correction (Sifat 2026-12-21 15:19): ETH Up
+    near-flat round STOP -3.00 -> -0.87 (step1 won +1.13,
+    step2 wrongly taken, lost -2.00)."""
+
+    FINISHED = 1_797_843_630_000  # 2026-12-21 15:00:30 Dhaka
+
+    def _round(self, **over):
+        r = {"id": "r-eth", "pair": "ETH", "direction": "UP",
+             "mode": "live", "result": "STOP", "reason": "",
+             "advance": False, "advance_flip": False,
+             "last_payout": 2.0, "pnl": -3.0,
+             "fills": [{"step": 1, "stake": 1.0, "payout": 2.087},
+                       {"step": 2, "stake": 2.0, "payout": 2.0}],
+             "started_ms": self.FINISHED - 1_800_000,
+             "finished_ms": self.FINISHED}
+        r.update(over)
+        return r
+
+    def _trader(self, rounds):
+        fd, path = tempfile.mkstemp(suffix=".json")
+        os.close(fd)
+        with open(path, "w") as f:
+            json.dump({"defaults_version": 2, "rounds": rounds,
+                       "paper_balance": 50.0,
+                       "ledger_corrections": [
+                           "btc5m7-2026-12-18-1610-false-win"],
+                       "ledger_corrections_done": [
+                           "btc5m7-2026-12-18-1610-false-win"]}, f)
+        return AutoTrader(state_file=path, notify=lambda t: None)
+
+    def test_exact_match_corrected_once(self):
+        t = self._trader([self._round()])
+        r = t.rounds[0]
+        self.assertEqual(r["result"], "STOP")
+        self.assertEqual(r["pnl"], -0.87)
+        self.assertEqual(len(r["fills"]), 2)  # real fills stay
+        self.assertIn("corrected", r["reason"])
+        self.assertEqual(r["corrected_from"]["pnl"], -3.0)
+        self.assertEqual(t.health()["ledger_corrections"], 2)
+        self.assertEqual(t.bot_pnl("live")["windows"]["all"], -0.87)
+        self.assertEqual(t.bot_pnl("live")["losses"], 1)
+        t2 = AutoTrader(state_file=t.state_file,
+                        notify=lambda x: None)
+        self.assertEqual(t2.rounds[0]["pnl"], -0.87)
+        self.assertEqual(t2.health()["ledger_corrections"], 2)
+
+    def test_near_miss_untouched(self):
+        for v in [self._round(pnl=-2.0),
+                  self._round(pair="ETH5"),
+                  self._round(direction="DOWN"),
+                  self._round(finished_ms=self.FINISHED + 3_600_000),
+                  self._round(fills=[{"step": 1, "stake": 1.0,
+                                      "payout": 2.087}])]:
+            t = self._trader([v])
+            self.assertEqual(t.rounds[0]["pnl"], v["pnl"], v)
+            self.assertNotIn("corrected_from", t.rounds[0])
+            self.assertEqual(t.health()["ledger_corrections"], 1)
+
+
 class FiveItems20261218EveningTest(unittest.TestCase):
     """Sifat's 5 notes started 2026-12-18 19:27 Dhaka: open-trade
     stale fill, PnL dedupe, window-ended label, entry-decision
