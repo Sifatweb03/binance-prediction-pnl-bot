@@ -1078,9 +1078,9 @@ const BOT_PAIRS = {
   BTC1H6: "BTC 1H N=6", ETH1H6: "ETH 1H N=6"
 };
 const BOT_PAIR_GROUPS = [
-  ["5m · band 1.70–2.80x · priority 1.90x+", ["BTC", "BTC5M7", "ETH5M7"]],
-  ["15m · band 1.85–3.00x", ["BTC15", "ETH5", "ETH", "ETH3", "NVDA15"]],
-  ["1H · band 1.85–2.80x", ["ETH1H", "BTC1H", "BTC1H6", "ETH1H6"]]
+  ["5m · band 1.93–2.50x · whole candle", ["BTC", "BTC5M7", "ETH5M7"]],
+  ["15m · band 1.93–2.50x · whole candle", ["BTC15", "ETH5", "ETH", "ETH3", "NVDA15"]],
+  ["1H · band 1.93–2.50x · whole candle", ["ETH1H", "BTC1H", "BTC1H6", "ETH1H6"]]
 ];
 async function botApi(path, body) {
   const r = await api(path, body

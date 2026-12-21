@@ -132,9 +132,9 @@ migration); তারপর তোমার বদলানো setting-ই থ�
 **Stake edit:** প্রতিটা pair-এর step1/step2 stake Bot tab থেকে বদলানো
 যায় (step1 $0.50–$5, step2 $0.50–$10, step2 >= step1; max round
 loss = step1+step2 pair-এর নিচেই দেখায়)।
-Payout band: **5m-এ 1.70x–2.80x, priority 1.90x+** (প্রথম ২ মিনিট
-শুধু 1.90x বা বেশি, তারপর ৪ মিনিট পর্যন্ত 1.70x থেকে), 15m-এ
-1.85x–3.00x, 1h-এ 1.85x–2.80x। NVDA candle Yahoo Finance থেকে আসে
+Payout band: **সব timeframe-এ 1.93x–2.50x** (5m/15m/1h, দুই step-ই),
+পুরো candle ধরে খোঁজে (Sifat 2026-12-21)। Step 1 advance floor
+1.92x, step 2 advance 1.75x (শেষ ~২০ সেকেন্ডে)। NVDA candle Yahoo Finance থেকে আসে
 (US market খোলা থাকলেই), live market না মিললে skip + reason।
 **⏩ Advance Entry** (Bot tab-এ toggle: 15m/1H default ON, 5m default
 OFF): N−1টা closed candle একই রঙের আর চলতি candle-এর একই দিকের
@@ -147,8 +147,7 @@ Certainty check-এ full-stake quote লাগে না: $1 quote-এ Binance
 price দেখা হয়; তাতেও না হলে same-direction market-এ liquidity
 না থাকাটাই certainty ধরা হয় (Sifat rule 2026-12-18)। Paper-এ
 advance শুধু real quote থাকলে (`PAPER_USE_QUOTES=1`), না হলে normal
-paper entry-ই হবে। Advance-এ payout early
-rule-এর (15m/1H ≥2.00x, 5m ≥1.90x) নিচে থাকলে advance হবে না,
+paper entry-ই হবে। Advance-এ step 1 payout 1.92x-এর নিচে থাকলে advance হবে না,
 normal entry-ই হবে। Advance place হলে normal trigger duplicate
 হবে না; step 1 হারলে step 2 normal নিয়মেই হবে। শেষ মুহূর্তে
 candle উল্টে গেলে (flip) trade cancel হয় না — ledger/notification-এ

@@ -35,23 +35,75 @@ def make_trader(**kw):
 
 class BandTest(unittest.TestCase):
     def test_15m_band_and_early_rule(self):
-        # Sifat 2026-12-18: normal early rule 1.93x (was 2.00x).
-        self.assertTrue(entry_allowed("BTC15", 10, 1.96))    # early >=1.93
+        # Sifat 2026-12-21: band 1.93x-2.50x, whole candle.
+        self.assertTrue(entry_allowed("BTC15", 10, 1.96))
         self.assertTrue(entry_allowed("BTC15", 10, 1.93))
-        self.assertFalse(entry_allowed("BTC15", 10, 1.92))   # early <1.93
+        self.assertFalse(entry_allowed("BTC15", 10, 1.92))  # below band
         self.assertTrue(entry_allowed("BTC15", 10, 2.10))
         self.assertTrue(entry_allowed("BTC15", 100, 1.95))
         self.assertFalse(entry_allowed("BTC15", 100, 1.80))  # below band
-        self.assertFalse(entry_allowed("BTC15", 100, 3.10))  # above band
-        self.assertFalse(entry_allowed("BTC15", 301, 2.10))  # window over
+        self.assertFalse(entry_allowed("BTC15", 100, 2.51))  # above band
+        self.assertTrue(entry_allowed("BTC15", 899, 2.10))  # late candle
+        self.assertFalse(entry_allowed("BTC15", 901, 2.10))  # candle over
 
     def test_1h_band(self):
-        self.assertTrue(entry_allowed("ETH1H", 60, 1.96))    # early >=1.93
-        self.assertFalse(entry_allowed("ETH1H", 60, 1.92))   # early <1.93
+        self.assertTrue(entry_allowed("ETH1H", 60, 1.96))
+        self.assertFalse(entry_allowed("ETH1H", 60, 1.92))  # below band
         self.assertTrue(entry_allowed("ETH1H", 60, 2.00))
-        self.assertTrue(entry_allowed("ETH1H", 200, 2.80))
-        self.assertFalse(entry_allowed("ETH1H", 200, 2.90))
-        self.assertFalse(entry_allowed("ETH1H", 601, 2.10))
+        self.assertTrue(entry_allowed("ETH1H", 200, 2.50))
+        self.assertFalse(entry_allowed("ETH1H", 200, 2.51))
+        self.assertTrue(entry_allowed("ETH1H", 3599, 2.10))  # late candle
+        self.assertFalse(entry_allowed("ETH1H", 3601, 2.10))
+
+    def test_normal_retry_never_gives_up_before_candle_end(self):
+        # Sifat 2026-12-21: normal entry retries again and again
+        # for the whole candle until band is hit or candle ends.
+        for pair, tf in (("BTC5M7", 300), ("ETH", 900),
+                         ("ETH1H", 3600)):
+            for elapsed in (0, tf // 2, tf - 11, tf - 1):
+                self.assertTrue(
+                    entry_allowed(pair, elapsed, 2.00), (pair, elapsed))
+                self.assertFalse(
+                    entry_allowed(pair, elapsed, 1.92), (pair, elapsed))
+            self.assertFalse(entry_allowed(pair, tf + 1, 2.00), pair)
+
+    def test_normal_entry_retries_until_late_candle_band_hit(self):
+        # Sifat 2026-12-21: "bar bar retry korbe theme thakbe na"
+        # -- below-band skips never give up; a payout entering
+        # 1.93x-2.50x near candle end still fills.
+        class SeqClient:
+            def __init__(self):
+                self.payout = 1.50
+                self.calls = 0
+
+            def quote_for(self, pair, direction, stake, end_ms):
+                self.calls += 1
+                return {"payout": self.payout, "quote_id": "q1"}
+
+        client = SeqClient()
+        os.environ["PAPER_USE_QUOTES"] = "1"
+        self.addCleanup(os.environ.pop, "PAPER_USE_QUOTES", None)
+        t = make_trader(notify=lambda x: None,
+                        live_client_factory=lambda: client)
+        t.set_pairs({"ETH": True})
+        t.start_paper()
+        base = 1_700_000_100_000
+        rnd = {"id": f"ETH-{base}", "pair": "ETH",
+               "direction": "DOWN", "run_colour": "green", "step": 1,
+               "state": "awaiting_entry", "candle_start_ms": base,
+               "mode": "paper", "pnl": 0.0, "fills": [],
+               "started_ms": base}
+        t.active["ETH"] = rnd
+        # Retry every ~10s for almost the whole 15m candle.
+        for elapsed in range(0, 890, 10):
+            t._try_entry("ETH", base + elapsed * 1000)
+            self.assertEqual(rnd["state"], "awaiting_entry")
+        self.assertGreater(client.calls, 80)  # kept retrying
+        client.payout = 2.00  # enters band late in candle
+        t._try_entry("ETH", base + 895_000)
+        self.assertIn(rnd["state"],
+                      ("awaiting_settle", "awaiting_verify"))
+        t.stop()
 
 
 class MachineTest(unittest.TestCase):
@@ -359,18 +411,17 @@ class PairSetTest(unittest.TestCase):
         self.assertEqual((PAIRS["ETH3"]["tf_sec"], PAIRS["ETH3"]["n"]), (900, 3))
         self.assertEqual((PAIRS["BTC1H"]["tf_sec"], PAIRS["BTC1H"]["n"]),
                          (3600, 2))
-        # 5m band 1.70-2.80 priority 1.90+ (Sifat 2026-12-17),
-        # 1h band rules unchanged
+        # Band 1.93-2.50 whole candle, all timeframes
+        # (Sifat 2026-12-21).
         self.assertTrue(entry_allowed("BTC", 100, 1.95))
-        self.assertTrue(entry_allowed("BTC", 10, 1.95))   # >=1.90 early
-        self.assertFalse(entry_allowed("BTC", 10, 1.80))  # early <1.90
-        self.assertTrue(entry_allowed("BTC", 150, 1.80))  # after 2 min
-        self.assertTrue(entry_allowed("BTC", 150, 1.70))
-        self.assertFalse(entry_allowed("BTC", 150, 1.69))  # below band
-        self.assertFalse(entry_allowed("BTC", 150, 2.81))  # above band
-        self.assertFalse(entry_allowed("BTC", 241, 1.95))  # window over
-        self.assertFalse(entry_allowed("BTC1H", 200, 2.90))
-        self.assertTrue(entry_allowed("BTC1H", 200, 2.80))
+        self.assertTrue(entry_allowed("BTC", 10, 1.95))
+        self.assertFalse(entry_allowed("BTC", 10, 1.92))  # below band
+        self.assertFalse(entry_allowed("BTC", 150, 1.80))
+        self.assertTrue(entry_allowed("BTC", 299, 1.93))  # late candle
+        self.assertFalse(entry_allowed("BTC", 150, 2.51))  # above band
+        self.assertFalse(entry_allowed("BTC", 301, 1.95))  # candle over
+        self.assertFalse(entry_allowed("BTC1H", 200, 2.51))
+        self.assertTrue(entry_allowed("BTC1H", 200, 2.50))
 
     def test_migration_resets_to_baked_defaults_once(self):
         # Old saved state (no defaults_version): toggles/stakes/
@@ -884,10 +935,10 @@ class NotificationTest(unittest.TestCase):
 
     def test_unfilled_reason_formatting(self):
         self.assertEqual(entry_block_reason("ETH1H", 300, 1.62),
-                         "payout 1.62x below 1.85x band")
+                         "payout 1.62x below 1.93x band")
         self.assertEqual(entry_block_reason("ETH1H", 300, 3.10),
-                         "payout 3.10x above 2.80x band max")
-        self.assertIn("1.93x early rule",
+                         "payout 3.10x above 2.50x band max")
+        self.assertIn("below 1.93x band",
                       entry_block_reason("ETH1H", 60, 1.92))
         self.assertEqual(entry_block_reason("ETH1H", 300, 2.10), "")
 
@@ -914,10 +965,10 @@ class NotificationTest(unittest.TestCase):
         t._finish_round("ETH1H", rnd, filled=False, last_colour="green")
         results = [m for m in msgs if "LIVE result" in m]
         self.assertEqual(len(results), 1, msgs)
-        self.assertIn("UNFILLED · payout 1.62x below 1.85x band",
+        self.assertIn("UNFILLED · payout 1.62x below 1.93x band",
                       results[0])
         self.assertEqual(t.rounds[0]["reason"],
-                         "payout 1.62x below 1.85x band")
+                         "payout 1.62x below 1.93x band")
         self.assertEqual(t.rounds[0]["last_payout"], 1.62)
 
 
@@ -1046,18 +1097,18 @@ class NewPairsTest(unittest.TestCase):
         self.assertEqual(PAIRS["BTC"]["n"], 4)
         self.assertEqual(PAIRS["ETH1H"]["n"], 2)
         self.assertEqual(PAIRS["BTC1H"]["n"], 2)
-        # 5m band on all 5m pairs, 15m band on NVDA, 1h on 1H6.
-        self.assertEqual(PAIRS["ETH5M7"]["band"], (1.70, 2.80))
-        self.assertEqual(PAIRS["BTC"]["band"], (1.70, 2.80))
-        self.assertEqual(PAIRS["NVDA15"]["band"], (1.85, 3.00))
-        self.assertEqual(PAIRS["BTC1H6"]["band"], (1.85, 2.80))
+        # One band 1.93-2.50 on every pair (Sifat 2026-12-21).
+        for k in ("ETH5M7", "BTC", "NVDA15", "BTC1H6", "ETH"):
+            self.assertEqual(PAIRS[k]["band"], (1.93, 2.50), k)
+            self.assertEqual(PAIRS[k]["retry_sec"],
+                             PAIRS[k]["tf_sec"], k)
 
     def test_5m_priority_reason(self):
         r = entry_block_reason("ETH5M7", 30, 1.80)
-        self.assertIn("1.90x early rule", r)
-        self.assertIn("below 1.70x band",
+        self.assertIn("below 1.93x band", r)
+        self.assertIn("below 1.93x band",
                       entry_block_reason("BTC5M7", 150, 1.60))
-        self.assertEqual(entry_block_reason("BTC5M7", 150, 1.75), "")
+        self.assertEqual(entry_block_reason("BTC5M7", 290, 2.00), "")
 
     def test_nvda_yahoo_parse_mocked(self):
         from auto_trade import parse_yahoo_candles
@@ -1579,13 +1630,15 @@ class AdvanceEntryTest(unittest.TestCase):
         t.stop()
 
     def test_low_payout_skips_advance_normal_entry_tries(self):
-        # Advance quote 1.87x < 1.88x advance rule: skip advance;
-        # normal entry after candle open fills at 1.87x (band ok).
-        t = self.make_advance_trader(next_payout=1.87)
+        # Advance quote 1.91x < 1.92x advance rule: skip advance;
+        # normal entry keeps searching and fills once payout is
+        # inside the 1.93x-2.50x band (Sifat 2026-12-21).
+        t = self.make_advance_trader(next_payout=1.91)
         entry = self.find_entry("BTC15", TF, lambda p: True)
         closed = self.drive_advance(t, entry)
-        self.assertNotIn("BTC15", t.active)  # advance skipped (<1.88x)
-        # Normal trigger at candle open still enters (band 1.85x+).
+        self.assertNotIn("BTC15", t.active)  # advance skipped (<1.92x)
+        # Normal trigger at candle open enters once in band.
+        t._advance_client.next_payout = 2.00
         closed = closed + [candle(entry - TF, "green")]
         t.tick(entry + 120_000, candles_by_pair={"BTC15": closed})
         self.assertIn("BTC15", t.active)
@@ -3880,8 +3933,8 @@ class BatchNotes20261218Test(unittest.TestCase):
         self.assertEqual(adv["decision"], "entry_skipped")
         self.assertEqual(adv["next_payout"], 1.83)
         self.assertIn("1.83x", adv["reason"])
-        # Advance rule since 2026-12-18 21:50: >= 1.88x.
-        self.assertIn("1.88x advance rule", adv["reason"])
+        # Advance rule since 2026-12-21: step 1 >= 1.92x.
+        self.assertIn("1.92x advance rule", adv["reason"])
         self.assertEqual(t.health()["last_advance"]["next_payout"],
                          1.83)
         self.assertNotIn("BTC5M7", t.active)
@@ -4568,7 +4621,7 @@ class LedgerCorrectionTest(unittest.TestCase):
 class FiveItems20261218EveningTest(unittest.TestCase):
     """Sifat's 5 notes started 2026-12-18 19:27 Dhaka: open-trade
     stale fill, PnL dedupe, window-ended label, entry-decision
-    log in /healthz, advance payout >= 1.88x."""
+    log in /healthz, advance payout >= 1.92x (2026-12-21)."""
 
     def setUp(self):
         os.environ["PAPER_USE_QUOTES"] = "1"
@@ -4576,34 +4629,34 @@ class FiveItems20261218EveningTest(unittest.TestCase):
     def tearDown(self):
         os.environ.pop("PAPER_USE_QUOTES", None)
 
-    # ----- 5. advance 1.88x rule, normal early 1.93x -----
+    # ----- 5. advance 1.92x rule, normal band 1.93x-2.50x -----
     def test_advance_payout_rule_unit(self):
-        # Advance (Sifat 2026-12-18 21:50): 1.88 fires on every
-        # timeframe step1+step2, 1.87 skips, band max applies.
+        # Advance step 1 (Sifat 2026-12-21): 1.92 fires on every
+        # timeframe, 1.91 skips, band max 2.50x applies.
         for pair in ("BTC5M7", "ETH", "ETH1H"):
-            self.assertTrue(entry_allowed(pair, 0, 1.88,
+            self.assertTrue(entry_allowed(pair, 0, 1.92,
                                           advance=True), pair)
-            self.assertFalse(entry_allowed(pair, 0, 1.87,
+            self.assertFalse(entry_allowed(pair, 0, 1.91,
                                            advance=True), pair)
-        self.assertFalse(entry_allowed("ETH", 0, 3.10, advance=True))
+        self.assertFalse(entry_allowed("ETH", 0, 2.51, advance=True))
         self.assertFalse(entry_allowed("BTC5M7", 0, 2.90,
                                        advance=True))
-        self.assertIn("1.88x advance rule",
+        self.assertIn("1.92x advance rule",
                       entry_block_reason("ETH", 0, 1.85,
                                          advance=True))
-        # Normal entry: 15m first 1.5 min needs 1.93x (Sifat
-        # 2026-12-18), so normal 1.92x blocked early, allowed later;
-        # 1.96x enters early. Advance is 1.88x.
+        # Normal entry: band 1.93x-2.50x whole candle, both steps.
         self.assertTrue(entry_allowed("ETH", 10, 1.96))
         self.assertFalse(entry_allowed("ETH", 10, 1.92))
-        self.assertTrue(entry_allowed("ETH", 100, 1.92))
+        self.assertFalse(entry_allowed("ETH", 800, 1.92))
+        self.assertTrue(entry_allowed("ETH", 800, 1.93))
         self.assertFalse(entry_allowed("BTC5M7", 10, 1.85))
-        self.assertTrue(entry_allowed("BTC5M7", 130, 1.85))
+        self.assertTrue(entry_allowed("BTC5M7", 290, 1.93))
 
     def _advance_trader(self, next_payout):
         client = _AdvanceQuoteClient(same_payout=1.0096,
                                      next_payout=next_payout)
         t = make_trader(live_client_factory=lambda: client)
+        t._advance_client = client
         t.set_pairs({"ETH": True})
         t.start_paper()
         base = 1_700_000_100_000 - (1_700_000_100_000 % TF)
@@ -4616,18 +4669,18 @@ class FiveItems20261218EveningTest(unittest.TestCase):
         return t, entry, closed
 
     def test_advance_fires_at_188_and_decision_logged(self):
-        t, entry, _ = self._advance_trader(1.88)
+        t, entry, _ = self._advance_trader(1.92)
         self.assertIn("ETH", t.active)
         self.assertTrue(t.active["ETH"]["advance"])
-        self.assertEqual(t.active["ETH"]["fills"][0]["payout"], 1.88)
+        self.assertEqual(t.active["ETH"]["fills"][0]["payout"], 1.92)
         dec = t.health()["entry_decisions"]
         adv = [d for d in dec if d["kind"] == "advance"]
         self.assertTrue(adv)
         self.assertEqual(adv[0]["decision"], "fired")
-        self.assertEqual(adv[0]["next_payout"], 1.88)
+        self.assertEqual(adv[0]["next_payout"], 1.92)
         self.assertEqual(adv[0]["fill_result"], "filled")
         self.assertEqual(adv[0]["run_colour"], "red")
-        self.assertIn("1.88x", adv[0]["rule"])
+        self.assertIn("1.92x", adv[0]["rule"])
         # Sanitized: no stake/balance/PnL/user fields anywhere.
         for d in dec:
             for bad in ("stake", "balance", "pnl", "user_id"):
@@ -4635,15 +4688,16 @@ class FiveItems20261218EveningTest(unittest.TestCase):
         t.stop()
 
     def test_advance_skips_at_187_then_normal_fills_logged(self):
-        t, entry, closed = self._advance_trader(1.87)
-        self.assertNotIn("ETH", t.active)  # advance skipped <1.88
+        t, entry, closed = self._advance_trader(1.91)
+        self.assertNotIn("ETH", t.active)  # advance skipped <1.92
         dec = t.health()["entry_decisions"]
         adv = [d for d in dec if d["kind"] == "advance"]
         self.assertEqual(adv[0]["decision"], "entry_skipped")
-        self.assertEqual(adv[0]["next_payout"], 1.87)
-        self.assertIn("1.88x advance rule", adv[0]["reason"])
-        # Normal entry after candle open + early window fills at
-        # the same 1.87x (band 1.85x+) and is logged as normal.
+        self.assertEqual(adv[0]["next_payout"], 1.91)
+        self.assertIn("1.92x advance rule", adv[0]["reason"])
+        # Normal entry keeps searching the whole candle and fills
+        # once payout enters the 1.93x-2.50x band; logged normal.
+        t._advance_client.next_payout = 2.00
         closed = closed + [candle(entry - TF, "red")]
         t.tick(entry + 120_000, candles_by_pair={"ETH": closed})
         self.assertIn("ETH", t.active)
@@ -4652,7 +4706,7 @@ class FiveItems20261218EveningTest(unittest.TestCase):
         normal = [d for d in dec if d["kind"] == "normal"]
         self.assertTrue(normal)
         self.assertEqual(normal[0]["decision"], "filled")
-        self.assertEqual(normal[0]["payout"], 1.87)
+        self.assertEqual(normal[0]["payout"], 2.00)
         self.assertEqual(normal[0]["fill_result"], "filled")
         t.stop()
 
@@ -4687,33 +4741,33 @@ class FiveItems20261218EveningTest(unittest.TestCase):
         t.set_pairs({"ETH": True, "ETH1H": True})
         t.start_paper()
         now = 1_700_000_400_000
-        # ETH step 2: 15m window (5 min) passed, candle running.
+        # ETH step 2: whole 15m candle passed without fill.
         t.active["ETH"] = {
             "id": "x", "pair": "ETH", "direction": "UP",
             "run_colour": "red", "step": 2,
             "state": "awaiting_entry",
-            "candle_start_ms": now - 7 * 60_000, "mode": "live",
+            "candle_start_ms": now - 16 * 60_000, "mode": "live",
             "pnl": -1.0, "last_payout": 1.50,
-            "unfilled_reason": "payout 1.50x below 1.85x band",
+            "unfilled_reason": "payout 1.50x below 1.93x band",
             "fills": [{"step": 1, "stake": 1.0, "payout": 2.09}],
-            "started_ms": now - 7 * 60_000}
-        # ETH1H step 1: 1H window (10 min) passed, liquidity.
+            "started_ms": now - 16 * 60_000}
+        # ETH1H step 1: whole 1H candle passed, liquidity.
         t.active["ETH1H"] = {
             "id": "y", "pair": "ETH1H", "direction": "UP",
             "run_colour": "red", "step": 1,
             "state": "awaiting_entry",
-            "candle_start_ms": now - 12 * 60_000, "mode": "live",
+            "candle_start_ms": now - 61 * 60_000, "mode": "live",
             "pnl": 0.0, "fills": [],
             "unfilled_reason": "API error: Binance error -9000: "
                                "The market lacks enough liquidity",
-            "started_ms": now - 12 * 60_000}
+            "started_ms": now - 61 * 60_000}
         rows = {r["pair"]: r
                 for r in t.status(now_ms=now)["open_trades"]}
         self.assertEqual(rows["ETH"]["display_label"],
                          "Step 2 unfilled")
         self.assertTrue(rows["ETH"]["entry_window_ended"])
         self.assertEqual(rows["ETH"]["unfilled_reason"],
-                         "payout 1.50x below 1.85x band")
+                         "payout 1.50x below 1.93x band")
         self.assertIsNone(rows["ETH"]["payout"])
         self.assertEqual(rows["ETH1H"]["display_label"], "Unfilled")
         self.assertIn("-9000", rows["ETH1H"]["unfilled_reason"])
@@ -5108,15 +5162,16 @@ class SoldMergeGrouping20261218Test(unittest.TestCase):
 class Dec19BatchTest(unittest.TestCase):
     """Sifat 2026-12-19 batch: first check within ~3s of candle
     start, liquidity retry at reduced stake, step-2 advance
-    threshold 1.75x since 2026-12-20 (step 1 stays 1.88x)."""
+    threshold 1.75x since 2026-12-20 (step 1 1.92x since
+    2026-12-21)."""
 
     def test_advance_thresholds_by_step(self):
-        # Step 1 advance: 1.88x floor unchanged.
+        # Step 1 advance: 1.92x floor (Sifat 2026-12-21).
         self.assertFalse(entry_allowed("BTC15", 0, 1.85,
                                        advance=True, step=1))
-        self.assertFalse(entry_allowed("BTC15", 0, 1.87,
+        self.assertFalse(entry_allowed("BTC15", 0, 1.91,
                                        advance=True, step=1))
-        self.assertTrue(entry_allowed("BTC15", 0, 1.88,
+        self.assertTrue(entry_allowed("BTC15", 0, 1.92,
                                       advance=True, step=1))
         # Step 2 advance: 1.75x floor (Sifat 2026-12-20, was
         # 1.80x), all timeframes, band max.
@@ -5130,17 +5185,18 @@ class Dec19BatchTest(unittest.TestCase):
             self.assertFalse(entry_allowed(pair, 0, 1.74,
                                            advance=True, step=2),
                              pair)
-        self.assertFalse(entry_allowed("BTC15", 0, 3.01,
+        self.assertFalse(entry_allowed("BTC15", 0, 2.51,
                                        advance=True, step=2))
         self.assertIn("1.75x advance rule",
                       entry_block_reason("BTC15", 0, 1.74,
                                          advance=True, step=2))
-        self.assertIn("1.88x advance rule",
+        self.assertIn("1.92x advance rule",
                       entry_block_reason("BTC15", 0, 1.86,
                                          advance=True, step=1))
-        # Normal rules untouched.
+        # Normal: band 1.93x-2.50x whole candle.
         self.assertFalse(entry_allowed("BTC15", 10, 1.92))
-        self.assertTrue(entry_allowed("BTC15", 100, 1.86))
+        self.assertFalse(entry_allowed("BTC15", 800, 1.92))
+        self.assertTrue(entry_allowed("BTC15", 800, 1.93))
 
     def test_tick_wait_aligned_to_boundary(self):
         w = AutoTrader._tick_wait_sec

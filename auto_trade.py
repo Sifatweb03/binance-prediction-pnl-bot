@@ -23,11 +23,10 @@ Strategy (exact, from his bot v4.18.6):
   loss = step1+step2 shown in app). Validation: $0.50-$5 step1,
   $0.50-$10 step2, step2 >= step1. Hard caps in code whatever
   config says. Loss -> step2, then stop.
-- Payout bands: 5m 1.70x-2.80x, priority 1.90x+ (first 2 min only
-  >= 1.90x, then >= 1.70x until 4 min); 15m 1.85x-3.00x, retry
-  first 5 min every 10s, first 1.5 min only >= 1.93x; 1h
-  1.85x-2.80x, retry first 10 min, first 3 min only >= 1.93x.
-  Same step1+2.
+- Payout band (Sifat 2026-12-21): 1.93x-2.50x for ALL pairs/
+  timeframes (5m/15m/1h), both steps, searching the WHOLE candle
+  (retry window = full timeframe); no separate early rule since
+  the band floor is 1.93x.
 - ADVANCE ENTRY (Sifat 2026-12-17, payout rule): when N-1 closed
   candles are the same colour AND the current candle's SAME-direction
   payout is 1.00x-1.04x (market ~96%+ certain the current candle
@@ -37,10 +36,10 @@ Strategy (exact, from his bot v4.18.6):
   (PAPER_USE_QUOTES=1 + keys); without quotes paper skips advance
   and normal paper entry still tries.
   Advance payout rule (Sifat 2026-12-18 19:26): next-candle
-  payout >= 1.88x step 1 / >= 1.75x step 2 (Sifat
+  payout >= 1.92x step 1 (Sifat 2026-12-21; was 1.88x) / >= 1.75x step 2 (Sifat
   2026-12-20: missed step 2 books -$1 certain) and inside
   the band max;
-  the normal early rule does NOT apply to advance. Below 1.88x,
+  the normal early rule does NOT apply to advance. Below 1.92x,
   advance is skipped and normal entry still
   tries at candle open. A placed advance round blocks the normal
   trigger (no duplicate); step 2 proceeds normally after a step-1
@@ -114,7 +113,7 @@ DEFAULTS_VERSION = 2
 # because a missed step 2 books the step-1 loss certain.
 ADVANCE_PAYOUT_RANGE = (1.00, 1.04)  # step 1, same-direction
 ADVANCE_STEP2_PAYOUT_RANGE = (1.00, 1.06)  # step 2 certainty
-ADVANCE_MIN_PAYOUT = 1.88  # Sifat 2026-12-18: step-1 advance floor
+ADVANCE_MIN_PAYOUT = 1.92  # Sifat 2026-12-21: step-1 advance floor (was 1.88x)
 ADVANCE_STEP2_MIN_PAYOUT = 1.75  # Sifat 2026-12-20: step-2 advance
 # floor lower: a missed step 2 books the step-1 loss certain.
 # Timing (Sifat 2026-12-20 17:53, revised 21:03): the lowered
@@ -223,11 +222,14 @@ class ErrorAlerter:
         return True  # recorded for /healthz; never sent to Telegram
 
 
-_BAND_5M = {"band": (1.70, 2.80), "retry_sec": 240, "early_sec": 120,
-            "early_min_payout": 1.90}
-_BAND_15M = {"band": (1.85, 3.00), "retry_sec": 300, "early_sec": 90,
+# Sifat 2026-12-21: one band 1.93x-2.50x for every timeframe,
+# both steps, searching the whole candle (retry = full timeframe).
+# early_sec 0: no separate early rule, the floor is already 1.93x.
+_BAND_5M = {"band": (1.93, 2.50), "retry_sec": 300, "early_sec": 0,
+            "early_min_payout": 1.93}
+_BAND_15M = {"band": (1.93, 2.50), "retry_sec": 900, "early_sec": 0,
              "early_min_payout": 1.93}
-_BAND_1H = {"band": (1.85, 2.80), "retry_sec": 600, "early_sec": 180,
+_BAND_1H = {"band": (1.93, 2.50), "retry_sec": 3600, "early_sec": 0,
             "early_min_payout": 1.93}
 PAIRS = {
     # ON by default (Sifat's current set).
@@ -241,7 +243,7 @@ PAIRS = {
               "default_on": False, "title_names": ("ethereum", "eth"),
               **_BAND_1H},
     # OFF by default (added back 2026-12-17; toggle in app to enable).
-    # 5m band: 1.70x-2.80x, priority 1.90x+ (Sifat 2026-12-17).
+    # Band 1.93x-2.50x whole candle (Sifat 2026-12-21).
     "BTC": {"asset": "BTC", "symbol": "BTCUSDT", "tf_sec": 300, "n": 4,
             "default_on": False, "title_names": ("bitcoin", "btc"),
             **_BAND_5M},
@@ -299,10 +301,9 @@ def entry_allowed(pair_key, elapsed_sec, payout, advance=False,
                   step=1):
     """Band + early-entry rule. Pure function, unit-tested.
 
-    Advance (Sifat 2026-12-18/19): step 1 payout >= 1.88x,
-    step 2 >= 1.75x, within band max, every timeframe; the
-    normal early rule (1.93x 15m/1H, 1.90x 5m) does not apply
-    to advance. Normal entry rules are unchanged.
+    Advance: step 1 payout >= 1.92x (Sifat 2026-12-21),
+    step 2 >= 1.75x, within band max 2.50x, every timeframe.
+    Normal: band 1.93x-2.50x, whole candle, both steps.
     """
     cfg = PAIRS[pair_key]
     lo, hi = cfg["band"]
@@ -827,13 +828,11 @@ class BinanceFeed:
 def simulated_payout(round_id, pair_key=None):
     """Deterministic simulated payout inside the band, labelled.
 
-    15m/1h: 1.85x-2.30x as before. 5m: 1.70x-2.30x so paper also
-    exercises the 1.90x priority rule (early entries sometimes wait).
+    1.93x-2.30x for every timeframe (Sifat 2026-12-21 band
+    1.93x-2.50x), so paper entries still fill inside the band.
     """
     h = int(hashlib.sha256(round_id.encode()).hexdigest()[:8], 16)
-    if pair_key and PAIRS[pair_key]["tf_sec"] == 300:
-        return round(1.70 + (h % 61) / 100.0, 2)  # 1.70x - 2.30x
-    return round(1.85 + (h % 46) / 100.0, 2)  # 1.85x - 2.30x
+    return round(1.93 + (h % 38) / 100.0, 2)  # 1.93x - 2.30x
 
 
 def default_state_file():
@@ -1797,10 +1796,9 @@ class AutoTrader:
             return (f"advance payout >= "
                     f"{advance_min_payout(step, pair):.2f}x, "
                     f"band max {hi:.2f}x")
-        return (f"band {lo:.2f}x-{hi:.2f}x, first "
-                f"{cfg['early_sec'] / 60:g} min >= "
-                f"{cfg.get('early_min_payout', 2.00):.2f}x, "
-                f"retry {cfg['retry_sec'] // 60} min")
+        return (f"band {lo:.2f}x-{hi:.2f}x, "
+                f"search whole candle "
+                f"({cfg['retry_sec'] // 60} min)")
 
     def _log_decision(self, pair, kind, decision, step=1,
                       direction=None, reason="", certainty=None,
@@ -1901,7 +1899,7 @@ class AutoTrader:
         """Advance step-1 entry for the NEXT candle (see module doc).
 
         Commits a round ONLY if the advance order fills; a payout
-        below 1.88x skips advance entirely and the normal
+        below 1.92x skips advance entirely and the normal
         trigger at candle open still tries. No duplicate possible:
         a committed advance sets machine.in_round + active round, so
         the signal candle's close cannot fire the normal trigger.
@@ -2015,7 +2013,7 @@ class AutoTrader:
                               reason="duplicate guard")
             return
         try:
-            # elapsed=0; advance rule (>=1.88x, band max) applies
+            # elapsed=0; advance rule (>=1.92x step 1, band max) applies
             # inside _live_entry/_paper_entry via rnd["advance"].
             if rnd["mode"] == "live":
                 fill = self._live_entry(pair, rnd, stake, 0,
