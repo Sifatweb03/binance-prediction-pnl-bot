@@ -440,7 +440,12 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
                             return int((qs.get(name) or [default])[0])
                         except (TypeError, ValueError):
                             return default
-                    rounds = auto.rounds if auto is not None else []
+                    # Include still-open rounds so a settled
+                    # step-1 position labels BOT, not MINE, while
+                    # step 2 is still running (2026-12-21).
+                    rounds = (list(auto.rounds)
+                              + list(auto.active.values())
+                              if auto is not None else [])
                     h = history_rows(
                         get_positions(), rounds,
                         range_key=(qs.get("range") or ["1d"])[0],

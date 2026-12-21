@@ -94,7 +94,7 @@ class BandTest(unittest.TestCase):
                "mode": "paper", "pnl": 0.0, "fills": [],
                "started_ms": base}
         t.active["ETH"] = rnd
-        # Retry every ~10s for almost the whole 15m candle.
+        # Retry repeatedly for almost the whole 15m candle.
         for elapsed in range(0, 890, 10):
             t._try_entry("ETH", base + elapsed * 1000)
             self.assertEqual(rnd["state"], "awaiting_entry")
@@ -104,6 +104,79 @@ class BandTest(unittest.TestCase):
         self.assertIn(rnd["state"],
                       ("awaiting_settle", "awaiting_verify"))
         t.stop()
+
+    def test_entry_retry_every_2_seconds_and_live_payout(self):
+        # Sifat 2026-12-21 14:31/14:32: normal retry every 2s
+        # from candle start; Bot tab shows live payout while
+        # entry pending.
+        class SeqClient:
+            def __init__(self):
+                self.payout = 1.79
+                self.calls = 0
+
+            def quote_for(self, pair, direction, stake, end_ms):
+                self.calls += 1
+                return {"payout": self.payout, "quote_id": "q1"}
+
+        client = SeqClient()
+        os.environ["PAPER_USE_QUOTES"] = "1"
+        self.addCleanup(os.environ.pop, "PAPER_USE_QUOTES", None)
+        t = make_trader(notify=lambda x: None,
+                        live_client_factory=lambda: client)
+        self.addCleanup(t.stop)
+        t.set_pairs({"ETH": True})
+        t.start_paper()
+        base = 1_700_000_100_000
+        rnd = {"id": f"ETH-{base}", "pair": "ETH",
+               "direction": "UP", "run_colour": "red", "step": 1,
+               "state": "awaiting_entry", "candle_start_ms": base,
+               "mode": "paper", "pnl": 0.0, "fills": [],
+               "started_ms": base}
+        t.active["ETH"] = rnd
+        t._try_entry("ETH", base)            # first try immediate
+        self.assertEqual(client.calls, 1)
+        t._try_entry("ETH", base + 1_000)    # 1s: too soon
+        self.assertEqual(client.calls, 1)
+        client.payout = 1.85
+        t._try_entry("ETH", base + 2_000)    # 2s: retry
+        self.assertEqual(client.calls, 2)
+        # Live payout exposed for Bot tab Entry pending view.
+        rows = t._open_trades(base + 2_000)
+        self.assertEqual(rows[0]["display_label"], "Entry pending")
+        self.assertEqual(rows[0]["live_payout"], 1.85)
+        self.assertIsNone(rows[0]["payout"])
+
+
+class SettleWaitTest(unittest.TestCase):
+    def test_near_flat_spot_waits_for_past_markets(self):
+        # 2026-12-21 14:30 ETH: spot red -$0.22 but Binance
+        # settled Up WIN; bot must not book loss/step 2 on the
+        # spot fallback before the authoritative result lands.
+        t = make_trader(notify=lambda x: None)
+        self.addCleanup(t.stop)
+        t.set_pairs({"ETH": True})
+        t.start_paper()
+        base = 1_700_000_100_000
+        rnd = {"id": f"ETH-{base}", "pair": "ETH",
+               "direction": "UP", "run_colour": "red", "step": 1,
+               "state": "awaiting_settle", "candle_start_ms": base,
+               "mode": "paper", "pnl": 0.0,
+               "fills": [{"step": 1, "stake": 1.0,
+                          "payout": 2.087}],
+               "started_ms": base}
+        t.active["ETH"] = rnd
+        spot = {"start_ms": base, "colour": "red",
+                "open_px": 1506.96, "close_px": 1506.74,
+                "source": "spot-fallback"}
+        t._on_candle("ETH", spot, base + 901_000)
+        self.assertEqual(rnd["state"], "awaiting_settle")
+        self.assertEqual(rnd["step"], 1)
+        # Authoritative winner arrives: settle as WIN, no step 2.
+        past = dict(spot, colour="green", source="binance-past",
+                    open_px=0.0, close_px=0.0)
+        t._on_candle("ETH", past, base + 960_000)
+        self.assertNotIn("ETH", t.active)
+        self.assertAlmostEqual(t.rounds[-1]["pnl"], 1.087)
 
 
 class MachineTest(unittest.TestCase):
@@ -4031,7 +4104,7 @@ class BatchNotes20261218Test(unittest.TestCase):
             "started_ms": base}
         return t, base
 
-    def test_liquidity_retry_5s_and_no_autostop(self):
+    def test_liquidity_retry_2s_and_no_autostop(self):
         class Client:
             def __init__(self):
                 self.quotes = 0
@@ -4055,13 +4128,13 @@ class BatchNotes20261218Test(unittest.TestCase):
             t._try_entry("BTC15", base + offset)
             self.assertEqual(t.mode, "live")  # never auto-stopped
             self.assertEqual(t.live_errors, 0)
-        # 5th try at +21s fills (5s cadence, not 10s).
+        # 5th try fills (2s cadence since 2026-12-21).
         t._try_entry("BTC15", base + 21_000)
         self.assertEqual(client.quotes, 5)
         self.assertEqual(t.active["BTC15"]["state"],
                          "awaiting_settle")
 
-    def test_band_retry_cadence_unchanged_and_real_errors_stop(self):
+    def test_band_retry_cadence_2s_and_real_errors_stop(self):
         class BandClient:
             def __init__(self):
                 self.quotes = 0
@@ -4071,10 +4144,10 @@ class BatchNotes20261218Test(unittest.TestCase):
                 return {"payout": 1.50, "quote_id": "q"}
         client = BandClient()
         t, base = self._live_trader_with_client(client)
-        t._try_entry("BTC15", base + 100_000)  # after early window
-        t._try_entry("BTC15", base + 105_000)  # 5s: too soon
+        t._try_entry("BTC15", base + 100_000)
+        t._try_entry("BTC15", base + 101_000)  # 1s: too soon
         self.assertEqual(client.quotes, 1)
-        t._try_entry("BTC15", base + 110_000)  # 10s: retry
+        t._try_entry("BTC15", base + 102_000)  # 2s: retry
         self.assertEqual(client.quotes, 2)
 
         class BoomClient:
@@ -5199,7 +5272,9 @@ class Dec19BatchTest(unittest.TestCase):
         self.assertTrue(entry_allowed("BTC15", 800, 1.93))
 
     def test_tick_wait_aligned_to_boundary(self):
-        w = AutoTrader._tick_wait_sec
+        t = make_trader()
+        self.addCleanup(t.stop)
+        w = t._tick_wait_sec
         boundary = 1_700_000_100  # divisible by 300
         self.assertEqual(boundary % 300, 0)
         # Just before boundary: tick at boundary +0.3s.
@@ -5214,9 +5289,17 @@ class Dec19BatchTest(unittest.TestCase):
         self.assertEqual(w(boundary + 0.3), 1.0)
         self.assertEqual(w(boundary + 1.3), 1.0)
         self.assertEqual(w(boundary + 2.3), 1.0)
-        # Mid-candle: normal 5s tick.
+        # Mid-candle: normal 5s tick when idle.
         self.assertEqual(w(boundary + 60), 5.0)
         self.assertEqual(w(boundary + 200), 5.0)
+        # Sifat 2026-12-21: while a round awaits entry, tick
+        # caps at 2s so normal retry really runs every 2s.
+        t.active["ETH"] = {"pair": "ETH", "direction": "UP",
+                           "step": 1, "state": "awaiting_entry",
+                           "candle_start_ms": 0, "mode": "paper",
+                           "pnl": 0.0, "fills": []}
+        self.assertEqual(w(boundary + 60), 2.0)
+        self.assertEqual(w(boundary + 200), 2.0)
 
     def test_pair_order_prearmed_first(self):
         t = make_trader()

@@ -127,6 +127,13 @@ ADVANCE_STEP2_MIN_PAYOUT = 1.75  # Sifat 2026-12-20: step-2 advance
 # place step 2 only 10-20s before candle close, retrying).
 ADVANCE_STEP2_IMMEDIATE_MIN_PAYOUT = 1.80
 ADVANCE_STEP2_LATE_WINDOW_SEC = 20.0  # try inside last ~20s
+# Normal-entry band retry cadence (Sifat 2026-12-21 14:31):
+# check payout every 2s from candle start until fill/candle
+# end, so a brief band touch is not missed between 10s checks.
+# Only pairs actually awaiting entry quote at this rate; feed
+# scans stay cached (15s closed / 5s current) and idle ticks
+# stay 5s.
+ENTRY_RETRY_MS = 2_000
 
 
 def advance_min_payout(step=1, pair=None):
@@ -938,8 +945,7 @@ class AutoTrader:
         # Latest current candle per pair (open-trade live view).
         self._current_candles = {}
         # guard -> True when the last entry failure was liquidity
-        # (-9000): next retry after ~5s instead of the ~10s band
-        # cadence.
+        # (-9000): retry on the same 2s entry cadence.
         self._entry_liquidity_retry = {}
         # guard -> stake scale after liquidity failures (Sifat
         # 2026-12-19): each -9000 / confirmed Buy Failed halves
@@ -1425,8 +1431,7 @@ class AutoTrader:
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
-    @staticmethod
-    def _tick_wait_sec(now=None):
+    def _tick_wait_sec(self, now=None):
         """Seconds until the next tick, aligned to candle starts.
 
         Sifat 2026-12-19: first entry check within ~3s of candle
@@ -1435,8 +1440,11 @@ class AutoTrader:
         5 min, so boundaries are every 300s: tick at boundary
         +0.3s, then +1.3s/+2.3s while the just-closed candle may
         still be missing from the feed, else the normal 5s tick.
-        Entry quote checks stay throttled ~10s per round in
-        _try_entry (band retry rule unchanged). Ticks faster in
+        Entry quote checks retry every 2s per awaiting round in
+        _try_entry (Sifat 2026-12-21); while any round awaits
+        entry the tick itself is capped at 2s so the retry is
+        real, otherwise the normal cadence below applies.
+        Ticks faster in
         the last ~20s so step-2 advance (1.75x-1.80x band) can
         try repeatedly from ~15s before candle end.
         """
@@ -1444,6 +1452,9 @@ class AutoTrader:
         into = now % 300
         if into < 2.6:
             return 1.0
+        awaiting = any(
+            r.get("state") == "awaiting_entry"
+            for r in getattr(self, "active", {}).values())
         to_boundary = 300 - into
         # Sifat 2026-12-20 21:03: step-2 advance tries from
         # ~20s before candle end and retries on failure instead
@@ -1455,7 +1466,9 @@ class AutoTrader:
             return 3.0
         if to_boundary <= 5:
             return to_boundary + 0.3
-        return 5.0
+        # 2s entry retry (Sifat 2026-12-21): only while a round
+        # is actually awaiting entry; idle stays 5s.
+        return 2.0 if awaiting else 5.0
 
     def _loop(self):
         while not self._stop_thread.wait(self._tick_wait_sec()):
@@ -2331,6 +2344,34 @@ class AutoTrader:
             return
         if rnd and rnd["state"] == "awaiting_settle" \
                 and candle["start_ms"] == rnd["candle_start_ms"]:
+            # Near-flat spot candle, authoritative Past Markets
+            # winner not in yet (2026-12-21 14:30 ETH: spot red
+            # -$0.22, Binance settled Up WIN; bot settled loss
+            # on spot fallback and wrongly took step 2). Wait up
+            # to 180s for the binance-past colour before booking
+            # settle/step 2; then fall back to spot. Step-2
+            # advance already placed is a real trade either way,
+            # so never delay that transition.
+            cfg = PAIRS[pair]
+            candle_end = (candle["start_ms"]
+                          + cfg["tf_sec"] * 1000)
+            o, c = candle.get("open_px"), candle.get("close_px")
+            near_flat = bool(o and c and o > 0
+                             and abs(c - o) / o < 0.0005)
+            if (near_flat
+                    and candle.get("source") != "binance-past"
+                    and not rnd.get("step2_advance_fill")
+                    and not rnd.get("step2_advance_pending_guard")
+                    and now_ms < candle_end + 180_000):
+                if not rnd.get("settle_wait_logged"):
+                    rnd["settle_wait_logged"] = True
+                    self._log_decision(
+                        pair, "normal", "settle_waiting",
+                        step=rnd["step"],
+                        direction=rnd["direction"],
+                        reason=("near-flat spot candle; waiting "
+                                "for Past Markets result"))
+                return
             self._settle_step(pair, rnd, candle)
             return
         if rnd and rnd["state"] == "awaiting_entry" \
@@ -2392,14 +2433,11 @@ class AutoTrader:
         guard = f"{rnd['id']}-s{rnd['step']}"
         if guard in self.entered:
             return
-        # Band retry checks every ~10s (rule unchanged) even
-        # though the tick is 5s; first try is immediate. After a
-        # liquidity failure (-9000, Sifat 2026-12-18) retry on
-        # the next ~5s tick instead: liquidity can appear any
-        # second inside the entry window.
+        # Band retry every 2s (Sifat 2026-12-21) from candle
+        # start until fill or candle end; first try immediate.
+        # Liquidity failures retry on the same 2s cadence.
         last_try = self._last_entry_try.get(guard, 0)
-        wait_ms = 4_500 if self._entry_liquidity_retry.get(
-            guard) else 9_000
+        wait_ms = ENTRY_RETRY_MS
         if now_ms - last_try < wait_ms:
             return
         self._last_entry_try[guard] = now_ms
@@ -2422,7 +2460,7 @@ class AutoTrader:
                     fill_result="unfilled")
             if is_liquidity_error(e):
                 # Market condition, not a malfunction: retry in
-                # ~5s and do NOT count toward the 3-error live
+                # 2s and do NOT count toward the 3-error live
                 # auto-stop (repeated -9000 in one round would
                 # otherwise stop the whole bot).
                 self._halve_liquidity_stake(guard)
@@ -2433,7 +2471,7 @@ class AutoTrader:
                     self.stop("Auto-stopped after 3 live API errors.")
             return
         if fill is None:
-            # First skip per step only: retries every ~10s must
+            # First skip per step only: retries every 2s must
             # not flush the bounded decision log.
             if guard not in self._decision_skip_logged:
                 self._decision_skip_logged.add(guard)
@@ -3182,8 +3220,10 @@ class AutoTrader:
         Filled rounds awaiting settlement carry stake/payout and
         winning/losing from the current candle colour vs entry
         direction (None until the trade candle is running and a
-        current candle for it is known). Entry-pending rounds are
-        labelled as such with no payout yet. Paper/live tagged,
+        current candle for it is known). Entry-pending rounds
+        carry live_payout: the latest quoted payout from the 2s
+        retry checks (Sifat 2026-12-21), None before any quote.
+        Paper/live tagged,
         never mixed into one total.
         """
         out = []
@@ -3247,6 +3287,11 @@ class AutoTrader:
                                 or rnd.get("step2_advance")),
                 "stake": fill["stake"] if fill else None,
                 "payout": fill["payout"] if fill else None,
+                "live_payout": (
+                    round(rnd["last_payout"], 4)
+                    if rnd["state"] == "awaiting_entry"
+                    and not window_ended
+                    and rnd.get("last_payout") else None),
                 "display_label": label,
                 "entry_window_ended": window_ended,
                 "unfilled_reason": unfilled_reason,

@@ -1164,6 +1164,10 @@ function renderBot(st) {
       + (r.advance ? ' <span class="ct">⏩ ADVANCE</span>' : '')
       + '<br><span class="ct">' + detail + " · " + r.mode
       + '</span></span><span class="amt">' + state
+      + (r.live_payout
+        ? '<br><span class="ct">Live payout '
+          + Number(r.live_payout).toFixed(2) + 'x</span>'
+        : '')
       + '<br><span class="ct" data-countdown="'
       + r.settle_at_ms + '"></span></span></div>';
   }).join("") : '<p class="note">No open trade.</p>';

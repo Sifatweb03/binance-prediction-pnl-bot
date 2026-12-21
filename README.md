@@ -163,7 +163,7 @@ re-sync হয়, duplicate signal হয় না); না পেলে spot/
 **Market matching:** structured field আগে (symbol, outcomes,
 start/end epoch, duration, status, topic/market id), title শুধু
 fallback। Next-candle market আগেই prefetch/cache হয়, tick 5s
-(entry quote check আগের মতোই ~10s throttle)।
+(entry quote check প্রতি 2s (2026-12-21 থেকে, entry pending থাকলেই))।
 Restart/Start/pair ON-এর পর history শুধু sync হয়, পুরনো candle
 দিয়ে signal fire হয় না — নতুন candle close হলেই কেবল signal।
 **Feed resilience (2026-12-18):** candle native interval-এ আসে
