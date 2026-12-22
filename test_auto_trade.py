@@ -468,7 +468,7 @@ class PairSetTest(unittest.TestCase):
             {k for k, v in t.pairs_on.items() if v},
             {"BTC5M7", "ETH5M7", "ETH5M4", "ETH5", "ETH",
              "BTC1H6", "ETH1H6"})
-        # NVDA15 default_on is True (always ON 2026-12-21) but
+        # NVDA15 default_on is True but
         # the legacy auto_state.json copied on first boot may
         # carry an older saved toggle; prod state has it ON.
         for k in ("BTC", "BTC15", "ETH3", "ETH1H", "BTC1H"):
@@ -1168,8 +1168,8 @@ class NewPairsTest(unittest.TestCase):
                   "ETH5M4": (300, 4, "Eth 5m n=4")}
         for k, (tf, n, label) in expect.items():
             self.assertEqual((PAIRS[k]["tf_sec"], PAIRS[k]["n"]), (tf, n), k)
-            # All ON by default here (NVDA always ON and
-            # Eth 5m n=4 added ON, Sifat 2026-12-21).
+            # All ON by default here (Eth 5m n=4 added ON,
+            # Sifat 2026-12-21; NVDA toggle ON, US-hours gated).
             self.assertTrue(PAIRS[k]["default_on"], k)
             self.assertEqual(pair_label(k), label)
         # Existing pairs unchanged and distinct from the new ones.
@@ -4196,21 +4196,23 @@ class BatchNotes20261218Test(unittest.TestCase):
         def ms(y, mo, d, h, mi=0):
             return int(datetime(y, mo, d, h, mi,
                                 tzinfo=dhaka).timestamp() * 1000)
-        # Winter (EST): 09:30 ET = 20:30 Dhaka, Fri 2026-12-18.
-        self.assertFalse(us_market_open(ms(2026, 12, 18, 20, 29)))
+        # Winter (EST): window 06:00 ET = 17:00 Dhaka,
+        # Fri 2026-12-18 (Sifat 2026-12-22: 17:00-03:00).
+        self.assertFalse(us_market_open(ms(2026, 12, 18, 16, 59)))
+        self.assertTrue(us_market_open(ms(2026, 12, 18, 17, 0)))
         self.assertTrue(us_market_open(ms(2026, 12, 18, 20, 30)))
         # 16:00 ET close = 03:00 Dhaka next day.
         self.assertTrue(us_market_open(ms(2026, 12, 19, 2, 59)))
         self.assertFalse(us_market_open(ms(2026, 12, 19, 3, 0)))
         # Saturday: closed all day.
         self.assertFalse(us_market_open(ms(2026, 12, 19, 21, 0)))
-        # Summer (EDT): 09:30 ET = 19:30 Dhaka, Wed 2026-07-01.
-        self.assertFalse(us_market_open(ms(2026, 7, 1, 19, 29)))
-        self.assertTrue(us_market_open(ms(2026, 7, 1, 19, 30)))
+        # Summer (EDT): 06:00 ET = 16:00 Dhaka, Wed 2026-07-01.
+        self.assertFalse(us_market_open(ms(2026, 7, 1, 15, 59)))
+        self.assertTrue(us_market_open(ms(2026, 7, 1, 16, 0)))
         self.assertTrue(us_market_open(ms(2026, 7, 2, 1, 59)))
         self.assertFalse(us_market_open(ms(2026, 7, 2, 2, 0)))
 
-    def test_nvda_signals_outside_us_hours_always_on(self):
+    def test_nvda_no_signal_outside_us_hours(self):
         from datetime import datetime
         from zoneinfo import ZoneInfo
         dhaka = ZoneInfo("Asia/Dhaka")
@@ -4223,15 +4225,15 @@ class BatchNotes20261218Test(unittest.TestCase):
         closed = [candle(entry - (5 - i) * TF, "red")
                   for i in range(5)]
         # Sync on 4, then the 5th closes outside US hours:
-        # NVDA always ON (Sifat 2026-12-21), so it signals
-        # whenever a market/candles exist.
+        # US-hours gating restored (Sifat 2026-12-22), so no
+        # signal fires and the card shows Market closed.
         t.tick(entry - TF + 60_000,
                candles_by_pair={"NVDA15": closed[:4]})
         t.tick(entry + 60_000, candles_by_pair={"NVDA15": closed})
-        self.assertIn("NVDA15", t.active)
+        self.assertNotIn("NVDA15", t.active)
         self.assertTrue(t.pairs_on["NVDA15"])  # toggle untouched
         st = t.status(now_ms=entry + 60_000)
-        self.assertNotEqual(st["run_state"]["NVDA15"]["label"],
+        self.assertEqual(st["run_state"]["NVDA15"]["label"],
                             "Market closed")
         # Friday 20:45 Dhaka (US open): same run signals.
         entry2 = int(datetime(2026, 12, 18, 20, 45,
@@ -5498,7 +5500,7 @@ class Dec19BatchTest(unittest.TestCase):
 
 
 class BatchDec21EveningTest(unittest.TestCase):
-    """NVDA always ON + Eth 5m n=4 + error toast cap."""
+    """Eth 5m n=4 + error toast cap (NVDA hours restored Dec 22)."""
 
     def test_eth5m4_pair_and_history_mapping(self):
         from auto_trade import PAIRS, pair_label, entry_allowed
@@ -5518,10 +5520,24 @@ class BatchDec21EveningTest(unittest.TestCase):
         self.assertEqual(pnl._BOT_TF_MS["ETH5M4"], 300_000)
         self.assertEqual(len(PAIRS), 13)
 
-    def test_nvda_market_open_always(self):
+    def test_nvda_market_open_us_hours_only(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
         from auto_trade import pair_market_open, PAIRS
-        # Saturday 03:00 Dhaka epoch-ish: still open.
-        self.assertTrue(pair_market_open("NVDA15", 0))
+        dhaka = ZoneInfo("Asia/Dhaka")
+        def ms(y, mo, d, h, mi=0):
+            return int(datetime(y, mo, d, h, mi,
+                                tzinfo=dhaka).timestamp() * 1000)
+        # Restored 2026-12-22: NVDA closed outside US hours,
+        # crypto pairs always open, toggle default untouched.
+        self.assertFalse(pair_market_open(
+            "NVDA15", ms(2026, 12, 22, 11, 0)))  # Tue 11:00 Dhaka
+        self.assertTrue(pair_market_open(
+            "NVDA15", ms(2026, 12, 22, 21, 0)))  # Tue 21:00 Dhaka
+        self.assertFalse(pair_market_open(
+            "NVDA15", ms(2026, 12, 19, 21, 0)))  # Saturday
+        self.assertTrue(pair_market_open(
+            "ETH", ms(2026, 12, 22, 11, 0)))
         self.assertTrue(PAIRS["NVDA15"]["default_on"])
 
     def test_error_toast_cap_in_webapp(self):

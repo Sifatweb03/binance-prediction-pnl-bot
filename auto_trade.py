@@ -381,34 +381,39 @@ def candle_colour(open_px, close_px):
     return "green" if close_px >= open_px else "red"
 
 
-# NVDA trades only while the US market is open (Sifat 2026-12-18:
-# off-hours liquidity is poor). Proper America/New_York conversion
-# so DST is handled: 09:30-16:00 ET Mon-Fri is ~20:30-03:00 Dhaka
-# in winter and ~19:30-02:00 in summer. US holidays are not
-# modelled; Yahoo simply returns no fresh bars then, so no new
-# closed candle can signal anyway.
+# NVDA trades 17:00-03:00 Dhaka on US trading days (Sifat
+# 2026-12-22, replacing both the 2026-12-18 regular-hours-only
+# rule and the 2026-12-21 always-ON change that lost ~$5
+# off-hours in 12h). Implemented as 06:00-16:00 America/
+# New_York Mon-Fri, which is 17:00-03:00 Dhaka in winter and
+# 16:00-02:00 in summer (DST handled by the ET conversion).
+# US holidays are not modelled; no fresh bars/market then
+# simply means no signal.
 US_EASTERN = ZoneInfo("America/New_York")
 
 
 def us_market_open(now_ms):
-    """True during NYSE/Nasdaq regular hours for an epoch-ms time."""
+    """True during the NVDA window 06:00-16:00 ET Mon-Fri."""
     et = datetime.fromtimestamp(now_ms / 1000, US_EASTERN)
     if et.weekday() >= 5:  # Sat/Sun
         return False
     mins = et.hour * 60 + et.minute
-    return 9 * 60 + 30 <= mins < 16 * 60
+    return 6 * 60 <= mins < 16 * 60
 
 
 def pair_market_open(pair_key, now_ms):
-    """All pairs trade whenever Binance lists a market.
+    """NVDA15 only during US regular hours; crypto always open.
 
-    NVDA US-hours gating removed (Sifat 2026-12-21: as long as
-    the NVDA pair exists on Binance it stays ON in the bot,
-    pre/after-hours included). Entry still needs a listed
-    market, payout in band and liquidity, so off-hours simply
-    skip when Binance has nothing tradeable. Manual toggle OFF
-    still works via pairs_on.
+    Restored 2026-12-22 at Sifat's order after the always-ON
+    change (2026-12-21) lost ~$5 in off-hours rounds within
+    12 hours: NVDA signals/advance only 17:00-03:00 Dhaka
+    on US trading days (06:00-16:00 ET Mon-Fri). An already
+    open round is exempt at the call sites (settlement and
+    step 2 proceed), the Bot tab shows "Market closed"
+    outside hours, and the manual toggle is never flipped.
     """
+    if pair_key == "NVDA15":
+        return us_market_open(now_ms)
     return True
 
 
