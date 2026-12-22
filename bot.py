@@ -65,13 +65,31 @@ def tg(method, **kwargs):
 
 
 def _notify(text):
-    # Notification failure must never break trading/bot loops.
-    try:
-        if ALLOWED_ID:
-            tg("sendMessage", json={"chat_id": int(ALLOWED_ID),
-                                    "text": text})
-    except Exception as e:
-        print("notify failed:", type(e).__name__, e)
+    """Send one Telegram notification; True only if delivered.
+
+    Checks the sendMessage ok flag (2026-12-22: a result
+    message was lost silently) and retries transient failures
+    3x with backoff. Callers dedupe by key, so a retry here
+    only repeats a send Telegram did not confirm.
+    """
+    if not ALLOWED_ID:
+        return False
+    for attempt in range(3):
+        try:
+            r = tg("sendMessage", json={"chat_id": int(ALLOWED_ID),
+                                        "text": text})
+            try:
+                if r.json().get("ok"):
+                    return True
+            except Exception:
+                if r.ok:
+                    return True
+            print("notify not ok:", r.status_code)
+        except Exception as e:
+            print("notify failed:", type(e).__name__, e)
+        if attempt < 2:
+            time.sleep(1.0 * (attempt + 1))
+    return False
 
 
 # Bot-level errors recorded for /healthz only (Muse checks);

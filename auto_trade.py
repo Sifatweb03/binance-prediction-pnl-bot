@@ -134,6 +134,10 @@ ADVANCE_STEP2_LATE_WINDOW_SEC = 20.0  # try inside last ~20s
 # scans stay cached (15s closed / 5s current) and idle ticks
 # stay 5s.
 ENTRY_RETRY_MS = 2_000
+# Last-minute normal-entry cutoff (Sifat 2026-12-22): no NEW
+# normal entry in the candle's last minutes, both steps.
+# Advance entry is unchanged. 5m last 1m, 15m last 2m, 1H last 5m.
+NORMAL_ENTRY_CUTOFF_SEC = {300: 60, 900: 120, 3600: 300}
 
 # Per-pair Advance setting (Sifat 2026-12-22): every pair can
 # override these in its own Advance setting panel. Unset pairs
@@ -407,6 +411,9 @@ def entry_allowed(pair_key, elapsed_sec, payout, advance=False,
         return False
     if elapsed_sec > cfg["retry_sec"]:
         return False
+    cutoff = NORMAL_ENTRY_CUTOFF_SEC.get(cfg["tf_sec"], 0)
+    if cfg["retry_sec"] - elapsed_sec <= cutoff:
+        return False
     if elapsed_sec < cfg["early_sec"] and \
             payout < cfg.get("early_min_payout", 2.00):
         return False
@@ -444,6 +451,9 @@ def entry_block_reason(pair_key, elapsed_sec, payout, advance=False,
                 f"(first {mins:g} min)")
     if elapsed_sec > cfg["retry_sec"]:
         return "entry window passed"
+    cutoff = NORMAL_ENTRY_CUTOFF_SEC.get(cfg["tf_sec"], 0)
+    if not advance and cfg["retry_sec"] - elapsed_sec <= cutoff:
+        return (f"last {cutoff // 60} min: normal entry closed")
     return ""
 
 
@@ -1062,6 +1072,13 @@ class AutoTrader:
         # state so a restart/deploy mid-round resumes checking
         # and never re-places blindly or books unverified PnL.
         self.pending_verify = {}
+        # Pending Telegram notifications (2026-12-22): entry/result
+        # messages whose send failed, retried with dedupe so a
+        # retry can never duplicate a delivered message.
+        self.pending_notifications = {}
+        self._notify_retry_at = 0.0
+        # Stale-feed guard state per pair (2026-12-22).
+        self.feed_stale = {}
         # Applied one-time ledger correction ids (healthz count
         # only) + ids already processed, so a correction can
         # never re-run or touch a later legitimate round.
@@ -1136,6 +1153,14 @@ class AutoTrader:
                     str(k): v for k, v in pv.items()
                     if isinstance(v, dict) and v.get("pair") in PAIRS
                     and isinstance(v.get("round"), dict)}
+            pn = s.get("pending_notifications") or {}
+            if isinstance(pn, dict):
+                self.pending_notifications = {
+                    str(k): v for k, v in pn.items()
+                    if isinstance(v, dict) and v.get("text")}
+            self._saved_active_rounds = (
+                s.get("active_rounds")
+                if isinstance(s.get("active_rounds"), dict) else {})
             pin_id = s.get("daily_pinned_message_id")
             self.daily_pinned_message_id = (
                 int(pin_id) if str(pin_id or "").isdigit() else None)
@@ -1176,6 +1201,32 @@ class AutoTrader:
             m = self.machines[pair]
             m.in_round = True
             m.cooldown_colour = rnd.get("run_colour")
+        # Restore active rounds (2026-12-22): a deploy/restart no
+        # longer forgets a filled/awaiting round. Restored rounds
+        # stay frozen until Sifat presses Start (mode stays
+        # stopped; never auto-resume LIVE), then settlement /
+        # step 2 / entry resume from the saved state.
+        for pair, rnd in (getattr(self, "_saved_active_rounds", {})
+                          or {}).items():
+            if pair not in PAIRS or pair in self.active:
+                continue
+            if not isinstance(rnd, dict):
+                continue
+            if rnd.get("state") not in ("awaiting_entry",
+                                        "awaiting_settle",
+                                        "awaiting_verify"):
+                continue
+            if not rnd.get("id") or rnd["id"] in self.finished_rounds:
+                continue
+            if rnd.get("mode") not in ("paper", "live"):
+                continue
+            rnd = json.loads(json.dumps(rnd))
+            rnd["restored"] = True
+            self.active[pair] = rnd
+            m = self.machines[pair]
+            m.in_round = True
+            m.cooldown_colour = rnd.get("run_colour")
+            self._needs_sync.discard(pair)
         # Never resume trading after restart. Paper/live both start
         # stopped; Sifat presses Start again. (Safety, deliberate.)
         self.mode = "stopped"
@@ -1384,6 +1435,15 @@ class AutoTrader:
                            "daily_pinned_message_id":
                                self.daily_pinned_message_id,
                            "pending_verify": self.pending_verify,
+                           "active_rounds": {
+                               k: json.loads(json.dumps(v))
+                               for k, v in self.active.items()
+                               if v.get("state") in (
+                                   "awaiting_entry",
+                                   "awaiting_settle",
+                                   "awaiting_verify")},
+                           "pending_notifications":
+                               self.pending_notifications,
                            "ledger_corrections":
                                self.ledger_corrections,
                            "ledger_corrections_done":
@@ -1464,8 +1524,13 @@ class AutoTrader:
             if pair not in self.active:
                 self._needs_sync.add(pair)
 
+    def _resume_restored(self):
+        for rnd in self.active.values():
+            rnd.pop("restored", None)
+
     def start_paper(self):
         with self.lock:
+            self._resume_restored()
             self._request_sync()
             self.mode = "paper"
             self.live_errors = 0
@@ -1478,6 +1543,7 @@ class AutoTrader:
                 raise RuntimeError("Live is not available in demo mode.")
             if not confirm:
                 raise RuntimeError("Live needs explicit confirmation.")
+            self._resume_restored()
             self._request_sync()
             self.mode = "live"
             self.live_errors = 0
@@ -1604,17 +1670,63 @@ class AutoTrader:
     def _notify_safe(self, text, mode=None):
         """Trade notification; never breaks trading, paper is opt-in.
 
-        Live entry/result messages always send. Paper entry/result
-        messages only when paper_notifications is ON. A Telegram
-        failure is swallowed (logged), trading continues.
+        Returns True only when delivered (or intentionally
+        suppressed for paper). A notify callable returning False
+        or raising counts as failure (2026-12-22: a lost result
+        message was marked notified before send and never retried).
         """
         if mode == "paper" and not self.settings.get(
                 "paper_notifications"):
-            return
+            return True
         try:
-            self.notify(text)
+            return self.notify(text) is not False
         except Exception as e:
             print("notify failed:", type(e).__name__, e)
+            self._log_error_healthz(f"notify failed: {e}")
+            return False
+
+    def _notify_keyed(self, key, text, mode=None):
+        """Entry/result notification with retry + dedupe.
+
+        Marked notified ONLY after a confirmed send; failures go
+        to a persisted queue retried from tick. A key already
+        notified or already queued is never sent again, so
+        retries cannot duplicate a Telegram message.
+        """
+        if key in self.notified or key in self.pending_notifications:
+            return False
+        if self._notify_safe(text, mode=mode):
+            self.notified.add(key)
+            self._save_state()
+            return True
+        self.pending_notifications[key] = {
+            "text": text, "mode": mode, "attempts": 1,
+            "queued_ms": int(time.time() * 1000)}
+        self._log_error_healthz(f"notify queued for retry: {key}")
+        self._save_state()
+        return False
+
+    def _retry_pending_notifications(self, now_ms):
+        if not self.pending_notifications:
+            return
+        if now_ms / 1000.0 < self._notify_retry_at:
+            return
+        self._notify_retry_at = now_ms / 1000.0 + 30
+        for key in list(self.pending_notifications):
+            rec = self.pending_notifications[key]
+            if key in self.notified:
+                self.pending_notifications.pop(key, None)
+                continue
+            if self._notify_safe(rec["text"], mode=rec.get("mode")):
+                self.notified.add(key)
+                self.pending_notifications.pop(key, None)
+            else:
+                rec["attempts"] = int(rec.get("attempts", 1)) + 1
+                if rec["attempts"] > 20:
+                    self.pending_notifications.pop(key, None)
+                    self._log_error_healthz(
+                        f"notify dropped after retries: {key}")
+        self._save_state()
 
     def bot_day_result(self, day, mode):
         """Bot-ledger result for one Dhaka date + mode (daily report)."""
@@ -1777,22 +1889,44 @@ class AutoTrader:
 
     def _prefetch_feeds(self):
         """Parallel-warm feed cache for ON pairs (independent
-        symbol/tf fetches). Errors ignored: main path reports."""
+        symbol/tf fetches). Errors ignored: main path reports.
+
+        Also warms current candles for pairs that can use them
+        this tick (open filled round or advance candidate), so
+        the sequential pair loop hits cache instead of fetching
+        one by one (speed item, Sifat 2026-12-22)."""
         if self.demo:
             return
         keys = {(cfg["symbol"], cfg["tf_sec"])
                 for pair, cfg in PAIRS.items()
                 if self.pairs_on.get(pair)}
-        if len(keys) < 2:
+        current_keys = set()
+        for pair, cfg in PAIRS.items():
+            if not self.pairs_on.get(pair):
+                continue
+            rnd = self.active.get(pair)
+            m = self.machines[pair]
+            if (rnd and rnd["state"] == "awaiting_settle") or (
+                    not rnd and not m.in_round
+                    and m.cooldown_colour is None
+                    and m.run_count == cfg["n"] - 1):
+                current_keys.add((cfg["symbol"], cfg["tf_sec"]))
+        jobs = ([("closed", k) for k in keys]
+                + [("current", k) for k in current_keys])
+        if len(jobs) < 2:
             return
         from concurrent.futures import ThreadPoolExecutor
-        def warm(key):
+        def warm(job):
+            kind, key = job
             try:
-                self.feed.closed_candles(key[0], key[1])
+                if kind == "closed":
+                    self.feed.closed_candles(key[0], key[1])
+                else:
+                    self.feed.current_candle(key[0], key[1])
             except Exception:
                 pass
-        with ThreadPoolExecutor(max_workers=min(4, len(keys))) as ex:
-            list(ex.map(warm, keys))
+        with ThreadPoolExecutor(max_workers=min(6, len(jobs))) as ex:
+            list(ex.map(warm, jobs))
 
     def _tick_inner(self, now_ms, candles_by_pair=None,
                     current_by_pair=None):
@@ -1802,6 +1936,7 @@ class AutoTrader:
             # after restart): a placed order may hold real money.
             if self.pending_verify:
                 self._process_pending_verify(now_ms)
+            self._retry_pending_notifications(now_ms)
             if candles_by_pair is None:
                 self._prefetch_feeds()
             self._past_tick_cache = {}
@@ -1820,6 +1955,12 @@ class AutoTrader:
                     except Exception as e:
                         self._set_error(f"feed {pair}: {e}")
                         continue
+                stale = self._feed_is_stale(pair, candles, now_ms) \
+                    if candles else False
+                if stale and not self.feed_stale.get(pair):
+                    self._log_error_healthz(
+                        f"stale feed {pair}: new entries blocked")
+                self.feed_stale[pair] = stale
                 if not pair_market_open(pair, now_ms) \
                         and pair not in self.active:
                     # NVDA outside US hours: no new signals or
@@ -1872,6 +2013,26 @@ class AutoTrader:
                 self._try_advance(pair, now_ms, current)
                 self._try_step2_advance(pair, now_ms, current)
                 self._try_entry(pair, now_ms)
+
+    def _feed_is_stale(self, pair, candles, now_ms):
+        """True when the latest closed candle is missing too long.
+
+        Stale-feed guard (2026-12-22): if the feed has not
+        delivered the just-closed candle well past its boundary
+        (30s grace crypto, 180s NVDA/Yahoo), block NEW signals
+        and entries for that pair. Settlement of an active round
+        still proceeds when its candle arrives.
+        """
+        if not candles:
+            return True
+        cfg = PAIRS[pair]
+        tf_ms = cfg["tf_sec"] * 1000
+        bucket = now_ms - now_ms % tf_ms
+        latest = max(c["start_ms"] for c in candles)
+        if latest >= bucket - tf_ms:
+            return False
+        grace = 180_000 if pair == "NVDA15" else 30_000
+        return now_ms > bucket + grace
 
     def _pair_order(self, now_ms):
         """ON pairs first by entry urgency (Sifat 2026-12-19).
@@ -1974,6 +2135,7 @@ class AutoTrader:
             "mode": self.mode, "pnl": 0.0, "fills": [],
             "started_ms": now_ms,
         }
+        self._save_state()
 
     def _past_health(self):
         """Past Markets cache counts for /healthz (no ids/secrets)."""
@@ -2139,6 +2301,8 @@ class AutoTrader:
         cfg = PAIRS[pair]
         if self.mode == "stopped" or not self.pairs_on[pair]:
             return
+        if self.feed_stale.get(pair):
+            return  # stale feed: no advance entry
         if not pair_market_open(pair, now_ms):
             return  # NVDA outside US hours: no advance
         if not self.advance_enabled_for(pair):
@@ -2528,6 +2692,8 @@ class AutoTrader:
 
     def _on_candle(self, pair, candle, now_ms):
         rnd = self.active.get(pair)
+        if rnd and rnd.get("restored") and self.mode == "stopped":
+            return  # restored round waits for Start (never auto)
         if rnd and rnd["state"] == "awaiting_verify":
             # Placed order not yet verified: pending-verify
             # processor final-checks at candle end and either
@@ -2602,6 +2768,8 @@ class AutoTrader:
             self._finish_round(pair, rnd, filled=False,
                                last_colour=candle["colour"])
             return
+        if self.feed_stale.get(pair) and not rnd:
+            return  # stale feed: no new signal from old candles
         if not self.pairs_on[pair] or self.mode == "stopped":
             # While stopped/OFF never signal; force a history sync
             # before this pair may signal again (Start / toggle ON).
@@ -2633,6 +2801,7 @@ class AutoTrader:
                     "mode": self.mode, "pnl": 0.0, "fills": [],
                     "started_ms": now_ms,
                 }
+                self._save_state()
 
     def _try_entry(self, pair, now_ms):
         rnd = self.active.get(pair)
@@ -2640,9 +2809,29 @@ class AutoTrader:
             return
         if self.mode == "stopped" or rnd["mode"] != self.mode:
             return
+        if rnd.get("restored"):
+            return
+        if self.feed_stale.get(pair):
+            rnd["unfilled_reason"] = "stale feed: entry blocked"
+            return
         cfg = PAIRS[pair]
         elapsed = (now_ms - rnd["candle_start_ms"]) / 1000.0
         if elapsed < 0:
+            return
+        cutoff = NORMAL_ENTRY_CUTOFF_SEC.get(cfg["tf_sec"], 0)
+        if cfg["retry_sec"] - elapsed <= cutoff:
+            # Last-minute cutoff, both steps (Sifat 2026-12-22).
+            rnd["unfilled_reason"] = (
+                f"last {cutoff // 60} min: normal entry closed")
+            guard0 = f"{rnd['id']}-s{rnd['step']}"
+            if guard0 not in self._decision_skip_logged:
+                self._decision_skip_logged.add(guard0)
+                self._log_decision(
+                    pair, "normal", "entry_skipped",
+                    step=rnd["step"], direction=rnd["direction"],
+                    reason=rnd["unfilled_reason"],
+                    payout=rnd.get("last_payout"),
+                    fill_result="unfilled")
             return
         if elapsed > cfg["retry_sec"]:
             # Window passed; settlement candle close will finish it,
@@ -2732,11 +2921,8 @@ class AutoTrader:
     def _notify_entry(self, pair, rnd, fill, stake, guard):
         now_dhaka = datetime.now(DHAKA).strftime("%I:%M %p").lstrip("0")
         notify_key = f"entry:{guard}"
-        if notify_key in self.notified:
-            return
-        self.notified.add(notify_key)
-        self._save_state()
-        self._notify_safe(
+        self._notify_keyed(
+            notify_key,
             f"{'🔴 LIVE trade' if rnd['mode'] == 'live' else '📄 Paper trade'}"
             f"{' · ⏩ ADVANCE' if fill.get('advance') else ''}"
             f" · {pair_label(pair)} {rnd['direction'].title()}"
@@ -3251,14 +3437,11 @@ class AutoTrader:
         self.machines[pair].round_finished(
             last_colour, candle_start_ms=rnd.get("candle_start_ms"))
         self.active.pop(pair, None)
-        notify_key = f"result:{rnd['id']}"
-        already_notified = notify_key in self.notified
-        self.notified.add(notify_key)
         self._save_state()
-        if already_notified:
-            return
+        notify_key = f"result:{rnd['id']}"
         icon = "🟢" if rnd["pnl"] > 0 else "🔴" if rnd["pnl"] < 0 else "⚪"
-        self._notify_safe(
+        self._notify_keyed(
+            notify_key,
             f"{icon} {'LIVE' if rnd['mode'] == 'live' else 'Paper'} result"
             f"{' · ⏩ ADVANCE' if rnd.get('advance') or rnd.get('step2_advance') else ''}"
             f"{' (signal flipped)' if rnd.get('advance_flip') or rnd.get('step2_advance_flip') else ''}"
@@ -3401,6 +3584,14 @@ class AutoTrader:
                                            or 0) / 1000)}
                     for r in self.pending_verify.values()],
                 "ledger_corrections": len(self.ledger_corrections),
+                "active_rounds": [
+                    {"pair": r.get("pair"), "step": r.get("step"),
+                     "state": r.get("state"),
+                     "restored": bool(r.get("restored"))}
+                    for r in self.active.values()],
+                "pending_notifications":
+                    len(self.pending_notifications),
+                "feed_stale": dict(self.feed_stale),
                 "past_markets": self._past_health(),
                 "state_file": self.state_file,
                 "state_persistent": bool(
@@ -3475,9 +3666,10 @@ class AutoTrader:
             if rnd["state"] != "awaiting_settle":
                 fill = None
             elapsed = (now_ms - rnd["candle_start_ms"]) / 1000.0
+            cutoff = NORMAL_ENTRY_CUTOFF_SEC.get(cfg["tf_sec"], 0)
             window_ended = (
                 rnd["state"] == "awaiting_entry"
-                and elapsed > cfg["retry_sec"])
+                and elapsed > cfg["retry_sec"] - cutoff)
             if rnd["state"] == "awaiting_verify":
                 label = "Verifying fill"
             elif window_ended:
@@ -3537,6 +3729,91 @@ class AutoTrader:
         out.sort(key=lambda r: r["settle_at_ms"])
         return out
 
+    def advance_history(self):
+        """Per-pair advance payout history for the app (2026-12-22).
+
+        From the persisted decision log: every advance decision
+        with a next-candle payout, newest first, plus summary.
+        """
+        out = {}
+        for pair in PAIRS:
+            rows = [d for d in self.entry_decisions
+                    if d.get("pair") == pair
+                    and d.get("kind") == "advance"
+                    and d.get("next_payout")]
+            payouts = [d["next_payout"] for d in rows]
+            out[pair] = {
+                "count": len(rows),
+                "min": round(min(payouts), 4) if payouts else None,
+                "max": round(max(payouts), 4) if payouts else None,
+                "avg": (round(sum(payouts) / len(payouts), 4)
+                        if payouts else None),
+                "recent": [{
+                    "at": d.get("at"), "step": d.get("step"),
+                    "direction": d.get("direction"),
+                    "payout": d.get("next_payout"),
+                    "decision": d.get("decision"),
+                    "reason": d.get("reason"),
+                } for d in reversed(rows[-10:])],
+            }
+        return out
+
+    def miss_report(self, limit=30):
+        """Recent missed entries with reasons for the app.
+
+        UNFILLED / STEP2_UNFILLED ledger rounds plus advance
+        skips from the decision log, newest first.
+        """
+        rows = []
+        for r in self.rounds:
+            if r.get("result") in ("UNFILLED", "STEP2_UNFILLED"):
+                rows.append({
+                    "at_ms": r.get("finished_ms"),
+                    "pair": r.get("pair"),
+                    "label": pair_label(r["pair"])
+                    if r.get("pair") in PAIRS else r.get("pair"),
+                    "direction": r.get("direction"),
+                    "kind": "round",
+                    "reason": r.get("reason")
+                    or "entry window passed without fill",
+                    "payout": r.get("last_payout"),
+                })
+        for d in self.entry_decisions:
+            if d.get("decision") in ("entry_skipped", "entry_error") \
+                    and d.get("fill_result") == "unfilled":
+                rows.append({
+                    "at": d.get("at"),
+                    "pair": d.get("pair"),
+                    "label": pair_label(d["pair"])
+                    if d.get("pair") in PAIRS else d.get("pair"),
+                    "direction": d.get("direction"),
+                    "kind": d.get("kind"),
+                    "step": d.get("step"),
+                    "reason": d.get("reason"),
+                    "payout": d.get("next_payout")
+                    or d.get("payout"),
+                })
+        rows.sort(key=lambda r: str(r.get("at") or r.get("at_ms") or ""),
+                  reverse=True)
+        return rows[:limit]
+
+    def backup_export(self):
+        """Settings + ledger backup (2026-12-22). No secrets."""
+        with self.lock:
+            return {
+                "exported_at": datetime.now(DHAKA).isoformat(),
+                "pairs_on": dict(self.pairs_on),
+                "pair_stakes": {
+                    k: {"step1": v[1], "step2": v[2]}
+                    for k, v in self.pair_stakes.items()},
+                "pair_settings": {
+                    k: self.pair_settings_for(k) for k in PAIRS},
+                "settings": dict(self.settings),
+                "paper_balance": self.paper_balance,
+                "rounds": list(self.rounds),
+                "entry_decisions": list(self.entry_decisions),
+            }
+
     def status(self, now_ms=None):
         now_ms = now_ms or int(time.time() * 1000)
         with self.lock:
@@ -3579,6 +3856,9 @@ class AutoTrader:
                               for k in PAIRS},
                 "open_trades": self._open_trades(now_ms),
                 "recent_rounds": list(reversed(self.rounds[-10:])),
+                "advance_history": self.advance_history(),
+                "miss_report": self.miss_report(),
+                "feed_stale": dict(self.feed_stale),
                 "feed_source": dict(self.feed_source),
                 "last_error": self.last_error,
                 "settings": dict(self.settings),

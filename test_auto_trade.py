@@ -43,7 +43,8 @@ class BandTest(unittest.TestCase):
         self.assertTrue(entry_allowed("BTC15", 100, 1.95))
         self.assertFalse(entry_allowed("BTC15", 100, 1.80))  # below band
         self.assertFalse(entry_allowed("BTC15", 100, 2.51))  # above band
-        self.assertTrue(entry_allowed("BTC15", 899, 2.10))  # late candle
+        self.assertTrue(entry_allowed("BTC15", 779, 2.10))  # before cutoff
+        self.assertFalse(entry_allowed("BTC15", 899, 2.10))  # last 2m cutoff
         self.assertFalse(entry_allowed("BTC15", 901, 2.10))  # candle over
 
     def test_1h_band(self):
@@ -52,7 +53,8 @@ class BandTest(unittest.TestCase):
         self.assertTrue(entry_allowed("ETH1H", 60, 2.00))
         self.assertTrue(entry_allowed("ETH1H", 200, 2.50))
         self.assertFalse(entry_allowed("ETH1H", 200, 2.51))
-        self.assertTrue(entry_allowed("ETH1H", 3599, 2.10))  # late candle
+        self.assertTrue(entry_allowed("ETH1H", 3299, 2.10))  # before cutoff
+        self.assertFalse(entry_allowed("ETH1H", 3599, 2.10))  # last 5m cutoff
         self.assertFalse(entry_allowed("ETH1H", 3601, 2.10))
 
     def test_normal_retry_never_gives_up_before_candle_end(self):
@@ -60,7 +62,7 @@ class BandTest(unittest.TestCase):
         # for the whole candle until band is hit or candle ends.
         for pair, tf in (("BTC5M7", 300), ("ETH", 900),
                          ("ETH1H", 3600)):
-            for elapsed in (0, tf // 2, tf - 11, tf - 1):
+            for elapsed in (0, tf // 2, tf - {300: 61, 900: 121, 3600: 301}[tf]):
                 self.assertTrue(
                     entry_allowed(pair, elapsed, 2.00), (pair, elapsed))
                 self.assertFalse(
@@ -95,12 +97,12 @@ class BandTest(unittest.TestCase):
                "started_ms": base}
         t.active["ETH"] = rnd
         # Retry repeatedly for almost the whole 15m candle.
-        for elapsed in range(0, 890, 10):
+        for elapsed in range(0, 770, 10):
             t._try_entry("ETH", base + elapsed * 1000)
             self.assertEqual(rnd["state"], "awaiting_entry")
-        self.assertGreater(client.calls, 80)  # kept retrying
+        self.assertGreater(client.calls, 70)  # kept retrying
         client.payout = 2.00  # enters band late in candle
-        t._try_entry("ETH", base + 895_000)
+        t._try_entry("ETH", base + 775_000)
         self.assertIn(rnd["state"],
                       ("awaiting_settle", "awaiting_verify"))
         t.stop()
@@ -494,7 +496,8 @@ class PairSetTest(unittest.TestCase):
         self.assertTrue(entry_allowed("BTC", 10, 1.95))
         self.assertFalse(entry_allowed("BTC", 10, 1.92))  # below band
         self.assertFalse(entry_allowed("BTC", 150, 1.80))
-        self.assertTrue(entry_allowed("BTC", 299, 1.93))  # late candle
+        self.assertTrue(entry_allowed("BTC", 239, 1.93))  # before cutoff
+        self.assertFalse(entry_allowed("BTC", 299, 1.93))  # last 1m cutoff
         self.assertFalse(entry_allowed("BTC", 150, 2.51))  # above band
         self.assertFalse(entry_allowed("BTC", 301, 1.95))  # candle over
         self.assertFalse(entry_allowed("BTC1H", 200, 2.51))
@@ -1187,7 +1190,8 @@ class NewPairsTest(unittest.TestCase):
         self.assertIn("below 1.93x band", r)
         self.assertIn("below 1.93x band",
                       entry_block_reason("BTC5M7", 150, 1.60))
-        self.assertEqual(entry_block_reason("BTC5M7", 290, 2.00), "")
+        self.assertEqual(entry_block_reason("BTC5M7", 230, 2.00), "")
+        self.assertIn("last 1 min", entry_block_reason("BTC5M7", 290, 2.00))
 
     def test_nvda_yahoo_parse_mocked(self):
         from auto_trade import parse_yahoo_candles
@@ -4791,9 +4795,11 @@ class FiveItems20261218EveningTest(unittest.TestCase):
         self.assertTrue(entry_allowed("ETH", 10, 1.96))
         self.assertFalse(entry_allowed("ETH", 10, 1.92))
         self.assertFalse(entry_allowed("ETH", 800, 1.92))
-        self.assertTrue(entry_allowed("ETH", 800, 1.93))
+        self.assertFalse(entry_allowed("ETH", 800, 1.93))  # last 2m cutoff
+        self.assertTrue(entry_allowed("ETH", 700, 1.93))
         self.assertFalse(entry_allowed("BTC5M7", 10, 1.85))
-        self.assertTrue(entry_allowed("BTC5M7", 290, 1.93))
+        self.assertFalse(entry_allowed("BTC5M7", 290, 1.93))  # last 1m
+        self.assertTrue(entry_allowed("BTC5M7", 230, 1.93))
 
     def _advance_trader(self, next_payout):
         client = _AdvanceQuoteClient(same_payout=1.0096,
@@ -5339,7 +5345,8 @@ class Dec19BatchTest(unittest.TestCase):
         # Normal: band 1.93x-2.50x whole candle.
         self.assertFalse(entry_allowed("BTC15", 10, 1.92))
         self.assertFalse(entry_allowed("BTC15", 800, 1.92))
-        self.assertTrue(entry_allowed("BTC15", 800, 1.93))
+        self.assertFalse(entry_allowed("BTC15", 800, 1.93))  # cutoff
+        self.assertTrue(entry_allowed("BTC15", 700, 1.93))
 
     def test_tick_wait_aligned_to_boundary(self):
         t = make_trader()
@@ -5633,3 +5640,122 @@ class PairAdvanceSettingTest(unittest.TestCase):
         self.assertIn("openPairSettings", html)
         self.assertIn("/api/auto/pair-settings", html)
         self.assertIn("Normal band min", html)
+
+
+class Batch20261222Test(unittest.TestCase):
+    """Sifat Start 2026-12-22 23:47 noted batch."""
+
+    def test_active_round_persists_and_waits_for_start(self):
+        t = make_trader()
+        base = 1_700_000_100_000
+        t.active["ETH"] = {
+            "id": f"ETH-{base}", "pair": "ETH", "direction": "UP",
+            "run_colour": "red", "step": 1, "state": "awaiting_settle",
+            "candle_start_ms": base, "mode": "live", "pnl": 0.0,
+            "fills": [{"step": 1, "stake": 1.0, "payout": 1.92}],
+            "started_ms": base}
+        t._save_state()
+        t2 = AutoTrader(state_file=t.state_file,
+                        notify=lambda x: None)
+        self.assertEqual(t2.mode, "stopped")  # never auto LIVE
+        self.assertIn("ETH", t2.active)
+        self.assertTrue(t2.active["ETH"].get("restored"))
+        # Frozen while stopped: settle candle does not book.
+        t2._on_candle("ETH", candle(base, "green"), base + TF)
+        self.assertIn("ETH", t2.active)
+        self.assertEqual(t2.rounds, [])
+        # After Start it settles normally.
+        t2._resume_restored()
+        t2.mode = "live"
+        t2._on_candle("ETH", candle(base, "green"), base + TF)
+        self.assertEqual(len(t2.rounds), 1)
+        self.assertEqual(t2.rounds[0]["result"], "WIN")
+
+    def test_notify_retry_dedupe_no_duplicate(self):
+        sent = []
+        state = {"fail": True}
+        def notify(text):
+            if state["fail"]:
+                return False
+            sent.append(text)
+            return True
+        t = make_trader(notify=notify)
+        self.assertFalse(t._notify_keyed("result:x", "hello",
+                                         mode="live"))
+        self.assertNotIn("result:x", t.notified)
+        self.assertIn("result:x", t.pending_notifications)
+        # Same key again: no duplicate queue/send.
+        self.assertFalse(t._notify_keyed("result:x", "hello",
+                                         mode="live"))
+        state["fail"] = False
+        t._notify_retry_at = 0
+        t._retry_pending_notifications(1_700_000_000_000)
+        self.assertEqual(sent, ["hello"])
+        self.assertIn("result:x", t.notified)
+        # Already notified: never again.
+        self.assertFalse(t._notify_keyed("result:x", "hello",
+                                         mode="live"))
+        self.assertEqual(sent, ["hello"])
+
+    def test_cutoff_both_steps_advance_unchanged(self):
+        for pair, tf, cut in (("BTC5M7", 300, 60), ("ETH", 900, 120),
+                              ("ETH1H", 3600, 300)):
+            self.assertTrue(entry_allowed(pair, tf - cut - 1, 2.0,
+                                          step=1))
+            self.assertFalse(entry_allowed(pair, tf - cut, 2.0,
+                                           step=1))
+            self.assertFalse(entry_allowed(pair, tf - cut, 2.0,
+                                           step=2))
+            # Advance unchanged by cutoff.
+            self.assertTrue(entry_allowed(pair, tf - 1, 1.92,
+                                          advance=True, step=1))
+
+    def test_stale_feed_guard(self):
+        t = make_trader()
+        base = 1_700_000_100_000  # 15m bucket aligned
+        fresh = [candle(base - TF, "red")]
+        self.assertFalse(t._feed_is_stale("ETH", fresh, base + 1000))
+        stale = [candle(base - 2 * TF, "red")]
+        self.assertTrue(t._feed_is_stale("ETH", stale,
+                                         base + 31_000))
+        # Within grace: not stale yet.
+        self.assertFalse(t._feed_is_stale("ETH", stale,
+                                          base + 10_000))
+
+    def test_advance_history_miss_backup(self):
+        t = make_trader()
+        t.entry_decisions = [
+            {"pair": "ETH", "kind": "advance", "step": 1,
+             "direction": "UP", "next_payout": 1.79,
+             "decision": "entry_skipped", "reason": "below",
+             "at": "2026-12-22T10:00:00+06:00",
+             "fill_result": "unfilled"},
+            {"pair": "ETH", "kind": "advance", "step": 1,
+             "direction": "DOWN", "next_payout": 1.92,
+             "decision": "fired", "reason": "placed",
+             "at": "2026-12-22T11:00:00+06:00",
+             "fill_result": "filled"}]
+        t.rounds = [{"id": "ETH-1", "pair": "ETH",
+                     "direction": "UP", "mode": "live",
+                     "result": "UNFILLED", "reason": "liquidity",
+                     "pnl": 0.0, "fills": [],
+                     "finished_ms": 1_700_000_000_000}]
+        h = t.advance_history()["ETH"]
+        self.assertEqual((h["count"], h["min"], h["max"]),
+                         (2, 1.79, 1.92))
+        misses = t.miss_report()
+        self.assertTrue(any(m["reason"] == "liquidity"
+                            for m in misses))
+        backup = t.backup_export()
+        self.assertIn("pair_settings", backup)
+        self.assertEqual(len(backup["rounds"]), 1)
+        st = t.status()
+        self.assertIn("advance_history", st)
+        self.assertIn("miss_report", st)
+
+    def test_ui_batch_items(self):
+        html = open("webapp.html", encoding="utf-8").read()
+        self.assertIn("Miss report", html)
+        self.assertIn("Advance payout history", html)
+        self.assertIn("/api/auto/backup", html)
+        self.assertIn("Backup export", html)

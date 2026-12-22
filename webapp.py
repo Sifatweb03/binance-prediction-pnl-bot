@@ -488,6 +488,21 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
                     self._send(200, json.dumps(
                         {"settings": auto.settings}).encode(),
                         "application/json")
+                elif url.path == "/api/auto/backup":
+                    if not self._authed():
+                        self._send(403, b'{"error":"unauthorized"}',
+                                   "application/json")
+                        return
+                    if auto is None:
+                        self._send(503, b'{"error":"auto trade unavailable"}',
+                                   "application/json")
+                        return
+                    body = json.dumps(auto.backup_export(),
+                                      indent=1).encode()
+                    self._send(200, body, "application/json", {
+                        "Content-Disposition":
+                            'attachment; filename="binance-bot-backup.json"',
+                        "Cache-Control": "no-store"})
                 elif url.path == "/api/auto/status":
                     if not self._authed():
                         self._send(403, b'{"error":"unauthorized"}',

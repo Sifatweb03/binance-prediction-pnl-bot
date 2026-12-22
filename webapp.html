@@ -452,6 +452,7 @@ transition-duration:.01ms!important}}
 <div><h2>Pairs — tap to on/off</h2><div id="botPairs"></div></div>
 <div><h2>Bot PnL by pair</h2><div id="botPairPnl"></div></div>
 <div><h2>Recent rounds</h2><div id="botRounds"></div></div>
+<div><h2>Miss report</h2><div id="missReport"></div></div>
 
 </div></section>
 
@@ -490,6 +491,7 @@ transition-duration:.01ms!important}}
 <span class="switch on" id="setDailySwitch"></span></button>
 <button class="switch-row" id="setPaperNotify"><span>📄 Paper trade notifications</span>
 <span class="switch" id="setPaperNotifySwitch"></span></button>
+<button class="switch-row" id="setBackup" data-sound="none"><span>⬇ Backup export · settings + ledger</span><span>›</span></button>
 
 </div>
 </div></section>
@@ -1144,6 +1146,24 @@ function tickCountdowns() {
   });
 }
 setInterval(tickCountdowns, 1000);
+function advHistHtml(k) {
+  const h = botState && botState.advance_history
+    && botState.advance_history[k];
+  if (!h || !h.count)
+    return '<div class="ps-sub" style="margin-top:14px">'
+      + 'Advance payout history · none yet</div>';
+  const rows = (h.recent || []).map(r =>
+    '<div class="round-row"><span>step ' + r.step + ' '
+    + escapeHtml(String(r.direction || "")) + ' · '
+    + escapeHtml(String(r.decision || ""))
+    + '<br><span class="ct">' + escapeHtml(String(r.at || "").slice(5, 16).replace("T", " "))
+    + '</span></span><span class="amt">'
+    + Number(r.payout).toFixed(2) + 'x</span></div>').join("");
+  return '<div class="ps-sub" style="margin-top:14px">'
+    + 'Advance payout history · ' + h.count + ' seen · '
+    + Number(h.min).toFixed(2) + '–' + Number(h.max).toFixed(2)
+    + 'x · avg ' + Number(h.avg).toFixed(2) + 'x</div>' + rows;
+}
 function openPairSettings(k) {
   const ps = (botState && botState.pair_settings
     && botState.pair_settings[k]) || {};
@@ -1175,6 +1195,7 @@ function openPairSettings(k) {
           ps.certainty_step1_max ?? 1.04, "0.01")
     + num("psCert2", "Step 2 certainty max (x)",
           ps.certainty_step2_max ?? 1.06, "0.01")
+    + advHistHtml(k)
     + '<div class="ps-btns"><button class="ps-reset" id="psReset">'
     + 'Reset to default</button>'
     + '<button class="ps-save" id="psSave">Save</button></div>';
@@ -1367,6 +1388,18 @@ function renderBot(st) {
         + '<span class="amt ' + (r.pnl >= 0 ? "green" : "red") + '">'
         + money(r.pnl) + "</span></div>").join("")
     : '<p class="note">No bot rounds yet. Start Paper to begin.</p>';
+  const misses = st.miss_report || [];
+  $("missReport").innerHTML = misses.length
+    ? misses.slice(0, 15).map(r =>
+        '<div class="round-row"><span>⚪ '
+        + escapeHtml(r.label || r.pair || "") + ' '
+        + escapeHtml(String(r.direction || ""))
+        + (r.step ? ' · step ' + r.step : '')
+        + '<br><span class="ct">' + escapeHtml(r.reason || "")
+        + '</span></span><span class="amt">'
+        + (r.payout ? Number(r.payout).toFixed(2) + 'x' : '')
+        + '</span></div>').join("")
+    : '<p class="note">No missed entries.</p>';
   if (st.last_error && st.last_error !== window._lastErrToast) {
     window._lastErrToast = st.last_error;
     toast("⚠️ " + st.last_error, "error");
@@ -1774,6 +1807,19 @@ async function refreshAll() {
 }
 $("refreshBtn").onclick = refreshAll;
 $("setRefresh").onclick = refreshAll;
+$("setBackup").onclick = async () => {
+  haptic("light");
+  try {
+    const r = await api("/api/auto/backup");
+    const blob = await r.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "binance-bot-backup.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast("Backup downloaded", "ok");
+  } catch (e) { toast(e.message, "error"); }
+};
 
 applyTheme();
 syncSegs();
