@@ -5545,3 +5545,91 @@ class BatchDec21EveningTest(unittest.TestCase):
         self.assertIn("_errToastAllowed", html)
         self.assertIn("return n <= 5;", html)
         self.assertIn('ETH5M4: "Eth 5m n=4"', html)
+
+
+class PairAdvanceSettingTest(unittest.TestCase):
+    """Sifat 2026-12-22: per-pair Advance setting panel."""
+
+    def test_defaults_unchanged(self):
+        t = make_trader()
+        ps = t.pair_settings_for("ETH5M7")
+        self.assertEqual(ps["advance_step1_min"], 1.92)
+        self.assertEqual(ps["advance_step2_min"], 1.75)
+        self.assertEqual((ps["band_min"], ps["band_max"]), (1.93, 2.50))
+        self.assertEqual(ps["certainty_step1_max"], 1.04)
+        self.assertEqual(ps["certainty_step2_max"], 1.06)
+        self.assertIsNone(ps["advance_enabled"])
+        # 5m advance follows timeframe toggle (off by default),
+        # 15m on by default.
+        self.assertFalse(t.advance_enabled_for("ETH5M7"))
+        self.assertTrue(t.advance_enabled_for("ETH"))
+
+    def test_override_applies_only_to_that_pair(self):
+        t = make_trader()
+        t.set_pair_settings("ETH5M7", {
+            "advance_enabled": True, "advance_step1_min": 1.85,
+            "band_min": 1.80, "band_max": 2.20})
+        ps = t.pair_settings_for("ETH5M7")
+        # Advance 1.88x now allowed for ETH5M7 only.
+        self.assertTrue(entry_allowed(
+            "ETH5M7", 0, 1.88, advance=True, step=1, settings=ps))
+        self.assertFalse(entry_allowed(
+            "BTC5M7", 0, 1.88, advance=True, step=1,
+            settings=t.pair_settings_for("BTC5M7")))
+        # Normal band lowered for ETH5M7 only.
+        self.assertTrue(entry_allowed(
+            "ETH5M7", 10, 1.85, settings=ps))
+        self.assertFalse(entry_allowed(
+            "BTC5M7", 10, 1.85,
+            settings=t.pair_settings_for("BTC5M7")))
+        self.assertIn("1.80x band", entry_block_reason(
+            "ETH5M7", 10, 1.75, settings=ps))
+        # Per-pair advance on beats timeframe-off for that pair.
+        self.assertTrue(t.advance_enabled_for("ETH5M7"))
+        self.assertFalse(t.advance_enabled_for("BTC5M7"))
+
+    def test_certainty_override(self):
+        t = make_trader()
+        t.set_pair_settings("ETH", {"certainty_step1_max": 1.10})
+        ps = t.pair_settings_for("ETH")
+        m = PairMachine("ETH")
+        m.run_count, m.run_colour = 1, "red"
+        m.last_candle_start = 0
+        cur = {"start_ms": TF, "open_px": 100.0, "close_px": 99.0}
+        now = TF + TF - 30_000
+        self.assertEqual(advance_signal(
+            "ETH", m, cur, now, 1.08, settings=ps), "UP")
+        self.assertIsNone(advance_signal("ETH", m, cur, now, 1.08))
+
+    def test_persistence_and_reset(self):
+        t = make_trader()
+        t.set_pair_settings("NVDA15", {"advance_step1_min": 1.95,
+                                       "advance_enabled": False})
+        t2 = AutoTrader(state_file=t.state_file,
+                        notify=lambda x: None)
+        self.assertEqual(
+            t2.pair_settings_for("NVDA15")["advance_step1_min"], 1.95)
+        self.assertFalse(t2.advance_enabled_for("NVDA15"))
+        self.assertEqual(
+            t2.pair_settings_for("ETH")["advance_step1_min"], 1.92)
+        st = t2.set_pair_settings("NVDA15", reset=True)
+        self.assertEqual(
+            st["pair_settings"]["NVDA15"]["advance_step1_min"], 1.92)
+        self.assertFalse(st["pair_settings"]["NVDA15"]["custom"])
+
+    def test_validation(self):
+        t = make_trader()
+        with self.assertRaises(ValueError):
+            t.set_pair_settings("ETH", {"band_min": 2.60,
+                                        "band_max": 2.50})
+        with self.assertRaises(ValueError):
+            t.set_pair_settings("ETH", {"advance_step1_min": 9})
+        with self.assertRaises(ValueError):
+            t.set_pair_settings("NOPE", {"band_min": 1.90})
+
+    def test_ui_has_advance_setting(self):
+        html = open("webapp.html", encoding="utf-8").read()
+        self.assertIn("Advance setting ›", html)
+        self.assertIn("openPairSettings", html)
+        self.assertIn("/api/auto/pair-settings", html)
+        self.assertIn("Normal band min", html)

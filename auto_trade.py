@@ -135,13 +135,78 @@ ADVANCE_STEP2_LATE_WINDOW_SEC = 20.0  # try inside last ~20s
 # stay 5s.
 ENTRY_RETRY_MS = 2_000
 
+# Per-pair Advance setting (Sifat 2026-12-22): every pair can
+# override these in its own Advance setting panel. Unset pairs
+# use exactly the global rules above, so defaults are unchanged.
+# advance_enabled None = follow the timeframe toggle (5m/15m/1H).
+PAIR_SETTING_DEFAULTS = {
+    "advance_enabled": None,
+    "advance_step1_min": ADVANCE_MIN_PAYOUT,        # 1.92x
+    "advance_step2_min": ADVANCE_STEP2_MIN_PAYOUT,  # 1.75x
+    "band_min": 1.93,
+    "band_max": 2.50,
+    "certainty_step1_max": ADVANCE_PAYOUT_RANGE[1],        # 1.04x
+    "certainty_step2_max": ADVANCE_STEP2_PAYOUT_RANGE[1],  # 1.06x
+}
+_PAIR_SETTING_RANGES = {
+    "advance_step1_min": (1.01, 3.00, "Step 1 advance payout"),
+    "advance_step2_min": (1.01, 3.00, "Step 2 advance payout"),
+    "band_min": (1.01, 3.00, "Normal band min"),
+    "band_max": (1.02, 5.00, "Normal band max"),
+    "certainty_step1_max": (1.001, 1.20, "Step 1 certainty max"),
+    "certainty_step2_max": (1.001, 1.20, "Step 2 certainty max"),
+}
 
-def advance_min_payout(step=1, pair=None):
+
+def validate_pair_settings(values):
+    """Validate a full per-pair settings dict. Raises ValueError."""
+    if not isinstance(values, dict):
+        raise ValueError("Settings must be an object.")
+    out = {}
+    enabled = values.get("advance_enabled")
+    if enabled is not None and not isinstance(enabled, bool):
+        raise ValueError("Advance on/off must be true, false or default.")
+    out["advance_enabled"] = enabled
+    for key, (lo, hi, label) in _PAIR_SETTING_RANGES.items():
+        try:
+            v = float(values.get(key, PAIR_SETTING_DEFAULTS[key]))
+        except (TypeError, ValueError):
+            raise ValueError(f"{label} must be a number.")
+        if not (lo <= v <= hi):
+            raise ValueError(f"{label} must be {lo:g}x-{hi:g}x.")
+        out[key] = round(v, 4)
+    if out["band_max"] <= out["band_min"]:
+        raise ValueError("Normal band max must be above band min.")
+    if out["advance_step1_min"] > out["band_max"] or \
+            out["advance_step2_min"] > out["band_max"]:
+        raise ValueError(
+            "Advance payout must not be above normal band max.")
+    return out
+
+
+def effective_pair_settings(overrides=None):
+    """Defaults merged with one pair's saved overrides."""
+    merged = dict(PAIR_SETTING_DEFAULTS)
+    if isinstance(overrides, dict):
+        for k in merged:
+            if k in overrides:
+                merged[k] = overrides[k]
+    return validate_pair_settings(merged)
+
+
+def advance_min_payout(step=1, pair=None, settings=None):
+    if settings:
+        return (settings["advance_step2_min"] if step == 2
+                else settings["advance_step1_min"])
     return (ADVANCE_STEP2_MIN_PAYOUT if step == 2
             else ADVANCE_MIN_PAYOUT)
 
 
-def advance_certainty_range(step=1):
+def advance_certainty_range(step=1, settings=None):
+    if settings:
+        hi = (settings["certainty_step2_max"] if step == 2
+              else settings["certainty_step1_max"])
+        return (1.00, hi)
     return (ADVANCE_STEP2_PAYOUT_RANGE if step == 2
             else ADVANCE_PAYOUT_RANGE)
 PAPER_START_BALANCE = 50.0
@@ -324,7 +389,7 @@ def validate_stakes(step1, step2):
 
 
 def entry_allowed(pair_key, elapsed_sec, payout, advance=False,
-                  step=1):
+                  step=1, settings=None):
     """Band + early-entry rule. Pure function, unit-tested.
 
     Advance: step 1 payout >= 1.92x (Sifat 2026-12-21),
@@ -332,11 +397,12 @@ def entry_allowed(pair_key, elapsed_sec, payout, advance=False,
     Normal: band 1.93x-2.50x, whole candle, both steps.
     """
     cfg = PAIRS[pair_key]
-    lo, hi = cfg["band"]
+    lo, hi = ((settings["band_min"], settings["band_max"])
+              if settings else cfg["band"])
     if payout is None or payout > hi:
         return False
     if advance:
-        return payout >= advance_min_payout(step, pair_key)
+        return payout >= advance_min_payout(step, pair_key, settings)
     if payout < lo:
         return False
     if elapsed_sec > cfg["retry_sec"]:
@@ -348,26 +414,30 @@ def entry_allowed(pair_key, elapsed_sec, payout, advance=False,
 
 
 def entry_block_reason(pair_key, elapsed_sec, payout, advance=False,
-                       step=1):
+                       step=1, settings=None):
     """Why an entry did not fill, for UNFILLED notifications.
 
     Sifat asked 2026-12-17: fill na hole reason dite hobe.
     """
     cfg = PAIRS[pair_key]
-    lo, hi = cfg["band"]
+    lo, hi = ((settings["band_min"], settings["band_max"])
+              if settings else cfg["band"])
     if payout is None:
         return "no payout quote"
     if payout > 10.0 or payout <= 1.0:
         return (f"quote sanity rejected payout {payout:.2f}x "
                 "(wrong/expired market suspected); no order")
-    if advance and payout < advance_min_payout(step, pair_key):
+    if advance and payout < advance_min_payout(
+            step, pair_key, settings):
         return (f"payout {payout:.2f}x below "
-                f"{advance_min_payout(step, pair_key):.2f}x advance rule")
+                f"{advance_min_payout(step, pair_key, settings):.2f}x "
+                "advance rule")
     if payout < lo:
         return f"payout {payout:.2f}x below {lo:.2f}x band"
     if payout > hi:
         return f"payout {payout:.2f}x above {hi:.2f}x band max"
-    early_min = cfg.get("early_min_payout", 2.00)
+    early_min = (settings["band_min"] if settings
+                 else cfg.get("early_min_payout", 2.00))
     if elapsed_sec < cfg["early_sec"] and payout < early_min:
         mins = cfg["early_sec"] / 60
         return (f"payout {payout:.2f}x below {early_min:.2f}x early rule "
@@ -474,7 +544,7 @@ def advance_ready(pair_key, machine, current, now_ms):
 
 
 def advance_signal(pair_key, machine, current, now_ms,
-                   same_payout=None):
+                   same_payout=None, settings=None):
     """Direction for an advance step-1 entry, or None. Pure/tested.
 
     Fires only when advance_ready AND the current candle's
@@ -486,7 +556,7 @@ def advance_signal(pair_key, machine, current, now_ms,
     direction = advance_ready(pair_key, machine, current, now_ms)
     if not direction or same_payout is None:
         return None
-    lo, hi = ADVANCE_PAYOUT_RANGE
+    lo, hi = advance_certainty_range(step=1, settings=settings)
     if not (lo <= same_payout <= hi):
         return None
     return direction
@@ -911,6 +981,9 @@ class AutoTrader:
         self.pair_stakes = {k: dict(cfg.get("default_stakes",
                                         DEFAULT_STAKES))
                            for k, cfg in PAIRS.items()}
+        # Per-pair Advance setting overrides (Sifat 2026-12-22);
+        # empty = global defaults exactly as before.
+        self.pair_settings = {k: {} for k in PAIRS}
         self.machines = {k: PairMachine(k) for k in PAIRS}
         # Pairs whose tracker must sync from feed history before it
         # may signal (startup, each Start, pair toggled ON). Sync
@@ -1044,6 +1117,14 @@ class AutoTrader:
                         self.pair_stakes[k] = {1: s1, 2: s2}
                     except ValueError:
                         pass  # invalid saved stakes -> keep $1/$2
+            for k, v in (s.get("pair_settings") or {}).items():
+                if k in self.pair_settings and isinstance(v, dict):
+                    try:
+                        self.pair_settings[k] = \
+                            validate_pair_settings(
+                                effective_pair_settings(v))
+                    except ValueError:
+                        pass  # invalid saved -> global defaults
             self._merge_settings(s.get("settings") or {})
             self.daily_report_last_sent = str(
                 s.get("daily_report_last_sent") or "")
@@ -1294,6 +1375,7 @@ class AutoTrader:
                            "pair_stakes": {
                                k: {"1": v[1], "2": v[2]}
                                for k, v in self.pair_stakes.items()},
+                           "pair_settings": self.pair_settings,
                            "settings": self.settings,
                            "daily_report_last_sent":
                                self.daily_report_last_sent,
@@ -1435,6 +1517,36 @@ class AutoTrader:
                 raise ValueError(f"Unknown pair {pair}.")
             s1, s2 = validate_stakes(step1, step2)
             self.pair_stakes[pair] = {1: s1, 2: s2}
+            self._save_state()
+            return self.status()
+
+    def pair_settings_for(self, pair):
+        """Effective per-pair settings (defaults + overrides)."""
+        return effective_pair_settings(
+            self.pair_settings.get(pair) or {})
+
+    def advance_enabled_for(self, pair):
+        override = (self.pair_settings.get(pair) or {}).get(
+            "advance_enabled")
+        if override is not None:
+            return bool(override)
+        return bool(self.settings.get(
+            ADVANCE_SETTING_KEYS[PAIRS[pair]["tf_sec"]]))
+
+    def set_pair_settings(self, pair, values=None, reset=False):
+        """Save one pair's Advance setting. Raises ValueError."""
+        with self.lock:
+            if pair not in self.pair_settings:
+                raise ValueError(f"Unknown pair {pair}.")
+            if reset:
+                self.pair_settings[pair] = {}
+            else:
+                merged = self.pair_settings_for(pair)
+                for k, v in (values or {}).items():
+                    if k in PAIR_SETTING_DEFAULTS:
+                        merged[k] = v
+                self.pair_settings[pair] = \
+                    validate_pair_settings(merged)
             self._save_state()
             return self.status()
 
@@ -1892,7 +2004,7 @@ class AutoTrader:
             except Exception as e:
                 self._set_error(f"feed current {pair}: {e}")
                 return None
-        if not self.settings.get(ADVANCE_SETTING_KEYS[cfg["tf_sec"]]):
+        if not self.advance_enabled_for(pair):
             return None
         if not pair_market_open(
                 pair, int(time.time() * 1000)):
@@ -1910,10 +2022,11 @@ class AutoTrader:
 
     def _rule_text(self, pair, advance, step=1):
         cfg = PAIRS[pair]
-        lo, hi = cfg["band"]
+        ps = self.pair_settings_for(pair)
+        lo, hi = ps["band_min"], ps["band_max"]
         if advance:
             return (f"advance payout >= "
-                    f"{advance_min_payout(step, pair):.2f}x, "
+                    f"{advance_min_payout(step, pair, ps):.2f}x, "
                     f"band max {hi:.2f}x")
         return (f"band {lo:.2f}x-{hi:.2f}x, "
                 f"search whole candle "
@@ -2028,7 +2141,7 @@ class AutoTrader:
             return
         if not pair_market_open(pair, now_ms):
             return  # NVDA outside US hours: no advance
-        if not self.settings.get(ADVANCE_SETTING_KEYS[cfg["tf_sec"]]):
+        if not self.advance_enabled_for(pair):
             return
         if pair in self.active:
             return
@@ -2099,7 +2212,9 @@ class AutoTrader:
             return
         same_payout = certainty["payout"]
         if advance_signal(pair, self.machines[pair], current,
-                          now_ms, same_payout) != direction:
+                          now_ms, same_payout,
+                          settings=self.pair_settings_for(pair)
+                          ) != direction:
             self._log_advance(
                 pair, "payout_outside_1_00_1_04", same_dir,
                 certainty=certainty,
@@ -2216,7 +2331,7 @@ class AutoTrader:
             return
         if not pair_market_open(pair, now_ms):
             return  # NVDA outside US hours: no advance
-        if not self.settings.get(ADVANCE_SETTING_KEYS[cfg["tf_sec"]]):
+        if not self.advance_enabled_for(pair):
             return
         rnd = self.active.get(pair)
         if not rnd or rnd["step"] != 1 \
@@ -2289,7 +2404,8 @@ class AutoTrader:
             self._log_advance(pair, "market_not_found", certainty_dir,
                               reason=reason, step=2)
             return
-        lo, hi = advance_certainty_range(step=2)
+        lo, hi = advance_certainty_range(
+            step=2, settings=self.pair_settings_for(pair))
         if not (lo <= certainty["payout"] <= hi):
             self._log_advance(
                 pair, "payout_outside_1_00_1_06", certainty_dir,
@@ -2641,23 +2757,30 @@ class AutoTrader:
                     pair, rnd["direction"], stake,
                     rnd["candle_start_ms"] + PAIRS[pair]["tf_sec"] * 1000)
                 if q and entry_allowed(pair, elapsed, q["payout"],
-                                       advance=advance, step=rnd["step"]):
+                                       advance=advance, step=rnd["step"],
+                                       settings=self.pair_settings_for(pair)):
                     return {"step": rnd["step"], "stake": stake,
                             "payout": q["payout"], "simulated": False,
                             "source": "binance-quote"}
                 if q:
                     rnd["last_payout"] = q["payout"]
                     rnd["unfilled_reason"] = entry_block_reason(
-                        pair, elapsed, q["payout"], advance=advance, step=rnd["step"])
+                        pair, elapsed, q["payout"], advance=advance,
+                        step=rnd["step"],
+                        settings=self.pair_settings_for(pair))
                 return None
             except Exception as e:
                 self._set_error(f"paper quote {pair}: {e}")
                 # fall through to simulated, labelled as such
         payout = simulated_payout(f"{rnd['id']}-s{rnd['step']}", pair)
-        if not entry_allowed(pair, elapsed, payout, advance=advance, step=rnd["step"]):
+        if not entry_allowed(pair, elapsed, payout, advance=advance,
+                              step=rnd["step"],
+                              settings=self.pair_settings_for(pair)):
             rnd["last_payout"] = payout
             rnd["unfilled_reason"] = entry_block_reason(
-                pair, elapsed, payout, advance=advance, step=rnd["step"])
+                pair, elapsed, payout, advance=advance,
+                step=rnd["step"],
+                settings=self.pair_settings_for(pair))
             return None
         return {"step": rnd["step"], "stake": stake, "payout": payout,
                 "simulated": True, "source": "simulated"}
@@ -2705,9 +2828,12 @@ class AutoTrader:
             return None
         rnd["last_payout"] = q["payout"]
         if not entry_allowed(pair, elapsed, q["payout"],
-                             advance=advance, step=rnd["step"]):
+                             advance=advance, step=rnd["step"],
+                             settings=self.pair_settings_for(pair)):
             rnd["unfilled_reason"] = entry_block_reason(
-                pair, elapsed, q["payout"], advance=advance, step=rnd["step"])
+                pair, elapsed, q["payout"], advance=advance,
+                step=rnd["step"],
+                settings=self.pair_settings_for(pair))
             self._entry_liquidity_retry[
                 f"{rnd['id']}-s{rnd['step']}"] = False
             return None
@@ -3367,7 +3493,8 @@ class AutoTrader:
                 if not unfilled_reason and rnd.get("last_payout"):
                     unfilled_reason = entry_block_reason(
                         pair, min(elapsed, cfg["retry_sec"]),
-                        rnd["last_payout"]) or (
+                        rnd["last_payout"],
+                        settings=self.pair_settings_for(pair)) or (
                         f"payout {rnd['last_payout']:.2f}x, "
                         "entry window passed")
                 unfilled_reason = (
@@ -3424,10 +3551,17 @@ class AutoTrader:
                     k: {"step1": v[1], "step2": v[2],
                         "max_loss": round(v[1] + v[2], 2)}
                     for k, v in self.pair_stakes.items()},
+                "pair_settings": {
+                    k: dict(self.pair_settings_for(k),
+                            advance_effective=
+                            self.advance_enabled_for(k),
+                            custom=bool(self.pair_settings.get(k)))
+                    for k in PAIRS},
                 "pairs_meta": {
                     k: {"label": pair_label(k), "asset": c["asset"],
                         "tf_sec": c["tf_sec"], "n": c["n"],
-                        "band": list(c["band"]),
+                        "band": [self.pair_settings_for(k)["band_min"],
+                                 self.pair_settings_for(k)["band_max"]],
                         "early_min_payout": c.get("early_min_payout", 2.0),
                         "retry_sec": c["retry_sec"],
                         "early_sec": c["early_sec"]}

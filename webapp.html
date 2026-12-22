@@ -186,6 +186,23 @@ font-variant-numeric:tabular-nums}
 .stake-save{background:var(--gold);color:#000;border:0;border-radius:10px;
 padding:9px 14px;font-size:13.5px;font-weight:800;cursor:pointer}
 .stake-save:active{transform:scale(.93)}
+.adv-setting-link{display:block;margin-top:10px;background:none;border:0;
+color:var(--gray);font-size:12.5px;font-weight:700;cursor:pointer;padding:2px 0}
+.adv-setting-link:active{opacity:.6}
+.ps-title{font-size:17px;font-weight:800;margin:4px 0 2px}
+.ps-sub{color:var(--gray);font-size:12.5px;margin-bottom:12px}
+.ps-row{display:flex;align-items:center;justify-content:space-between;gap:10px;
+padding:9px 0;border-bottom:1px solid var(--border)}
+.ps-row label{font-size:14px;font-weight:700}
+.ps-row input,.ps-row select{width:104px;background:var(--panel2);
+border:1px solid var(--border);color:var(--text);border-radius:10px;
+padding:8px 9px;font-size:15px;font-weight:700;text-align:right}
+.ps-btns{display:flex;gap:9px;margin-top:16px}
+.ps-save{flex:1;background:var(--gold);color:#000;border:0;border-radius:12px;
+padding:12px;font-size:14.5px;font-weight:800;cursor:pointer}
+.ps-reset{background:var(--panel2);color:var(--text);
+border:1px solid var(--border);border-radius:12px;padding:12px 16px;
+font-size:14.5px;font-weight:700;cursor:pointer}
 .switch-row.off{opacity:.62}
 .switch{width:52px;height:30px;border-radius:999px;background:rgba(128,128,128,.35);
 position:relative;transition:background .32s;flex:none}
@@ -1127,6 +1144,71 @@ function tickCountdowns() {
   });
 }
 setInterval(tickCountdowns, 1000);
+function openPairSettings(k) {
+  const ps = (botState && botState.pair_settings
+    && botState.pair_settings[k]) || {};
+  const num = (id, label, val, step) =>
+    '<div class="ps-row"><label>' + label + '</label>'
+    + '<input type="number" inputmode="decimal" step="' + step
+    + '" id="' + id + '" value="' + val + '"></div>';
+  const advSel = ps.advance_enabled === null
+      || ps.advance_enabled === undefined ? "default"
+    : ps.advance_enabled ? "on" : "off";
+  $("sheetBody").innerHTML =
+    '<div class="ps-title">' + BOT_PAIRS[k] + '</div>'
+    + '<div class="ps-sub">Advance setting · this pair only</div>'
+    + '<div class="ps-row"><label>Advance entry</label>'
+    + '<select id="psAdv">'
+    + '<option value="default"' + (advSel === "default" ? " selected" : "")
+    + '>Default (' + (ps.advance_effective ? "On" : "Off") + ')</option>'
+    + '<option value="on"' + (advSel === "on" ? " selected" : "")
+    + '>On</option>'
+    + '<option value="off"' + (advSel === "off" ? " selected" : "")
+    + '>Off</option></select></div>'
+    + num("psAdv1", "Step 1 advance payout min (x)",
+          ps.advance_step1_min ?? 1.92, "0.01")
+    + num("psAdv2", "Step 2 advance payout min (x)",
+          ps.advance_step2_min ?? 1.75, "0.01")
+    + num("psBandMin", "Normal band min (x)", ps.band_min ?? 1.93, "0.01")
+    + num("psBandMax", "Normal band max (x)", ps.band_max ?? 2.50, "0.01")
+    + num("psCert1", "Step 1 certainty max (x)",
+          ps.certainty_step1_max ?? 1.04, "0.01")
+    + num("psCert2", "Step 2 certainty max (x)",
+          ps.certainty_step2_max ?? 1.06, "0.01")
+    + '<div class="ps-btns"><button class="ps-reset" id="psReset">'
+    + 'Reset to default</button>'
+    + '<button class="ps-save" id="psSave">Save</button></div>';
+  $("sheet").classList.add("show");
+  $("sheetBack").classList.add("show");
+  $("psSave").onclick = async () => {
+    haptic("light");
+    const adv = $("psAdv").value;
+    const settings = {
+      advance_enabled: adv === "default" ? null : adv === "on",
+      advance_step1_min: parseFloat($("psAdv1").value),
+      advance_step2_min: parseFloat($("psAdv2").value),
+      band_min: parseFloat($("psBandMin").value),
+      band_max: parseFloat($("psBandMax").value),
+      certainty_step1_max: parseFloat($("psCert1").value),
+      certainty_step2_max: parseFloat($("psCert2").value)
+    };
+    try {
+      renderBot(await botApi("/api/auto/pair-settings",
+        {pair: k, settings: settings}));
+      closeSheet();
+      toast(BOT_PAIRS[k] + " Advance setting saved", "ok");
+    } catch (e) { toast(e.message, "error"); }
+  };
+  $("psReset").onclick = async () => {
+    haptic("light");
+    try {
+      renderBot(await botApi("/api/auto/pair-settings",
+        {pair: k, reset: true}));
+      closeSheet();
+      toast(BOT_PAIRS[k] + " back to default setting", "ok");
+    } catch (e) { toast(e.message, "error"); }
+  };
+}
 function renderBot(st) {
   botState = st;
   if (st.settings) {
@@ -1229,7 +1311,12 @@ function renderBot(st) {
         + 'step="0.5" value="' + stakes.step2 + '" data-stake2="' + k + '">'
         + '<button class="stake-save" data-stakesave="' + k + '">Save</button>'
         + '<span class="maxloss">max loss $'
-        + Number(stakes.max_loss).toFixed(2) + '</span></div>';
+        + Number(stakes.max_loss).toFixed(2) + '</span></div>'
+        + '<button class="adv-setting-link" data-advset="' + k
+        + '">Advance setting ›'
+        + ((st.pair_settings && st.pair_settings[k]
+            && st.pair_settings[k].custom) ? " · Custom" : "")
+        + '</button>';
       card.querySelector(".top").onclick = async () => {
         haptic("light");
         const next = Object.assign({}, botState.pairs_on);
@@ -1238,6 +1325,10 @@ function renderBot(st) {
           renderBot(await botApi("/api/auto/pairs", {pairs_on: next}));
           toast(k + (next[k] ? " ON" : " OFF"), "ok");
         } catch (e) { toast(e.message, "error"); }
+      };
+      card.querySelector("[data-advset]").onclick = () => {
+        haptic("light");
+        openPairSettings(k);
       };
       card.querySelector("[data-stakesave]").onclick = async () => {
         haptic("light");

@@ -614,6 +614,10 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
                     status = auto.stop()
                 elif url.path == "/api/auto/pairs":
                     status = auto.set_pairs(body.get("pairs_on") or {})
+                elif url.path == "/api/auto/pair-settings":
+                    status = auto.set_pair_settings(
+                        body.get("pair"), body.get("settings") or {},
+                        reset=body.get("reset") is True)
                 elif url.path == "/api/auto/stakes":
                     status = auto.set_stakes(body.get("pair"),
                                              body.get("step1"),
