@@ -333,7 +333,20 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
                                {"Cache-Control": "no-store"})
                 elif url.path in ("/", "/index.html"):
                     with open(os.path.join(HERE, "webapp.html"), "rb") as f:
-                        self._send(200, f.read(), "text/html; charset=utf-8")
+                        page = f.read()
+                    # ETag revalidation: on slow mobile net a repeat
+                    # open is a tiny 304 instead of re-downloading
+                    # the whole page (blank loading screen, 2026-12-22).
+                    etag = '"' + hashlib.sha256(page).hexdigest()[:32] + '"'
+                    if self.headers.get("If-None-Match") == etag:
+                        self.send_response(304)
+                        self.send_header("ETag", etag)
+                        self.send_header("Cache-Control", "no-cache")
+                        self.end_headers()
+                        return
+                    self._send(200, page, "text/html; charset=utf-8",
+                               {"ETag": etag,
+                                "Cache-Control": "no-cache"})
                 elif url.path == "/api/profit":
                     if not self._authed():
                         self._send(403, b'{"error":"unauthorized"}',
