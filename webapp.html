@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Prediction PnL</title>
+<link rel="preconnect" href="https://telegram.org">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 :root{--bg:#000;--panel:rgba(255,255,255,.045);--panel2:rgba(255,255,255,.08);
@@ -334,6 +335,7 @@ transition-duration:.01ms!important}}
 </style>
 </head>
 <body>
+<script>try{var _tg=window.Telegram&&window.Telegram.WebApp;if(_tg){_tg.ready();_tg.expand();}}catch(e){}</script>
 <div class="bg"><i></i><i></i><i></i><i></i><i></i></div>
 <div class="glow"></div>
 <header>
@@ -514,6 +516,8 @@ if (tg) { tg.ready(); tg.expand(); }
 const initData = tg ? tg.initData : "";
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const $ = id => document.getElementById(id);
+const idle = fn => (window.requestIdleCallback
+  ? requestIdleCallback(fn, {timeout: 1500}) : setTimeout(fn, 600));
 const money = v => (v > 0 ? "+" : v < 0 ? "-" : "") + "$" + Math.abs(v).toFixed(2);
 const escapeHtml = s => String(s == null ? "" : s)
   .replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;",
@@ -685,6 +689,7 @@ function goto(v) {
   scrollTo(0, 0);
   requestAnimationFrame(moveAllThumbs);
   if (v === "bot") loadBot();
+  if (v === "settings") loadSettings();
   if (v === "history") loadHistory(true);
 }
 document.querySelectorAll("#bottomNav button").forEach(b =>
@@ -767,7 +772,7 @@ async function load(force) {
     [renderHome, renderPnl].forEach(fn => {
       try { fn(); } catch (e) { console.error(fn.name, e); }
     });
-    loadStats(); loadCalendar();
+    idle(() => { loadStats(); loadCalendar(); });
   } catch (e) {
     toast(e.message, "error");
     $("homeSub").textContent = "Could not load — tap refresh ↻";
@@ -1146,24 +1151,6 @@ function tickCountdowns() {
   });
 }
 setInterval(tickCountdowns, 1000);
-function advHistHtml(k) {
-  const h = botState && botState.advance_history
-    && botState.advance_history[k];
-  if (!h || !h.count)
-    return '<div class="ps-sub" style="margin-top:14px">'
-      + 'Advance payout history · none yet</div>';
-  const rows = (h.recent || []).map(r =>
-    '<div class="round-row"><span>step ' + r.step + ' '
-    + escapeHtml(String(r.direction || "")) + ' · '
-    + escapeHtml(String(r.decision || ""))
-    + '<br><span class="ct">' + escapeHtml(String(r.at || "").slice(5, 16).replace("T", " "))
-    + '</span></span><span class="amt">'
-    + Number(r.payout).toFixed(2) + 'x</span></div>').join("");
-  return '<div class="ps-sub" style="margin-top:14px">'
-    + 'Advance payout history · ' + h.count + ' seen · '
-    + Number(h.min).toFixed(2) + '–' + Number(h.max).toFixed(2)
-    + 'x · avg ' + Number(h.avg).toFixed(2) + 'x</div>' + rows;
-}
 function openPairSettings(k) {
   const ps = (botState && botState.pair_settings
     && botState.pair_settings[k]) || {};
@@ -1195,7 +1182,6 @@ function openPairSettings(k) {
           ps.certainty_step1_max ?? 1.04, "0.01")
     + num("psCert2", "Step 2 certainty max (x)",
           ps.certainty_step2_max ?? 1.06, "0.01")
-    + advHistHtml(k)
     + '<div class="ps-btns"><button class="ps-reset" id="psReset">'
     + 'Reset to default</button>'
     + '<button class="ps-save" id="psSave">Save</button></div>';
@@ -1824,8 +1810,7 @@ $("setBackup").onclick = async () => {
 applyTheme();
 syncSegs();
 load();
-loadBot();
-loadSettings();
+idle(() => { loadBot(); loadSettings(); });
 </script>
 </body>
 </html>

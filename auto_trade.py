@@ -3765,14 +3765,15 @@ class AutoTrader:
         return out
 
     def miss_report(self, limit=30):
-        """Recent missed entries with reasons for the app.
+        """Missed entries skipped because of payout only.
 
-        UNFILLED / STEP2_UNFILLED ledger rounds plus advance
-        skips from the decision log, newest first.
+        Sifat 2026-12-23: liquidity/error misses are not shown;
+        only payout/band skips, newest first.
         """
         rows = []
         for r in self.rounds:
-            if r.get("result") in ("UNFILLED", "STEP2_UNFILLED"):
+            if r.get("result") in ("UNFILLED", "STEP2_UNFILLED") \
+                    and "payout" in str(r.get("reason") or "").lower():
                 rows.append({
                     "at_ms": r.get("finished_ms"),
                     "pair": r.get("pair"),
@@ -3785,8 +3786,9 @@ class AutoTrader:
                     "payout": r.get("last_payout"),
                 })
         for d in self.entry_decisions:
-            if d.get("decision") in ("entry_skipped", "entry_error") \
-                    and d.get("fill_result") == "unfilled":
+            if d.get("decision") == "entry_skipped" \
+                    and d.get("fill_result") == "unfilled" \
+                    and "payout" in str(d.get("reason") or "").lower():
                 rows.append({
                     "at": d.get("at"),
                     "pair": d.get("pair"),

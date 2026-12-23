@@ -5756,7 +5756,7 @@ class Batch20261222Test(unittest.TestCase):
         t.entry_decisions = [
             {"pair": "ETH", "kind": "advance", "step": 1,
              "direction": "UP", "next_payout": 1.79,
-             "decision": "entry_skipped", "reason": "below",
+             "decision": "entry_skipped", "reason": "payout 1.79x below rule",
              "at": "2026-12-22T10:00:00+06:00",
              "fill_result": "unfilled"},
             {"pair": "ETH", "kind": "advance", "step": 1,
@@ -5773,7 +5773,9 @@ class Batch20261222Test(unittest.TestCase):
         self.assertEqual((h["count"], h["min"], h["max"]),
                          (2, 1.79, 1.92))
         misses = t.miss_report()
-        self.assertTrue(any(m["reason"] == "liquidity"
+        self.assertFalse(any(m["reason"] == "liquidity"
+                             for m in misses))
+        self.assertTrue(any("payout" in m["reason"]
                             for m in misses))
         backup = t.backup_export()
         self.assertIn("pair_settings", backup)
@@ -5785,6 +5787,6 @@ class Batch20261222Test(unittest.TestCase):
     def test_ui_batch_items(self):
         html = open("webapp.html", encoding="utf-8").read()
         self.assertIn("Miss report", html)
-        self.assertIn("Advance payout history", html)
+        self.assertNotIn("Advance payout history", html)
         self.assertIn("/api/auto/backup", html)
         self.assertIn("Backup export", html)
