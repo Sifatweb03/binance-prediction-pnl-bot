@@ -2214,7 +2214,7 @@ class MarketMatchingAllPairsTest(unittest.TestCase):
                   status="CLOSED"),
         ]
 
-    def test_all_13_pairs_both_directions(self):
+    def test_all_14_pairs_both_directions(self):
         from binance_client import find_market_candidates
         from auto_trade import PAIRS
         end15, topics = self._topics()
@@ -2222,7 +2222,7 @@ class MarketMatchingAllPairsTest(unittest.TestCase):
         want = {"BTC": (end15, "btc5"), "BTC5M7": (end15, "btc5"),
                 "ETH5M7": (end15, "eth5"), "ETH5M4": (end15, "eth5"), "BTC15": (end15, "btc15"),
                 "ETH5": (end15, "eth15"), "ETH": (end15, "eth15"),
-                "ETH3": (end15, "eth15"), "NVDA15": (end15, "nvda15"),
+                "ETH3": (end15, "eth15"), "NVDA15": (end15, "nvda15"), "NVDA15N3": (end15, "nvda15"),
                 "BTC1H": (end1h, "btc1h"), "BTC1H6": (end1h, "btc1h"),
                 "ETH1H": (end1h, "eth1h"), "ETH1H6": (end1h, "eth1h")}
         self.assertEqual(set(want), set(PAIRS))
@@ -5525,7 +5525,7 @@ class BatchDec21EveningTest(unittest.TestCase):
         import pnl
         self.assertEqual(pnl.BOT_PAIR_DISPLAY["ETH5M4"], "ETH 5m")
         self.assertEqual(pnl._BOT_TF_MS["ETH5M4"], 300_000)
-        self.assertEqual(len(PAIRS), 13)
+        self.assertEqual(len(PAIRS), 14)
 
     def test_nvda_market_open_us_hours_only(self):
         from datetime import datetime
@@ -5546,6 +5546,35 @@ class BatchDec21EveningTest(unittest.TestCase):
         self.assertTrue(pair_market_open(
             "ETH", ms(2026, 12, 22, 11, 0)))
         self.assertTrue(PAIRS["NVDA15"]["default_on"])
+
+    def test_nvda_n3_separate_pair_default_off(self):
+        # Sifat 2026-12-23: NVDA n=3 beside n=5, same window,
+        # $1/$2, default OFF (he toggles on), n=5 unchanged.
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from auto_trade import PAIRS, pair_label, pair_market_open, entry_allowed
+        cfg = PAIRS["NVDA15N3"]
+        self.assertEqual((cfg["tf_sec"], cfg["n"], cfg["asset"]), (900, 3, "NVDA"))
+        self.assertFalse(cfg["default_on"])
+        self.assertEqual(pair_label("NVDA15N3"), "NVDA 15m N=3")
+        self.assertEqual(cfg["band"], PAIRS["NVDA15"]["band"])
+        self.assertEqual(PAIRS["NVDA15"]["n"], 5)
+        self.assertTrue(PAIRS["NVDA15"]["default_on"])
+        dhaka = ZoneInfo("Asia/Dhaka")
+        def ms(y, mo, d, h, mi=0):
+            return int(datetime(y, mo, d, h, mi, tzinfo=dhaka).timestamp() * 1000)
+        self.assertFalse(pair_market_open("NVDA15N3", ms(2026, 12, 22, 11, 0)))
+        self.assertTrue(pair_market_open("NVDA15N3", ms(2026, 12, 22, 21, 0)))
+        self.assertTrue(entry_allowed("NVDA15N3", 10, 2.00))
+        self.assertTrue(entry_allowed("NVDA15N3", 10, 1.75, advance=True, step=2))
+        import pnl
+        self.assertEqual(pnl.BOT_PAIR_DISPLAY["NVDA15N3"], "NVDA 15m")
+        self.assertEqual(pnl._BOT_TF_MS["NVDA15N3"], 900_000)
+        html = open("webapp.html", encoding="utf-8").read()
+        self.assertIn('NVDA15N3: "NVDA 15m N=3"', html)
+        t = make_trader()
+        self.assertFalse(t.pairs_on["NVDA15N3"])
+        self.assertEqual(t.pair_stakes["NVDA15N3"], {1: 1.0, 2: 2.0})
 
     def test_error_toast_cap_in_webapp(self):
         html = open("webapp.html", encoding="utf-8").read()

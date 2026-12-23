@@ -361,6 +361,12 @@ PAIRS = {
     "NVDA15": {"asset": "NVDA", "symbol": "NVDA", "tf_sec": 900, "n": 5,
                "default_on": True, "label": "NVDA 15m N=5",
                "title_names": ("nvidia", "nvda"), **_BAND_15M},
+    # Added 2026-12-23 at Sifat's order (note 00:26, update 10:36):
+    # separate pair beside N=5, same window/band/advance, $1/$2,
+    # default OFF so he toggles it on himself.
+    "NVDA15N3": {"asset": "NVDA", "symbol": "NVDA", "tf_sec": 900, "n": 3,
+               "default_on": False, "label": "NVDA 15m N=3",
+               "title_names": ("nvidia", "nvda"), **_BAND_15M},
     "BTC1H6": {"asset": "BTC", "symbol": "BTCUSDT", "tf_sec": 3600, "n": 6,
                "default_on": True, "default_stakes": {1: 2.0, 2: 4.0}, "label": "BTC 1H N=6",
                "title_names": ("bitcoin", "btc"), **_BAND_1H},
@@ -492,7 +498,7 @@ def pair_market_open(pair_key, now_ms):
     step 2 proceed), the Bot tab shows "Market closed"
     outside hours, and the manual toggle is never flipped.
     """
-    if pair_key == "NVDA15":
+    if PAIRS[pair_key]["asset"] == "NVDA":
         return us_market_open(now_ms)
     return True
 
@@ -2031,7 +2037,7 @@ class AutoTrader:
         latest = max(c["start_ms"] for c in candles)
         if latest >= bucket - tf_ms:
             return False
-        grace = 180_000 if pair == "NVDA15" else 30_000
+        grace = 180_000 if PAIRS[pair]["asset"] == "NVDA" else 30_000
         return now_ms > bucket + grace
 
     def _pair_order(self, now_ms):
