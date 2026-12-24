@@ -11,6 +11,7 @@ import urllib.request
 import urllib.error
 
 from auto_trade import (AutoTrader, PairMachine, advance_signal,
+                        weak_filter_blocks,
                         entry_allowed, entry_block_reason,
                         parse_klines_candles, parse_klines_current,
                         simulated_payout)  # noqa: E402
@@ -5669,6 +5670,91 @@ class PairAdvanceSettingTest(unittest.TestCase):
         self.assertIn("openPairSettings", html)
         self.assertIn("/api/auto/pair-settings", html)
         self.assertIn("Normal band min", html)
+
+
+
+class WeakSignalFilterTest(unittest.TestCase):
+    """Sifat 2026-12-24: weak filter only ETH (>=4/6) + BTC15 (>=5/6)."""
+
+    def _feed(self, t, pair, colours, base=1_700_000_100_000):
+        for i, c in enumerate(colours):
+            start = base + i * TF
+            t._on_candle(pair, candle(start, c), start + TF)
+
+    def test_eth_weak_skipped_then_reevaluated(self):
+        t = make_trader(); t.set_pairs({"ETH": True}); t.start_paper()
+        # Last 6 at signal: R G R G G G? build weak: G R G R then GG
+        # aligned green = 4 -> passes ETH. Use R R G R G G = 3 aligned.
+        self._feed(t, "ETH",
+                   ["red", "red", "green", "red", "green", "green"])
+        self.assertNotIn("ETH", t.active)  # 3/6 < 4 skipped
+        m = t.machines["ETH"]
+        self.assertFalse(m.in_round)
+        self.assertIsNone(m.cooldown_colour)  # no cooldown on skip
+        # Next green: last6 = R G R G G G = 4 aligned -> signal fires.
+        self._feed(t, "ETH", ["green"],
+                   base=1_700_000_100_000 + 6 * TF)
+        self.assertIn("ETH", t.active)
+        self.assertEqual(t.active["ETH"]["direction"], "DOWN")
+        t.stop()
+
+    def test_btc15_needs_5_and_toggle_off(self):
+        t = make_trader(); t.set_pairs({"BTC15": True}); t.start_paper()
+        # R G G R G G = 4 aligned < 5 -> skipped for BTC15.
+        self._feed(t, "BTC15",
+                   ["red", "green", "green", "red", "green", "green"])
+        self.assertNotIn("BTC15", t.active)
+        # Toggle OFF (persisted): next green signals (would be 5/6
+        # anyway, so use fresh trader sequence below for proof).
+        t.set_pair_settings("BTC15", {"weak_filter_enabled": False})
+        t2 = AutoTrader(state_file=t.state_file, notify=lambda x: None)
+        self.assertFalse(
+            t2.pair_settings_for("BTC15")["weak_filter_enabled"])
+        self.assertTrue(
+            t2.pair_settings_for("ETH")["weak_filter_enabled"])
+        t.stop()
+        t2.set_pairs({"BTC15": True}); t2.start_paper()
+        self._feed(t2, "BTC15",
+                   ["red", "red", "green", "red", "green", "green"])
+        self.assertIn("BTC15", t2.active)  # 3/6 but filter OFF
+        t2.stop()
+
+    def test_other_pair_not_filtered_and_defaults(self):
+        t = make_trader()
+        self.assertTrue(t.pair_settings_for("ETH")["weak_filter_enabled"])
+        self.assertTrue(
+            t.pair_settings_for("BTC15")["weak_filter_enabled"])
+        m = PairMachine("ETH5"); m.recent_colours = ["red"] * 4 + ["green"] * 2
+        self.assertEqual(weak_filter_blocks("ETH5", m, "green"),
+                         (False, None, None))
+        # Reset returns default ON.
+        t.set_pair_settings("ETH", {"weak_filter_enabled": False})
+        st = t.set_pair_settings("ETH", reset=True)
+        self.assertTrue(st["pair_settings"]["ETH"]["weak_filter_enabled"])
+        with self.assertRaises(ValueError):
+            t.set_pair_settings("ETH", {"weak_filter_enabled": "yes"})
+
+    def test_advance_weak_blocked(self):
+        t = make_trader(); t.set_pairs({"BTC15": True}); t.start_paper()
+        m = t.machines["BTC15"]
+        # 5 closed: R R G R G (run green x1), current green presumed
+        # -> aligned 3/6 < 5, advance must not quote/place.
+        m.recent_colours = ["red", "red", "green", "red", "green"]
+        m.run_colour, m.run_count = "green", 1
+        base = 1_700_000_100_000
+        m.last_candle_start = base - TF
+        cur = {"start_ms": base, "open_px": 100.0, "close_px": 101.0}
+        t._try_advance("BTC15", base + TF - 30_000, cur)
+        self.assertNotIn("BTC15", t.active)
+        self.assertEqual(t.last_advance["decision"],
+                         "weak_signal_skipped")
+        t.stop()
+
+    def test_ui_weak_filter_only_two_pairs(self):
+        html = open("webapp.html", encoding="utf-8").read()
+        self.assertIn("Weak signal filter", html)
+        self.assertIn('k === "ETH" || k === "BTC15"', html)
+        self.assertIn("weak_filter_enabled", html)
 
 
 class Batch20261222Test(unittest.TestCase):

@@ -143,8 +143,18 @@ NORMAL_ENTRY_CUTOFF_SEC = {300: 60, 900: 120, 3600: 300}
 # override these in its own Advance setting panel. Unset pairs
 # use exactly the global rules above, so defaults are unchanged.
 # advance_enabled None = follow the timeframe toggle (5m/15m/1H).
+# Weak-signal skip filter (Sifat 2026-12-24): ONLY ETH 15m
+# N=2 and BTC15 N=2. Step-1 signal is taken only if at least
+# this many of the last 6 closed candles align with the run
+# colour (ETH >=4, BTC15 >=5, backtest definition). A skipped
+# signal does NOT start cooldown: the next closed candle is
+# re-evaluated, exactly as backtested. Step 2 of an open round
+# is never filtered. Per-pair On/Off in Advance setting panel,
+# default ON for these two pairs.
+WEAK_SIGNAL_FILTER = {"ETH": 4, "BTC15": 5}
 PAIR_SETTING_DEFAULTS = {
     "advance_enabled": None,
+    "weak_filter_enabled": True,
     "advance_step1_min": ADVANCE_MIN_PAYOUT,        # 1.92x
     "advance_step2_min": ADVANCE_STEP2_MIN_PAYOUT,  # 1.75x
     "band_min": 1.93,
@@ -171,6 +181,10 @@ def validate_pair_settings(values):
     if enabled is not None and not isinstance(enabled, bool):
         raise ValueError("Advance on/off must be true, false or default.")
     out["advance_enabled"] = enabled
+    weak = values.get("weak_filter_enabled", True)
+    if not isinstance(weak, bool):
+        raise ValueError("Weak signal filter must be on or off.")
+    out["weak_filter_enabled"] = weak
     for key, (lo, hi, label) in _PAIR_SETTING_RANGES.items():
         try:
             v = float(values.get(key, PAIR_SETTING_DEFAULTS[key]))
@@ -213,6 +227,42 @@ def advance_certainty_range(step=1, settings=None):
         return (1.00, hi)
     return (ADVANCE_STEP2_PAYOUT_RANGE if step == 2
             else ADVANCE_PAYOUT_RANGE)
+
+
+def weak_filter_aligned(pair_key, machine, run_colour,
+                        include_current=False):
+    """Aligned count of last 6 candles, or None if not applicable.
+
+    Normal signal: machine.recent_colours already ends with the
+    signal candle. Advance: current candle is the presumed Nth,
+    so last 5 closed + current (run colour). Fewer than 6 known
+    candles returns None (unknown; sync normally supplies 16).
+    """
+    if pair_key not in WEAK_SIGNAL_FILTER or not run_colour:
+        return None
+    recent = list(getattr(machine, "recent_colours", []) or [])
+    window = (recent[-5:] + [run_colour]) if include_current \
+        else recent[-6:]
+    if len(window) < 6:
+        return None
+    return sum(1 for c in window if c == run_colour)
+
+
+def weak_filter_blocks(pair_key, machine, run_colour,
+                       settings=None, include_current=False):
+    """(blocked, aligned, need) for a step-1 signal. Pure/tested."""
+    need = WEAK_SIGNAL_FILTER.get(pair_key)
+    if need is None:
+        return (False, None, None)
+    if settings is not None and not settings.get(
+            "weak_filter_enabled", True):
+        return (False, None, need)
+    aligned = weak_filter_aligned(
+        pair_key, machine, run_colour,
+        include_current=include_current)
+    if aligned is None:
+        return (False, None, need)
+    return (aligned < need, aligned, need)
 PAPER_START_BALANCE = 50.0
 DHAKA = timezone(timedelta(hours=6))
 
@@ -596,6 +646,7 @@ class PairMachine:
         self.cooldown_colour = None  # run colour we must break
         self.in_round = False
         self.last_candle_start = None
+        self.recent_colours = []  # last closed colours, cap 12
 
     def on_closed_candle(self, start_ms, colour):
         if self.last_candle_start is not None and start_ms <= self.last_candle_start:
@@ -608,7 +659,9 @@ class PairMachine:
             # cooldown cannot carry across it.
             self.run_colour, self.run_count = None, 0
             self.cooldown_colour = None
+            self.recent_colours = []
         self.last_candle_start = start_ms
+        self.recent_colours = (self.recent_colours + [colour])[-12:]
         events = []
         if self.in_round:
             # Engine settles the step first (round_step_result); candle
@@ -634,6 +687,16 @@ class PairMachine:
             self.cooldown_colour = colour
         return events
 
+    def signal_skipped(self):
+        """Weak-filter skip: no round, no cooldown.
+
+        Run stays counted, so if the next candle is the same
+        colour the signal is re-evaluated (backtest behaviour);
+        an opposite candle resets the run as usual.
+        """
+        self.in_round = False
+        self.cooldown_colour = None
+
     def round_finished(self, last_colour, candle_start_ms=None):
         """Call when a round ends (win/stop/unfilled) after settlement.
 
@@ -648,6 +711,8 @@ class PairMachine:
             # Settling candle already counted here; feed replay of the
             # same candle must not count it again (false next signal).
             self.last_candle_start = candle_start_ms
+            self.recent_colours = \
+                (self.recent_colours + [last_colour])[-12:]
         if self.cooldown_colour is not None and last_colour != self.cooldown_colour:
             self.cooldown_colour = None
             self.run_colour, self.run_count = last_colour, 1
@@ -1605,6 +1670,13 @@ class AutoTrader:
         return bool(self.settings.get(
             ADVANCE_SETTING_KEYS[PAIRS[pair]["tf_sec"]]))
 
+    def weak_filter_block(self, pair, machine, run_colour,
+                          include_current=False):
+        return weak_filter_blocks(
+            pair, machine, run_colour,
+            settings=self.pair_settings_for(pair),
+            include_current=include_current)
+
     def set_pair_settings(self, pair, values=None, reset=False):
         """Save one pair's Advance setting. Raises ValueError."""
         with self.lock:
@@ -2079,7 +2151,12 @@ class AutoTrader:
             for ev in m.on_closed_candle(candle["start_ms"],
                                          candle["colour"]):
                 if ev["type"] == "signal":
-                    m.round_finished(ev["run_colour"])
+                    blocked, _, _ = self.weak_filter_block(
+                        pair, m, ev["run_colour"])
+                    if blocked:
+                        m.signal_skipped()
+                    else:
+                        m.round_finished(ev["run_colour"])
         m.in_round = False
         self.machines[pair] = m
 
@@ -2118,12 +2195,27 @@ class AutoTrader:
                     if i == len(ordered) - 1:
                         latest_signal = (candle, ev)
                     else:
-                        m.round_finished(ev["run_colour"])
+                        blocked, _, _ = self.weak_filter_block(
+                            pair, m, ev["run_colour"])
+                        if blocked:
+                            m.signal_skipped()
+                        else:
+                            m.round_finished(ev["run_colour"])
         self.machines[pair] = m
         if not latest_signal:
             m.in_round = False
             return
         candle, ev = latest_signal
+        blocked, aligned, need = self.weak_filter_block(
+            pair, m, ev["run_colour"])
+        if blocked:
+            m.signal_skipped()
+            self._log_decision(
+                pair, "normal", "weak_signal_skipped", step=1,
+                direction=ev["direction"],
+                reason=(f"weak signal filter: {aligned}/6 aligned, "
+                        f"need {need}"))
+            return
         entry_start = candle["start_ms"] + cfg["tf_sec"] * 1000
         rnd_id = f"{pair}-{entry_start}"
         if entry_start + cfg["retry_sec"] * 1000 < now_ms \
@@ -2320,6 +2412,18 @@ class AutoTrader:
         if not direction:
             return
         same_dir = "UP" if direction == "DOWN" else "DOWN"
+        blocked, aligned, need = self.weak_filter_block(
+            pair, self.machines[pair],
+            self.machines[pair].run_colour, include_current=True)
+        if blocked:
+            guard = f"weak-{pair}-{current['start_ms']}"
+            if guard not in self._decision_skip_logged:
+                self._decision_skip_logged.add(guard)
+                self._log_advance(
+                    pair, "weak_signal_skipped", same_dir,
+                    reason=(f"weak signal filter: {aligned}/6 "
+                            f"aligned, need {need}"))
+            return  # normal signal at close is gated the same way
         # Payout rule: current candle's SAME-direction payout must
         # be 1.00x-1.04x. Needs a real quote/price: live always;
         # paper only with PAPER_USE_QUOTES=1 + keys, else skip
@@ -2725,6 +2829,8 @@ class AutoTrader:
             if m.last_candle_start is None \
                     or candle["start_ms"] > m.last_candle_start:
                 m.last_candle_start = candle["start_ms"]
+                m.recent_colours = \
+                    (m.recent_colours + [candle["colour"]])[-12:]
             if candle["colour"] != rnd["run_colour"] \
                     and not rnd.get("advance_flip"):
                 rnd["advance_flip"] = True
@@ -2789,6 +2895,18 @@ class AutoTrader:
                 candle["start_ms"], candle["colour"]):
             if ev["type"] == "signal":
                 cfg = PAIRS[pair]
+                blocked, aligned, need = self.weak_filter_block(
+                    pair, self.machines[pair], ev["run_colour"])
+                if blocked:
+                    # No round, no cooldown: next closed candle
+                    # re-evaluates, exactly as backtested.
+                    self.machines[pair].signal_skipped()
+                    self._log_decision(
+                        pair, "normal", "weak_signal_skipped",
+                        step=1, direction=ev["direction"],
+                        reason=(f"weak signal filter: {aligned}/6 "
+                                f"aligned, need {need}"))
+                    continue
                 entry_start = candle["start_ms"] + cfg["tf_sec"] * 1000
                 if entry_start + cfg["retry_sec"] * 1000 < now_ms:
                     # Stale signal from feed history replay (e.g. right

@@ -1158,6 +1158,16 @@ function openPairSettings(k) {
     '<div class="ps-row"><label>' + label + '</label>'
     + '<input type="number" inputmode="decimal" step="' + step
     + '" id="' + id + '" value="' + val + '"></div>';
+  const weakRow = (k === "ETH" || k === "BTC15")
+    ? '<div class="ps-row"><label>Weak signal filter</label>'
+      + '<select id="psWeak">'
+      + '<option value="on"'
+      + (ps.weak_filter_enabled === false ? "" : " selected")
+      + '>On</option>'
+      + '<option value="off"'
+      + (ps.weak_filter_enabled === false ? " selected" : "")
+      + '>Off</option></select></div>'
+    : "";
   const advSel = ps.advance_enabled === null
       || ps.advance_enabled === undefined ? "default"
     : ps.advance_enabled ? "on" : "off";
@@ -1172,6 +1182,7 @@ function openPairSettings(k) {
     + '>On</option>'
     + '<option value="off"' + (advSel === "off" ? " selected" : "")
     + '>Off</option></select></div>'
+    + weakRow
     + num("psAdv1", "Step 1 advance payout min (x)",
           ps.advance_step1_min ?? 1.92, "0.01")
     + num("psAdv2", "Step 2 advance payout min (x)",
@@ -1199,6 +1210,8 @@ function openPairSettings(k) {
       certainty_step1_max: parseFloat($("psCert1").value),
       certainty_step2_max: parseFloat($("psCert2").value)
     };
+    if ($("psWeak")) settings.weak_filter_enabled =
+      $("psWeak").value === "on";
     try {
       renderBot(await botApi("/api/auto/pair-settings",
         {pair: k, settings: settings}));
