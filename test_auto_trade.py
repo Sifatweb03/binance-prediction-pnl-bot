@@ -11,7 +11,8 @@ import urllib.request
 import urllib.error
 
 from auto_trade import (AutoTrader, PairMachine, advance_signal,
-                        weak_filter_blocks,
+                        weak_filter_blocks, is_balance_error,
+                        is_liquidity_error,
                         entry_allowed, entry_block_reason,
                         parse_klines_candles, parse_klines_current,
                         simulated_payout)  # noqa: E402
@@ -5962,3 +5963,63 @@ class PaperBalanceEditTest(unittest.TestCase):
         html = open("webapp.html", encoding="utf-8").read()
         self.assertIn("Edit Demo Balance", html)
         self.assertIn("/api/auto/paper-balance", html)
+
+
+class DemoBalanceErrorTest(unittest.TestCase):
+    """2026-12-25: balance -9000 is not liquidity; Demo fills
+    without real balance via market price."""
+
+    def _rnd(self, base=1_700_000_100_000):
+        return {"id": f"ETH-{base}", "pair": "ETH",
+                "direction": "DOWN", "run_colour": "green",
+                "step": 1, "state": "awaiting_entry",
+                "candle_start_ms": base, "mode": "paper",
+                "pnl": 0.0, "fills": [], "started_ms": base}
+
+    def test_balance_error_not_liquidity(self):
+        e = RuntimeError("Binance error -9000: Please ensure "
+                         "your account has enough USDT.")
+        self.assertTrue(is_balance_error(e))
+        self.assertFalse(is_liquidity_error(e))
+        liq = RuntimeError("-9000 market lacks enough liquidity")
+        self.assertTrue(is_liquidity_error(liq))
+
+    def test_demo_fills_via_price_when_balance_low(self):
+        class LowBal:
+            last_market_reason = ""
+            def quote_for(self, pair, direction, stake, end_ms):
+                raise RuntimeError(
+                    "Binance error -9000: Please ensure your "
+                    "account has enough USDT.")
+            def outcome_price_for(self, pair, direction, end_ms):
+                return 0.47  # net ~2.11x, inside band
+        t = make_trader(live_client_factory=lambda: LowBal())
+        fill = t._paper_entry("ETH", self._rnd(), 1.0, 0)
+        self.assertIsNotNone(fill)
+        self.assertEqual(fill["source"], "market-price")
+        self.assertTrue(1.93 <= fill["payout"] <= 2.50)
+
+    def test_demo_small_quote_when_balance_partly_low(self):
+        class PartBal:
+            last_market_reason = ""
+            def quote_for(self, pair, direction, stake, end_ms):
+                if stake > 0.10:
+                    raise RuntimeError(
+                        "-9000: ensure your account has enough USDT")
+                return {"payout": 2.05, "quote_id": "q"}
+        t = make_trader(live_client_factory=lambda: PartBal())
+        fill = t._paper_entry("ETH", self._rnd(), 1.0, 0)
+        self.assertEqual(fill["payout"], 2.05)
+        self.assertTrue(fill["liquidity_checked"])
+
+    def test_demo_price_outside_band_retries(self):
+        class LowBal:
+            last_market_reason = ""
+            def quote_for(self, *a):
+                raise RuntimeError("enough USDT")
+            def outcome_price_for(self, *a):
+                return 0.60  # ~1.65x below band
+        t = make_trader(live_client_factory=lambda: LowBal())
+        rnd = self._rnd()
+        self.assertIsNone(t._paper_entry("ETH", rnd, 1.0, 0))
+        self.assertIn("payout", rnd["unfilled_reason"].lower())

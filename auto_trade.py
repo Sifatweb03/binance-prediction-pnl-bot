@@ -556,14 +556,37 @@ def pair_market_open(pair_key, now_ms):
     return True
 
 
+def is_balance_error(exc):
+    """Binance -9000 balance variant (2026-12-25): get-quote
+    checks the REAL account USDT balance even for a quote, so
+    Demo failed every entry when the real balance was low.
+    This is NOT liquidity and must never halve stake, count
+    as advance certainty, or block Demo (own balance)."""
+    text = str(exc).lower()
+    return ("enough usdt" in text or "insufficient balance" in text
+            or "insufficient funds" in text
+            or "not enough balance" in text)
+
+
 def is_liquidity_error(exc):
-    """Binance -9000: market lacks liquidity for this trade.
+    """Binance -9000 liquidity variant: market lacks liquidity.
 
     A market condition, not a bot malfunction: retry faster and
-    never count it toward the 3-error live auto-stop.
+    never count it toward the 3-error live auto-stop. The
+    balance variant of -9000 is excluded (is_balance_error).
     """
+    if is_balance_error(exc):
+        return False
     text = str(exc).lower()
     return "-9000" in text or "lacks enough liquidity" in text
+
+
+def net_payout_from_price(price):
+    """Net payout x from outcome price: shares 1/p per $1,
+    minus 2% fee on min(p, 1-p) x shares (win claim only)."""
+    if not price or not (0 < price < 1):
+        return None
+    return (1.0 / price) * (1.0 - 0.02 * min(price, 1.0 - price))
 
 
 # Advance entry per timeframe: check window before candle close.
@@ -3111,9 +3134,57 @@ class AutoTrader:
         # (demo/tests), labelled simulated.
         if self.live_client_factory:
             client = self._client()
-            q = client.quote_for(
-                pair, rnd["direction"], stake,
-                rnd["candle_start_ms"] + PAIRS[pair]["tf_sec"] * 1000)
+            end_ms = (rnd["candle_start_ms"]
+                      + PAIRS[pair]["tf_sec"] * 1000)
+            try:
+                q = client.quote_for(pair, rnd["direction"],
+                                     stake, end_ms)
+            except Exception as e:
+                if not is_balance_error(e):
+                    raise  # liquidity etc: caller retries/halves
+                # Balance -9000: Demo must not depend on the real
+                # balance. Smaller quotes first (prove liquidity
+                # + real payout if any USDT remains), then the
+                # market outcome price (no balance needed).
+                q = None
+                for amt in (0.10, 0.01):
+                    if amt >= stake:
+                        continue
+                    try:
+                        q = client.quote_for(
+                            pair, rnd["direction"], amt, end_ms)
+                    except Exception as e2:
+                        if is_balance_error(e2):
+                            continue
+                        raise
+                    if q:
+                        break
+                if not q:
+                    price = None
+                    if hasattr(client, "outcome_price_for"):
+                        price = client.outcome_price_for(
+                            pair, rnd["direction"], end_ms)
+                    payout = net_payout_from_price(price)
+                    if payout is None:
+                        rnd["unfilled_reason"] = (
+                            "demo: real balance low and no market "
+                            "price; retrying")
+                        return None
+                    rnd["last_payout"] = payout
+                    if not entry_allowed(
+                            pair, elapsed, payout, advance=advance,
+                            step=rnd["step"],
+                            settings=self.pair_settings_for(pair)):
+                        rnd["unfilled_reason"] = entry_block_reason(
+                            pair, elapsed, payout, advance=advance,
+                            step=rnd["step"],
+                            settings=self.pair_settings_for(pair))
+                        return None
+                    return {"step": rnd["step"], "stake": stake,
+                            "payout": payout, "simulated": False,
+                            "source": "market-price",
+                            "liquidity_checked": False,
+                            "payout_estimated": True}
             if q is None:
                 rnd["unfilled_reason"] = (
                     getattr(client, "last_market_reason", "")

@@ -1690,7 +1690,10 @@ def certainty_payout(self, pair_key, direction, stake_usdt,
                                allow_low_payout=True)
         except Exception as e:
             last_err = e
-            if "-9000" in str(e) or "liquidity" in str(e).lower():
+            _t = str(e).lower()
+            if ("enough usdt" not in _t
+                    and "insufficient" not in _t
+                    and ("-9000" in _t or "liquidity" in _t)):
                 liquidity_err = True
             continue
         if q:
