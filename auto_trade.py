@@ -32,9 +32,12 @@ Strategy (exact, from his bot v4.18.6):
   payout is 1.00x-1.04x (market ~96%+ certain the current candle
   closes that colour; checked in the last 60s, 5m last 30s), treat
   the current candle as the Nth and place step 1 for the NEXT candle.
-  Both directions. Paper advance needs a real quote
-  (PAPER_USE_QUOTES=1 + keys); without quotes paper skips advance
-  and normal paper entry still tries.
+  Both directions. Paper entry (advance + normal) uses a real
+  Binance quote for the full stake when a client is configured
+  (Sifat 2026-12-24): get-quote fails -9000 when the market lacks
+  liquidity, so paper fails/retries like live instead of filling
+  on a simulated payout. Simulated payout is only the no-client
+  demo/test fallback.
   Advance payout rule (Sifat 2026-12-18 19:26): next-candle
   payout >= 1.92x step 1 (Sifat 2026-12-21; was 1.88x) / >= 1.75x step 2 (Sifat
   2026-12-20: missed step 2 books -$1 certain) and inside
@@ -1637,6 +1640,56 @@ class AutoTrader:
                 self._notify_safe(f"⏹ Auto Trade stopped ({was}). {reason}".strip())
             return self.status()
 
+    def reset_paper(self, confirm=False):
+        """Clear paper data only (Sifat 2026-12-24): paper rounds,
+        paper balance back to start, open paper rounds dropped.
+        Live rounds/active/settings are untouched. Needs confirm."""
+        with self.lock:
+            if not confirm:
+                raise RuntimeError("Paper reset needs confirmation.")
+            paper_ids = {r.get("id") for r in self.rounds
+                         if r.get("mode") == "paper"}
+            cleared_pairs = []
+            for pair, rnd in list(self.active.items()):
+                if rnd.get("mode") == "paper":
+                    paper_ids.add(rnd.get("id"))
+                    del self.active[pair]
+                    cleared_pairs.append(pair)
+            self.rounds = [r for r in self.rounds
+                           if r.get("mode") != "paper"]
+            self.paper_balance = PAPER_START_BALANCE
+            def _paper_key(k):
+                return any(k == pid or k.startswith(str(pid) + "-")
+                           or k.endswith(":" + str(pid) + "-s1")
+                           or k.endswith(":" + str(pid) + "-s2")
+                           for pid in paper_ids if pid)
+            self.entered = {k for k in self.entered
+                            if not _paper_key(k)}
+            self.finished_rounds = {
+                k for k in self.finished_rounds
+                if k not in paper_ids}
+            self.notified = {k for k in self.notified
+                             if not _paper_key(k)}
+            for pair in cleared_pairs:
+                self.machines[pair] = PairMachine(pair)
+                self._needs_sync.add(pair)
+            self._save_state()
+            return self.status()
+
+    def set_paper_balance(self, amount):
+        """Edit paper balance only (Sifat 2026-12-24)."""
+        with self.lock:
+            try:
+                amount = float(amount)
+            except (TypeError, ValueError):
+                raise ValueError("Paper balance must be a number.")
+            if not (0 < amount <= 100000):
+                raise ValueError(
+                    "Paper balance must be above $0.")
+            self.paper_balance = round(amount, 2)
+            self._save_state()
+            return self.status()
+
     def set_pairs(self, pairs_on):
         with self.lock:
             for k, v in (pairs_on or {}).items():
@@ -2425,15 +2478,8 @@ class AutoTrader:
                             f"aligned, need {need}"))
             return  # normal signal at close is gated the same way
         # Payout rule: current candle's SAME-direction payout must
-        # be 1.00x-1.04x. Needs a real quote/price: live always;
-        # paper only with PAPER_USE_QUOTES=1 + keys, else skip
-        # advance (normal paper entry still tries at candle open).
-        if self.mode == "paper" and not (
-                os.environ.get("PAPER_USE_QUOTES") == "1"
-                and self.live_client_factory):
-            self._log_advance(pair, "skipped", same_dir,
-                              reason="paper without quotes")
-            return
+        # be 1.00x-1.04x. Needs a real quote/price (live and paper
+        # alike when a client is configured).
         if not self.live_client_factory:
             self._log_advance(pair, "skipped", same_dir,
                               reason="no live client")
@@ -2632,12 +2678,6 @@ class AutoTrader:
                          current["close_px"]) != rnd["run_colour"]:
             return
         certainty_dir = "UP" if rnd["run_colour"] == "green" else "DOWN"
-        if self.mode == "paper" and not (
-                os.environ.get("PAPER_USE_QUOTES") == "1"
-                and self.live_client_factory):
-            self._log_advance(pair, "skipped", certainty_dir,
-                              reason="paper without quotes", step=2)
-            return
         if not self.live_client_factory:
             self._log_advance(pair, "skipped", certainty_dir,
                               reason="no live client", step=2)
@@ -3059,29 +3099,39 @@ class AutoTrader:
         # advance=True only for an advance placement (step 1 or
         # step 2); a normal step 2 after an advance step 1 uses
         # the normal band/early rules.
-        # Optional real quote (no order placed) if keys + opt-in env.
-        if os.environ.get("PAPER_USE_QUOTES") == "1" \
-                and self.live_client_factory:
-            try:
-                q = self._client().quote_for(
-                    pair, rnd["direction"], stake,
-                    rnd["candle_start_ms"] + PAIRS[pair]["tf_sec"] * 1000)
-                if q and entry_allowed(pair, elapsed, q["payout"],
-                                       advance=advance, step=rnd["step"],
-                                       settings=self.pair_settings_for(pair)):
-                    return {"step": rnd["step"], "stake": stake,
-                            "payout": q["payout"], "simulated": False,
-                            "source": "binance-quote"}
-                if q:
-                    rnd["last_payout"] = q["payout"]
-                    rnd["unfilled_reason"] = entry_block_reason(
-                        pair, elapsed, q["payout"], advance=advance,
-                        step=rnd["step"],
-                        settings=self.pair_settings_for(pair))
+        # Liquidity check (Sifat 2026-12-24): with a client
+        # configured, paper takes a REAL Binance get-quote for the
+        # full stake, exactly like live before placing. No seller /
+        # thin book -> Binance -9000 liquidity error propagates, so
+        # the caller logs the skip and retries on the same 2s
+        # cadence at halved stake, like live. A quote alone is not
+        # a fill guarantee (live order can still fail after quote),
+        # but paper never fills on a simulated payout anymore.
+        # Simulated payout remains only when no client exists
+        # (demo/tests), labelled simulated.
+        if self.live_client_factory:
+            client = self._client()
+            q = client.quote_for(
+                pair, rnd["direction"], stake,
+                rnd["candle_start_ms"] + PAIRS[pair]["tf_sec"] * 1000)
+            if q is None:
+                rnd["unfilled_reason"] = (
+                    getattr(client, "last_market_reason", "")
+                    or "market not found or ambiguous")
                 return None
-            except Exception as e:
-                self._set_error(f"paper quote {pair}: {e}")
-                # fall through to simulated, labelled as such
+            rnd["last_payout"] = q["payout"]
+            if not entry_allowed(pair, elapsed, q["payout"],
+                                 advance=advance, step=rnd["step"],
+                                 settings=self.pair_settings_for(pair)):
+                rnd["unfilled_reason"] = entry_block_reason(
+                    pair, elapsed, q["payout"], advance=advance,
+                    step=rnd["step"],
+                    settings=self.pair_settings_for(pair))
+                return None
+            return {"step": rnd["step"], "stake": stake,
+                    "payout": q["payout"], "simulated": False,
+                    "source": "binance-quote",
+                    "liquidity_checked": True}
         payout = simulated_payout(f"{rnd['id']}-s{rnd['step']}", pair)
         if not entry_allowed(pair, elapsed, payout, advance=advance,
                               step=rnd["step"],
@@ -3946,7 +3996,7 @@ class AutoTrader:
             return {
                 "mode": self.mode,
                 "status_label": {"stopped": "Stopped",
-                                 "paper": "Paper Running",
+                                 "paper": "Demo Running",
                                  "live": "Live Running"}[self.mode],
                 "live_available": self.live_available(),
                 "pairs_on": dict(self.pairs_on),

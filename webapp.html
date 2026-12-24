@@ -422,14 +422,16 @@ transition-duration:.01ms!important}}
 <div><h2>Open Trade</h2><div id="openTrades"></div></div>
 <div class="grid" id="botGrid"></div>
 <div class="bot-btns">
-<button class="btn-paper" id="btnPaper" data-sound="none">▶ Start Paper</button>
+<button class="btn-paper" id="btnPaper" data-sound="none">▶ Start Demo</button>
 <button class="btn-stop" id="btnStop" data-sound="none">⏹ Stop</button>
 <button class="btn-live" id="btnLive" data-sound="none">🔴 Live</button>
 </div>
+<button class="ghost-btn" id="btnPaperReset" data-sound="none">🗑 Reset Demo</button>
+<button class="ghost-btn" id="btnPaperBalance" data-sound="none">✏️ Edit Demo Balance</button>
 <div><h2>Bot Trade Card</h2>
-<div class="sub" style="margin-bottom:10px">Result card · bot ledger only · paper/live never mixed</div>
+<div class="sub" style="margin-bottom:10px">Result card · bot ledger only · demo/live never mixed</div>
 <nav class="seg" id="botCardModes" style="margin-top:0"><span class="thumb"></span>
-<button data-mode="live" class="active">🔴 Live</button><button data-mode="paper">📄 Paper</button></nav>
+<button data-mode="live" class="active">🔴 Live</button><button data-mode="paper">📄 Demo</button></nav>
 <nav class="seg" id="botCardRanges"><span class="thumb"></span>
 <button data-range="1d" class="active">1D</button><button data-range="7d">7D</button>
 <button data-range="30d">30D</button><button data-range="all">All</button></nav>
@@ -491,7 +493,7 @@ transition-duration:.01ms!important}}
 <button class="switch-row" id="setRefresh" data-sound="none"><span>↻ Refresh data now</span><span>›</span></button>
 <button class="switch-row" id="setDaily"><span>📅 Daily report · midnight</span>
 <span class="switch on" id="setDailySwitch"></span></button>
-<button class="switch-row" id="setPaperNotify"><span>📄 Paper trade notifications</span>
+<button class="switch-row" id="setPaperNotify"><span>📄 Demo trade notifications</span>
 <span class="switch" id="setPaperNotifySwitch"></span></button>
 <button class="switch-row" id="setBackup" data-sound="none"><span>⬇ Backup export · settings + ledger</span><span>›</span></button>
 
@@ -1261,9 +1263,9 @@ function renderBot(st) {
   $("botTotal").className = "total " + (total >= 0 ? "green" : "red");
   countUp($("botTotal"), 0, total,
     v => (v > 0 ? "+" : "") + v.toFixed(2) + " <small>USDT</small>", 650);
-  $("botMeta").innerHTML = "<b>Bot PnL (" + (live ? "live" : "paper")
+  $("botMeta").innerHTML = "<b>Bot PnL (" + (live ? "live" : "demo")
     + ")</b> · " + bp.wins + "W/" + bp.losses + "L · " + bp.rounds
-    + " rounds<br>Paper balance <b>$" + st.paper_balance.toFixed(2)
+    + " rounds<br>Demo balance <b>$" + st.paper_balance.toFixed(2)
     + "</b> · separate from Prediction PnL";
   $("botGrid").innerHTML = [["Today", bp.windows.today],
       ["Yesterday", bp.windows.yesterday || 0],
@@ -1386,7 +1388,7 @@ function renderBot(st) {
         + '</span>'
         + '<span class="amt ' + (r.pnl >= 0 ? "green" : "red") + '">'
         + money(r.pnl) + "</span></div>").join("")
-    : '<p class="note">No bot rounds yet. Start Paper to begin.</p>';
+    : '<p class="note">No bot rounds yet. Start Demo to begin.</p>';
   const misses = st.miss_report || [];
   $("missReport").innerHTML = misses.length
     ? misses.slice(0, 15).map(r =>
@@ -1415,7 +1417,7 @@ async function botAction(path, body, okMsg, soundName) {
 }
 $("btnPaper").onclick = () =>
   botAction("/api/auto/start", {mode: "paper"},
-    "Paper auto trade started 📄", "botStart");
+    "Demo auto trade started 📄", "botStart");
 $("btnStop").onclick = () =>
   botAction("/api/auto/stop", {}, "Auto trade stopped ⏹", "botStop");
 $("btnLive").onclick = () => {
@@ -1426,6 +1428,24 @@ $("btnLive").onclick = () => {
     "liveAlert");
   if (tg && tg.showConfirm) tg.showConfirm(msg, ok => { if (ok) go(); });
   else if (confirm(msg)) go();
+};
+$("btnPaperReset").onclick = () => {
+  const msg = "Reset demo data? Demo rounds, history and balance "
+    + "will be cleared. Live data stays untouched.";
+  const go = () => botAction("/api/auto/paper-reset",
+    {confirm: true}, "Demo data reset 🗑");
+  if (tg && tg.showConfirm) tg.showConfirm(msg, ok => { if (ok) go(); });
+  else if (confirm(msg)) go();
+};
+$("btnPaperBalance").onclick = () => {
+  const v = prompt("Demo balance (USDT):");
+  if (v === null || v.trim() === "") return;
+  const amount = Number(v);
+  if (!isFinite(amount) || amount <= 0) {
+    toast("Enter a valid amount", "error"); return;
+  }
+  botAction("/api/auto/paper-balance", {amount},
+    "Demo balance updated ✏️");
 };
 setInterval(() => { if (view === "bot") loadBot(); }, 15000);
 
@@ -1718,7 +1738,7 @@ $("adv5").onclick = () =>
   toggleSetting("advance_5m", "Advance Entry 5m");
 $("setDaily").onclick = () => toggleSetting("daily_report", "Daily report");
 $("setPaperNotify").onclick = () =>
-  toggleSetting("paper_notifications", "Paper notifications");
+  toggleSetting("paper_notifications", "Demo notifications");
 
 /* ---------- trade history ---------- */
 function fmtHistTime(t) {
@@ -1752,7 +1772,7 @@ function renderHistory(h, reset) {
     const badge = r.source === "bot"
       ? '<span class="badge bot">🤖 BOT' + (r.bot_pair ? " " + r.bot_pair : "")
         + (r.step ? " s" + r.step : "") + "</span>"
-        + (r.mode === "paper" ? '<span class="badge paper">PAPER</span>'
+        + (r.mode === "paper" ? '<span class="badge paper">DEMO</span>'
            : '<span class="badge live">LIVE</span>')
       : '<span class="badge mine">👤 MINE</span>';
     return '<div class="hist-row" style="animation-delay:'

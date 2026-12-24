@@ -8,6 +8,10 @@ bypasses auth and serves sample data for local testing.
 Standalone local test:  DEMO_MODE=1 PORT=8080 python3 webapp.py
 """
 import gzip
+try:
+    import brotli
+except ImportError:  # optional: gzip fallback
+    brotli = None
 import hashlib
 import hmac
 import json
@@ -23,6 +27,25 @@ from pnl import (RANGE_LABELS, aggregate, available_pairs,
 from pnl_card import render_bot_card, render_card
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+_page_cache = {"mtime": None, "body": b""}
+_compressed_cache = {}
+
+
+def _minified_page():
+    """webapp.html with per-line leading/trailing whitespace stripped
+    (no <pre>/<textarea> in the page, JS has no template literals),
+    cached by mtime. ~90KB -> ~85KB raw, ~24.5KB -> ~23.8KB gzip;
+    brotli takes it to ~21KB on slow mobile net (2026-12-23)."""
+    path = os.path.join(HERE, "webapp.html")
+    mtime = os.path.getmtime(path)
+    if _page_cache["mtime"] != mtime:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        body = "\n".join(line.strip() for line in text.splitlines()
+                         if line.strip()).encode()
+        _page_cache.update(mtime=mtime, body=body)
+    return _page_cache["body"]
 
 
 def valid_init_data(init_data, token, allowed_id):
@@ -251,13 +274,24 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
             # Gzip text/JSON bodies (webapp page ~80KB -> ~22KB on
             # slow mobile net) when the client accepts it.
             headers = dict(headers or {})
+            accept = self.headers.get("Accept-Encoding", "").lower()
             if (len(body) > 1024
-                    and ctype.startswith(("text/", "application/json"))
-                    and "gzip" in self.headers.get(
-                        "Accept-Encoding", "").lower()):
-                body = gzip.compress(body, compresslevel=6)
-                headers["Content-Encoding"] = "gzip"
-                headers["Vary"] = "Accept-Encoding"
+                    and ctype.startswith(("text/", "application/json"))):
+                enc = ("br" if brotli is not None and "br" in accept
+                       else "gzip" if "gzip" in accept else None)
+                if enc:
+                    # Cache compressed page (brotli q11 once, not per hit)
+                    key = (hashlib.sha256(body).hexdigest(), enc)
+                    if key not in _compressed_cache:
+                        if len(_compressed_cache) > 8:
+                            _compressed_cache.clear()
+                        _compressed_cache[key] = (
+                            brotli.compress(body, quality=11)
+                            if enc == "br"
+                            else gzip.compress(body, compresslevel=9))
+                    body = _compressed_cache[key]
+                    headers["Content-Encoding"] = enc
+                    headers["Vary"] = "Accept-Encoding"
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
@@ -332,8 +366,7 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
                     self._send(200, body, "application/json",
                                {"Cache-Control": "no-store"})
                 elif url.path in ("/", "/index.html"):
-                    with open(os.path.join(HERE, "webapp.html"), "rb") as f:
-                        page = f.read()
+                    page = _minified_page()
                     # ETag revalidation: on slow mobile net a repeat
                     # open is a tiny 304 instead of re-downloading
                     # the whole page (blank loading screen, 2026-12-22).
@@ -640,6 +673,12 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
                         status = auto.start_paper()
                 elif url.path == "/api/auto/stop":
                     status = auto.stop()
+                elif url.path == "/api/auto/paper-balance":
+                    status = auto.set_paper_balance(
+                        body.get("amount"))
+                elif url.path == "/api/auto/paper-reset":
+                    status = auto.reset_paper(
+                        confirm=body.get("confirm") is True)
                 elif url.path == "/api/auto/pairs":
                     status = auto.set_pairs(body.get("pairs_on") or {})
                 elif url.path == "/api/auto/pair-settings":

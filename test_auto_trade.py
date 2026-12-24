@@ -327,7 +327,7 @@ class ApiTest(unittest.TestCase):
                        "view-settings", "bottomNav", "Prediction PnL",
                        "Bot Trade", "Bot PnL", "themeBtn", "body.light",
                        "pnlbot-theme", "colorScheme", "btnPaper",
-                       "btnLive", "Start Paper", "cardBtn", "sendBtn",
+                       "btnLive", "Start Demo", "cardBtn", "sendBtn",
                        "toast", "drawChart", "@keyframes rise",
                        "chartWrap", "chartTip", "chartX", "scrubTo",
                        "pointerdown", "touch-action:pan-y",
@@ -5876,3 +5876,89 @@ class Batch20261222Test(unittest.TestCase):
         self.assertNotIn("Advance payout history", html)
         self.assertIn("/api/auto/backup", html)
         self.assertIn("Backup export", html)
+
+
+class PaperLiquidityResetTest(unittest.TestCase):
+    """Sifat 2026-12-24: paper liquidity check + paper reset."""
+
+    def _rnd(self, base=1_700_000_100_000):
+        return {"id": f"ETH-{base}", "pair": "ETH",
+                "direction": "DOWN", "run_colour": "green",
+                "step": 1, "state": "awaiting_entry",
+                "candle_start_ms": base, "mode": "paper",
+                "pnl": 0.0, "fills": [], "started_ms": base}
+
+    def test_paper_liquidity_fail_retries_not_simulated_fill(self):
+        class NoLiq:
+            last_market_reason = ""
+            def quote_for(self, pair, direction, stake, end_ms):
+                raise RuntimeError(
+                    "Binance -9000 market lacks enough liquidity")
+        t = make_trader(live_client_factory=lambda: NoLiq())
+        self.addCleanup(t.stop)
+        t.set_pairs({"ETH": True}); t.start_paper()
+        rnd = self._rnd(); t.active["ETH"] = rnd
+        t._try_entry("ETH", rnd["candle_start_ms"])
+        self.assertEqual(rnd["state"], "awaiting_entry")
+        self.assertEqual(rnd["fills"], [])
+        self.assertIn("liquidity", rnd["unfilled_reason"])
+        # halved-stake retry armed like live
+        self.assertLess(
+            t._liquidity_stake_scale[f"{rnd['id']}-s1"], 1.0)
+
+    def test_paper_quote_fill_is_liquidity_checked(self):
+        class Q:
+            last_market_reason = ""
+            def quote_for(self, pair, direction, stake, end_ms):
+                return {"payout": 2.10, "quote_id": "q"}
+        t = make_trader(live_client_factory=lambda: Q())
+        rnd = self._rnd()
+        fill = t._paper_entry("ETH", rnd, 1.0, 0)
+        self.assertTrue(fill["liquidity_checked"])
+        self.assertFalse(fill["simulated"])
+
+    def test_paper_market_missing_no_simulated_fill(self):
+        class Q:
+            last_market_reason = "no market"
+            def quote_for(self, pair, direction, stake, end_ms):
+                return None
+        t = make_trader(live_client_factory=lambda: Q())
+        rnd = self._rnd()
+        self.assertIsNone(t._paper_entry("ETH", rnd, 1.0, 0))
+        self.assertEqual(rnd["unfilled_reason"], "no market")
+
+    def test_reset_paper_only(self):
+        t = make_trader()
+        t.rounds = [
+            {"id": "ETH-1", "pair": "ETH", "mode": "paper",
+             "pnl": 5.14, "fills": [], "finished_ms": 1},
+            {"id": "ETH-2", "pair": "ETH", "mode": "live",
+             "pnl": -3.0, "fills": [], "finished_ms": 2}]
+        t.paper_balance = 55.14
+        t.active["BTC15"] = dict(self._rnd(), id="BTC15-9",
+                                 pair="BTC15")
+        t.active["ETH"] = dict(self._rnd(), id="ETH-9",
+                               mode="live")
+        with self.assertRaises(RuntimeError):
+            t.reset_paper()
+        t.reset_paper(confirm=True)
+        self.assertEqual([r["id"] for r in t.rounds], ["ETH-2"])
+        self.assertEqual(t.paper_balance, 50.0)
+        self.assertNotIn("BTC15", t.active)
+        self.assertIn("ETH", t.active)  # live untouched
+        html = open("webapp.html", encoding="utf-8").read()
+        self.assertIn("Reset Demo", html)
+        self.assertIn("/api/auto/paper-reset", html)
+
+
+class PaperBalanceEditTest(unittest.TestCase):
+    def test_edit_paper_balance_only(self):
+        t = make_trader()
+        t.set_paper_balance(123.456)
+        self.assertEqual(t.paper_balance, 123.46)
+        for bad in (0, -5, "x", None):
+            with self.assertRaises(ValueError):
+                t.set_paper_balance(bad)
+        html = open("webapp.html", encoding="utf-8").read()
+        self.assertIn("Edit Demo Balance", html)
+        self.assertIn("/api/auto/paper-balance", html)
