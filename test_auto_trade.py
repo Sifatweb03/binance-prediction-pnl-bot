@@ -13,6 +13,7 @@ import urllib.error
 from auto_trade import (AutoTrader, PairMachine, advance_signal,
                         weak_filter_blocks, is_balance_error,
                         is_liquidity_error,
+                        is_amount_too_small_error,
                         entry_allowed, entry_block_reason,
                         parse_klines_candles, parse_klines_current,
                         simulated_payout)  # noqa: E402
@@ -6011,6 +6012,30 @@ class DemoBalanceErrorTest(unittest.TestCase):
         fill = t._paper_entry("ETH", self._rnd(), 1.0, 0)
         self.assertEqual(fill["payout"], 2.05)
         self.assertTrue(fill["liquidity_checked"])
+
+    def test_demo_probe_too_small_falls_to_price(self):
+        # 2026-12-25 live bug: full quote balance error, $0.10
+        # probe "order amount is too small" was raised as
+        # liquidity and retried forever, entries never filled.
+        e = RuntimeError("Binance error -9000: Your order amount "
+                         "is too small. Please increase it to "
+                         "meet the market threshold.")
+        self.assertTrue(is_amount_too_small_error(e))
+        self.assertFalse(is_liquidity_error(e))
+
+        class LowBal:
+            last_market_reason = ""
+            def quote_for(self, pair, direction, stake, end_ms):
+                if stake >= 1.0:
+                    raise RuntimeError(
+                        "-9000: ensure your account has enough USDT")
+                raise e
+            def outcome_price_for(self, pair, direction, end_ms):
+                return 0.47
+        t = make_trader(live_client_factory=lambda: LowBal())
+        fill = t._paper_entry("ETH", self._rnd(), 1.0, 0)
+        self.assertIsNotNone(fill)
+        self.assertEqual(fill["source"], "market-price")
 
     def test_demo_price_outside_band_retries(self):
         class LowBal:

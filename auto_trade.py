@@ -568,14 +568,27 @@ def is_balance_error(exc):
             or "not enough balance" in text)
 
 
+def is_amount_too_small_error(exc):
+    """Binance -9000 amount variant (2026-12-25): the $0.10 /
+    $0.01 Demo probe quotes are below the market threshold, so
+    they always fail this way. NOT liquidity and NOT certainty:
+    Demo must fall through to the market outcome price instead
+    of retrying the same failing probe forever (3 entries sat
+    pending 01:00-01:21 Dhaka)."""
+    text = str(exc).lower()
+    return ("order amount is too small" in text
+            or "amount is too small" in text
+            or "meet the market threshold" in text)
+
+
 def is_liquidity_error(exc):
     """Binance -9000 liquidity variant: market lacks liquidity.
 
     A market condition, not a bot malfunction: retry faster and
     never count it toward the 3-error live auto-stop. The
-    balance variant of -9000 is excluded (is_balance_error).
+    balance and amount-too-small variants of -9000 are excluded.
     """
-    if is_balance_error(exc):
+    if is_balance_error(exc) or is_amount_too_small_error(exc):
         return False
     text = str(exc).lower()
     return "-9000" in text or "lacks enough liquidity" in text
@@ -3140,7 +3153,8 @@ class AutoTrader:
                 q = client.quote_for(pair, rnd["direction"],
                                      stake, end_ms)
             except Exception as e:
-                if not is_balance_error(e):
+                if not (is_balance_error(e)
+                        or is_amount_too_small_error(e)):
                     raise  # liquidity etc: caller retries/halves
                 # Balance -9000: Demo must not depend on the real
                 # balance. Smaller quotes first (prove liquidity
@@ -3154,8 +3168,9 @@ class AutoTrader:
                         q = client.quote_for(
                             pair, rnd["direction"], amt, end_ms)
                     except Exception as e2:
-                        if is_balance_error(e2):
-                            continue
+                        if (is_balance_error(e2)
+                                or is_amount_too_small_error(e2)):
+                            continue  # probe below threshold
                         raise
                     if q:
                         break
