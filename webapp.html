@@ -383,18 +383,15 @@ img{content-visibility:auto}
 .bot-btns button:active{box-shadow:0 3px 0 rgba(0,0,0,.35),0 0 22px rgba(240,185,11,.5),inset 0 3px 10px rgba(0,0,0,.35)}
 .big-btn{border:1.5px solid rgba(255,216,77,.85);box-shadow:0 0 18px rgba(240,185,11,.45),0 14px 34px rgba(240,185,11,.22)}
 .ghost-btn{border-color:rgba(240,185,11,.35)}
-/* 2 PnL number glow */
-.total.green,.stat .vl.green{text-shadow:0 0 18px rgba(14,203,129,.65),0 0 42px rgba(14,203,129,.28)}
-.total.red,.stat .vl.red{text-shadow:0 0 18px rgba(246,70,93,.65),0 0 42px rgba(246,70,93,.28)}
-.amt.green{text-shadow:0 0 10px rgba(14,203,129,.55)}
-.amt.red{text-shadow:0 0 10px rgba(246,70,93,.55)}
-.roi.up{box-shadow:0 0 16px rgba(14,203,129,.55)}
-.roi.down{box-shadow:0 0 16px rgba(246,70,93,.55)}
-/* 3 pair card edge neon (ON pairs cyan, OFF stays dim) */
-.pair-card:not(.off){border-left:2px solid rgba(34,211,238,.85);box-shadow:0 4px 14px rgba(0,0,0,.22),-6px 0 16px -6px rgba(34,211,238,.55),inset 0 1px 0 rgba(255,255,255,.06)}
-.pair{border-left:2px solid rgba(34,211,238,.55)}
-.bar.up{box-shadow:0 0 9px rgba(14,203,129,.8)}
-.bar.down{box-shadow:0 0 9px rgba(246,70,93,.8)}
+/* 2 big PnL glow only (small numbers: no glow, no box) */
+.total.green{text-shadow:0 0 14px rgba(14,203,129,.55),0 0 30px rgba(14,203,129,.22)}
+.total.red{text-shadow:0 0 14px rgba(246,70,93,.55),0 0 30px rgba(246,70,93,.22)}
+.stat .vl.green,.stat .vl.red,.amt.green,.amt.red{text-shadow:none;background:transparent;box-shadow:none}
+.roi.up,.roi.down{box-shadow:none}
+/* 3 pair card / bars: no neon (small places) */
+.pair-card:not(.off){border-left:1px solid transparent;box-shadow:0 4px 14px rgba(0,0,0,.22),inset 0 1px 0 rgba(255,255,255,.06)}
+.pair{border-left:1px solid transparent}
+.bar.up,.bar.down{box-shadow:none}
 /* 4 bottom nav active glow */
 nav.bottom button.active{text-shadow:0 0 12px rgba(240,185,11,.8)}
 nav.bottom button.active svg{filter:drop-shadow(0 0 7px rgba(240,185,11,.95))}
@@ -403,23 +400,19 @@ nav.bottom button.active::after{box-shadow:0 0 10px 2px rgba(240,185,11,.85)}
 .ring .fgc{filter:drop-shadow(0 0 6px var(--ring,#0ECB81))}
 .ring.warn .fgc{filter:drop-shadow(0 0 6px rgba(240,185,11,.95))}
 .ring.danger .fgc{filter:drop-shadow(0 0 7px rgba(246,70,93,.95))}
-/* 6 live badge pulse ring */
-.status-pill.live{border:1px solid rgba(246,70,93,.65);box-shadow:0 0 16px rgba(246,70,93,.45);animation:liveRing 1.6s ease-out infinite}
-.status-pill.paper{border:1px solid rgba(240,185,11,.5);box-shadow:0 0 14px rgba(240,185,11,.35)}
-.badge.live{border:1px solid rgba(246,70,93,.6);box-shadow:0 0 10px rgba(246,70,93,.55)}
-@keyframes liveRing{0%{box-shadow:0 0 0 0 rgba(246,70,93,.5),0 0 16px rgba(246,70,93,.45)}100%{box-shadow:0 0 0 12px rgba(246,70,93,0),0 0 16px rgba(246,70,93,.45)}}
-/* 7 graph line glow */
-#chart .line{filter:drop-shadow(0 0 6px rgba(14,203,129,.75))}
-.graph polyline{filter:drop-shadow(0 0 5px rgba(240,185,11,.7))}
-#botDdGraph polyline{filter:drop-shadow(0 0 5px rgba(246,70,93,.75))}
-#ddChart path[stroke]{filter:drop-shadow(0 0 5px rgba(246,70,93,.7))}
-/* 8 switch glow: seg thumb + toggle switches */
-.seg .thumb{border:1px solid rgba(240,185,11,.55);box-shadow:0 0 14px rgba(240,185,11,.4),0 5px 16px rgba(0,0,0,.35)}
-#botDataModes .thumb,#pnlModes .thumb,#histModes .thumb{border-color:rgba(255,45,120,.65);box-shadow:0 0 16px rgba(255,45,120,.5),0 5px 16px rgba(0,0,0,.35)}
-.seg button.active{text-shadow:0 0 10px rgba(240,185,11,.55)}
-.switch.on{box-shadow:0 0 12px rgba(240,185,11,.55)}
-.switch.on::after{box-shadow:0 0 8px rgba(240,185,11,.9),0 2px 8px rgba(0,0,0,.35)}
-.chip.active{box-shadow:0 0 16px rgba(240,185,11,.55)}
+/* 6 live badge: plain, no glow (small place) */
+.status-pill.live{border:1px solid rgba(246,70,93,.65);animation:none}
+.status-pill.paper{border:1px solid rgba(240,185,11,.5)}
+.badge.live{border:1px solid rgba(246,70,93,.6)}
+/* 7 graph line: no glow (small place) */
+#chart .line,.graph polyline,#botDdGraph polyline,#ddChart path[stroke]{filter:none}
+/* 8 switch/chip: no glow (small places) */
+.seg .thumb{border:1px solid transparent;box-shadow:0 5px 16px rgba(0,0,0,.35)}
+#botDataModes .thumb,#pnlModes .thumb,#histModes .thumb{border-color:transparent;box-shadow:0 5px 16px rgba(0,0,0,.35)}
+.seg button.active{text-shadow:none}
+.switch.on{box-shadow:none}
+.switch.on::after{box-shadow:0 2px 8px rgba(0,0,0,.35)}
+.chip.active{box-shadow:none}
 /* light mode: soften so it stays readable */
 body.light .total.green,body.light .total.red,body.light .amt.green,body.light .amt.red{text-shadow:none}
 body.light .pair-card:not(.off){box-shadow:0 4px 14px rgba(0,0,0,.1)}
