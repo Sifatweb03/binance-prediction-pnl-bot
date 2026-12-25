@@ -352,7 +352,7 @@ body.scrolled header{box-shadow:0 14px 30px rgba(0,0,0,.45)}
 #ringPicker{position:absolute;opacity:0;pointer-events:none;width:1px;height:1px}
 #setColour i{display:inline-block;width:16px;height:16px;border-radius:50%;background:var(--ring,#0ECB81);vertical-align:-3px;margin-right:8px;box-shadow:0 0 10px var(--ring,#0ECB81)}
 #ringColors button{flex:1 1 22%;font-size:13px;padding:10px 2px}
-.ring{width:48px;height:48px;flex:none}.ring circle{fill:none;stroke-width:4}.ring .bgc{stroke:rgba(128,128,128,.25)}.ring .fgc{stroke:var(--ring,#0ECB81);stroke-linecap:round;transform:rotate(-90deg);transform-origin:center;transition:stroke-dashoffset .25s linear,stroke .4s}.ring.warn .fgc{stroke:#F0B90B}.ring.danger .fgc{stroke:#F6465D}.ring.blink{animation:ringBlink .55s ease-in-out infinite}@keyframes ringBlink{50%{opacity:.25;filter:drop-shadow(0 0 7px rgba(246,70,93,.95))}}.ring text{fill:currentColor;font-size:11px;font-weight:800;text-anchor:middle;dominant-baseline:central}
+.ring{width:54px;height:54px;flex:none;overflow:visible}.open-row{overflow:visible;content-visibility:visible}.ring circle{fill:none;stroke-width:4}.ring .bgc{stroke:rgba(128,128,128,.25)}.ring .fgc{stroke:var(--ring,#0ECB81);stroke-linecap:round;transform:rotate(-90deg);transform-origin:center;transition:stroke-dashoffset .25s linear,stroke .4s}.ring.warn .fgc{stroke:#F0B90B}.ring.danger .fgc{stroke:#F6465D}.ring.blink{animation:ringBlink .55s ease-in-out infinite}@keyframes ringBlink{50%{opacity:.25}}.ring text{fill:currentColor;font-size:11px;font-weight:800;text-anchor:middle;dominant-baseline:central}
 .empty{text-align:center;padding:34px 18px;color:var(--gray)}.empty .eic{font-size:44px;display:block;margin-bottom:10px;animation:floaty 2.6s ease-in-out infinite}
 @keyframes floaty{50%{transform:translateY(-8px)}}
 #pull{position:fixed;top:8px;left:50%;transform:translate(-50%,-70px);z-index:70;background:#1e2329;color:#fff;border:1px solid rgba(240,185,11,.5);padding:10px 18px;border-radius:999px;font-weight:800;transition:transform .3s var(--spring)}
@@ -1435,7 +1435,7 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
         + " @ " + Number(r.payout).toFixed(2) + "x"
       : "step " + r.step)
       + (r.unfilled_reason ? " · " + escapeHtml(r.unfilled_reason) : "");
-    return '<div class="round-row open-row"><svg class="ring" viewBox="0 0 44 44"><circle class="bgc" cx="22" cy="22" r="18"/><circle class="fgc" data-ring="'+r.settle_at_ms+'" data-ring-start="'+(r.candle_start_ms||0)+'" data-ring-tf="'+(r.tf_sec||0)+'" cx="22" cy="22" r="18" stroke-dasharray="113" stroke-dashoffset="0"/><text x="22" y="23"></text></svg><span>'
+    return '<div class="round-row open-row"><svg class="ring" viewBox="-7 -7 58 58" overflow="visible"><circle class="bgc" cx="22" cy="22" r="18"/><circle class="fgc" data-ring="'+r.settle_at_ms+'" data-ring-start="'+(r.candle_start_ms||0)+'" data-ring-tf="'+(r.tf_sec||0)+'" cx="22" cy="22" r="18" stroke-dasharray="113" stroke-dashoffset="0"/><text x="22" y="23"></text></svg><span>'
       + (r.mode === "live" ? "🔴" : "🧪") + " "
       + escapeHtml(r.label || r.pair) + " " + dir
       + (r.advance ? ' <span class="ct">⏩ ADVANCE</span>' : '')
