@@ -3906,12 +3906,13 @@ class BatchNotes20261218Test(unittest.TestCase):
             botmod.tg, botmod.ALLOWED_ID = old_tg, old_id
             botmod.AUTO.daily_pinned_message_id = old_pin
             botmod.AUTO.set_daily_pinned_message_id = old_set
+        # Pin NEW first, unpin old after (2026-12-25 fix).
         self.assertEqual([c[0] for c in calls],
-                         ["unpinChatMessage", "pinChatMessage"])
-        self.assertEqual(calls[0][1]["json"]["message_id"], 111)
-        self.assertEqual(calls[1][1]["json"]["message_id"], 222)
-        self.assertTrue(calls[1][1]["json"]["disable_notification"])
-        self.assertEqual(stored, [None, 222])
+                         ["pinChatMessage", "unpinChatMessage"])
+        self.assertEqual(calls[0][1]["json"]["message_id"], 222)
+        self.assertEqual(calls[1][1]["json"]["message_id"], 111)
+        self.assertTrue(calls[0][1]["json"]["disable_notification"])
+        self.assertEqual(stored, [222])
 
     def test_daily_pin_failure_never_raises(self):
         import bot as botmod
@@ -6056,3 +6057,38 @@ class DemoBalanceErrorTest(unittest.TestCase):
         rnd = self._rnd()
         self.assertIsNone(t._paper_entry("ETH", rnd, 1.0, 0))
         self.assertIn("payout", rnd["unfilled_reason"].lower())
+
+
+class PnlDemoSwitchDailySkip20261225Test(unittest.TestCase):
+    def test_demo_positions_paper_only_staked(self):
+        t = make_trader()
+        t.rounds = [
+            {"mode": "paper", "pair": "ETH", "pnl": 0.91,
+             "finished_ms": 1766600000000,
+             "fills": [{"stake": 1.0}]},
+            {"mode": "live", "pair": "ETH", "pnl": 5.0,
+             "finished_ms": 1766600000000,
+             "fills": [{"stake": 1.0}]},
+            {"mode": "paper", "pair": "BTC15", "pnl": 0.0,
+             "finished_ms": 1766600000000, "fills": []},
+        ]
+        pos = t.demo_positions()
+        self.assertEqual(len(pos), 1)
+        self.assertEqual(pos[0]["pair_label"], "ETH 15m N=2")
+        from pnl import aggregate
+        agg = aggregate(pos, "all")
+        self.assertEqual(float(agg["total"]), 0.91)
+        self.assertEqual(agg["pairs"][0]["name"], "ETH 15m N=2")
+
+    def test_daily_card_skipped_no_live_trade(self):
+        import bot as botmod
+        from datetime import date
+        calls = []
+        old_pos, old_tg = botmod.positions, botmod.tg
+        botmod.positions = lambda: []
+        botmod.tg = lambda m, **kw: calls.append(m)
+        try:
+            self.assertFalse(botmod.send_daily_report(date(2026, 12, 24)))
+        finally:
+            botmod.positions, botmod.tg = old_pos, old_tg
+        self.assertEqual(calls, [])

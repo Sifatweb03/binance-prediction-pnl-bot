@@ -269,24 +269,16 @@ def _tg_ok(resp):
 
 def pin_daily_message(message_id):
     """Pin today's daily PnL photo, replacing only the bot's own
-    previous daily pin (Sifat 2026-12-18). His other pinned
-    messages (help/Open App) are never unpinned. Pin failure is
-    recorded for /healthz only and never breaks the report."""
+    previous daily pin. Pin NEW first, unpin old only after success:
+    old order unpinned first, so a failed pin left nothing pinned
+    (Sifat 2026-12-25: pin at midnight, gone next day)."""
     if not message_id:
         _error_alert("daily pin: no photo message id")
         return False
     chat_id = int(ALLOWED_ID)
     previous = AUTO.daily_pinned_message_id
-    if previous and previous != message_id:
-        try:
-            resp = tg("unpinChatMessage", json={
-                "chat_id": chat_id, "message_id": previous})
-            if _tg_ok(resp):
-                AUTO.set_daily_pinned_message_id(None)
-            else:
-                _error_alert("daily pin: unpin previous failed")
-        except Exception as e:
-            _error_alert(f"daily pin unpin: {type(e).__name__}: {e}")
+    if previous == message_id:
+        return True
     try:
         resp = tg("pinChatMessage", json={
             "chat_id": chat_id, "message_id": message_id,
@@ -298,6 +290,14 @@ def pin_daily_message(message_id):
         _error_alert("daily pin: pinChatMessage failed")
         return False
     AUTO.set_daily_pinned_message_id(message_id)
+    if previous:
+        try:
+            resp = tg("unpinChatMessage", json={
+                "chat_id": chat_id, "message_id": previous})
+            if not _tg_ok(resp):
+                _error_alert("daily pin: unpin previous failed")
+        except Exception as e:
+            _error_alert(f"daily pin unpin: {type(e).__name__}: {e}")
     return True
 
 
@@ -306,6 +306,12 @@ def send_daily_report(day):
     so the scheduler can retry once. The photo is auto-pinned."""
     _cache["at"] = 0  # fresh settled history for the finished day
     summary = day_summary(positions(), day)
+    # Sifat 2026-12-25: no live trade / no PnL change that day ->
+    # no daily card in Telegram (and no pin change). Demo never
+    # triggers a card.
+    if not summary["count"] and not AUTO.bot_day_result(day, "live")["rounds"]:
+        print(f"daily report {day}: skipped, no live trade")
+        return False
     png = render_card(summary, demo=DEMO)
     resp = tg("sendPhoto", data={"chat_id": int(ALLOWED_ID)},
               files={"photo": ("daily-pnl-card.png", png,

@@ -418,6 +418,7 @@ img{content-visibility:auto}
 
 <section class="view" id="view-pnl"><div class="stagger">
 <div><h1>PnL Breakdown</h1><div class="sub" id="pnlSub">Per-pair profit · tap a pair for detail</div></div>
+<nav class="seg" id="pnlModes" style="margin-top:0"><span class="thumb"></span><button data-pmode="real" class="active">🔴 Real</button><button data-pmode="demo">📄 Demo</button></nav>
 <nav class="seg" id="pnlRanges"><span class="thumb"></span>
 <button data-range="1d" class="active">1D</button><button data-range="yesterday">Yday</button><button data-range="7d">7D</button>
 <button data-range="30d">30D</button><button data-range="all">All</button></nav>
@@ -678,6 +679,7 @@ document.addEventListener("pointerdown", e => {
 let view = "home", range = "1d", cardRange = "7d";
 let yesterdayData = null;
 let botCardRange = "1d", botCardMode = "live", botCardModeTouched = false;
+let pnlMode = "real", pnlData = null;
 let histRange = "1d", histFilter = "all", histMode = "real", histOffset = 0;
 let histTotal = 0;
 let data = null, todayData = null, botState = null;
@@ -771,7 +773,7 @@ function syncSegs() {
    ["cardRanges", cardRange, "range"],
    ["botCardRanges", botCardRange, "range"],
    ["botCardModes", botCardMode, "mode"],
-   ["histRanges", histRange, "range"],
+   ["pnlModes", pnlMode, "pmode"], ["histRanges", histRange, "range"],
    ["histFilters", histFilter, "filter"], ["histModes", histMode, "mode"],
    ["soundStyles", soundStyle, "style"]]
   .forEach(([id, val, attr]) => {
@@ -805,11 +807,12 @@ async function api(path, opts) {
   }
   return r;
 }
-async function fetchProfit(rng, force) {
-  const key = "p:" + rng;
+async function fetchProfit(rng, force, mode) {
+  mode = mode || "real";
+  const key = "p:" + mode + ":" + rng;
   if (!force && cache[key] && Date.now() - cache[key].at < 30000)
     return cache[key].data;
-  const d = await (await api("/api/profit?range=" + rng)).json();
+  const d = await (await api("/api/profit?range=" + rng + "&mode=" + mode)).json();
   cache[key] = {at: Date.now(), data: d};
   return d;
 }
@@ -822,6 +825,7 @@ async function load(force) {
       : fetchProfit("yesterday", force);
     [data, todayData, yesterdayData] = await Promise.all(
       [main, today, yday]);
+    pnlData = pnlMode === "demo" ? await fetchProfit(range, force, "demo") : data;
     // Each render guarded: one view failing must not blank the others.
     [renderHome, renderPnl].forEach(fn => {
       try { fn(); } catch (e) { console.error(fn.name, e); }
@@ -1031,9 +1035,10 @@ function scrubEnd() {
     wrap.addEventListener(ev, () => { down = false; scrubEnd(); }));
 })();
 function renderPnl() {
-  const d = data;
-  $("pnlSub").textContent = d.label + " · total " + money(d.total)
-    + " · tap a pair for detail";
+  const d = pnlData || data;
+  if (!d) return;
+  $("pnlSub").textContent = (pnlMode === "demo" ? "Demo · " : "Real · ")
+    + d.label + " · total " + money(d.total) + " · tap a pair for detail";
   $("pnlStats").innerHTML =
     statCard("Total", money(d.total), d.label, d.total >= 0 ? "green" : "red")
     + statCard("ROI", (d.roi >= 0 ? "+" : "") + d.roi.toFixed(2) + "%",
@@ -1077,10 +1082,10 @@ function openSheet(p) {
     + statCard("Cost", "$" + p.cost.toFixed(2), "")
     + statCard("Claim", "$" + p.claim.toFixed(2), "")
     + "</div>"
-    + '<button class="big-btn" id="sheetCard">📸 PnL Card (All Pairs)</button>';
+    + (pnlMode === "demo" ? "" : '<button class="big-btn" id="sheetCard">📸 PnL Card (All Pairs)</button>');
   $("sheet").classList.add("show");
   $("sheetBack").classList.add("show");
-  $("sheetCard").onclick = () => {
+  if ($("sheetCard")) $("sheetCard").onclick = () => {
     cardRange = range; syncSegs(); closeSheet(); goto("card");
   };
 }
@@ -1311,7 +1316,8 @@ function renderBot(st) {
       (st.mode === "live" ? st.bot_pnl_live : st.bot_pnl_paper).windows.today)
     + " ›";
   if(!botDataTouched) botDataMode = st.mode==="live"?"real":"demo";
-  document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle("active",b.dataset.bmode===botDataMode)); syncSegs();
+  document.querySelectorAll("#pnlModes button").forEach(b=>b.onclick=()=>{if(b.dataset.pmode===pnlMode)return;haptic("medium");playSound("filter");pnlMode=b.dataset.pmode;syncSegs();calSel=null;$("calDetail").innerHTML="";load(true);});
+document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle("active",b.dataset.bmode===botDataMode)); syncSegs();
   const live = botDataMode==="real";
   const bp = live ? st.bot_pnl_live : st.bot_pnl_paper;
   const total = bp.windows.all;
@@ -1595,7 +1601,7 @@ function shiftMonth(ym, delta) {
 async function loadCalendar() {
   if (!calMonth) calMonth = dhakaMonth();
   try {
-    calData = await (await api("/api/calendar?month=" + calMonth)).json();
+    calData = await (await api("/api/calendar?month=" + calMonth + "&mode=" + pnlMode)).json();
     renderCalendar();
   } catch (e) { console.error("calendar", e); }
 }
@@ -1658,9 +1664,9 @@ function selectCalDay(iso) {
        + d.best_pair.name.replace(" Up/Down", "") + "</b> "
        + money(d.best_pair.pnl) : "")
     + "</div>"
-    + '<button class="big-btn" id="calCardBtn" data-sound="none">📸 Card for this date</button>'
+    + (pnlMode === "demo" ? "" : '<button class="big-btn" id="calCardBtn" data-sound="none">📸 Card for this date</button>')
     + "</div>";
-  $("calCardBtn").onclick = async () => {
+  if ($("calCardBtn")) $("calCardBtn").onclick = async () => {
     const btn = $("calCardBtn");
     btn.disabled = true; btn.textContent = "⏳ Generating…"; haptic("medium");
     try {

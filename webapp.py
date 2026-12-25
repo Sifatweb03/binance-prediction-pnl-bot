@@ -311,7 +311,10 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
             if rng not in RANGE_LABELS:
                 rng = "7d"
             pair = (qs.get("pair") or [""])[0] or None
-            data = get_positions()
+            mode = (qs.get("mode") or ["real"])[0]
+            data = (auto.demo_positions()
+                    if mode == "demo" and auto is not None
+                    else get_positions())
             pairs_all = available_pairs(data)
             if pair is not None and pair not in pairs_all:
                 pair = None
@@ -397,7 +400,7 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
                         return
                     try:
                         # Card always all pairs for the selected range.
-                        qs = {"range": qs.get("range") or ["7d"], "pair": [""]}
+                        qs = {"range": qs.get("range") or ["7d"], "pair": [""], "mode": ["real"]}
                         summary, _, _ = self._selection(qs)
                         png = render_card(summary, demo=demo)
                     except Exception as e:
@@ -455,7 +458,7 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
                             raise ValueError
                     except (ValueError, AttributeError):
                         y, m = now.year, now.month
-                    cal = calendar_month(get_positions(), y, m)
+                    cal = calendar_month(auto.demo_positions() if (qs.get("mode") or [""])[0] == "demo" and auto is not None else get_positions(), y, m)
                     self._send(200,
                                json.dumps(_calendar_json(cal)).encode(),
                                "application/json")

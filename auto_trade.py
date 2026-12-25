@@ -3749,6 +3749,25 @@ class AutoTrader:
                 "losses": sum(1 for r in rows if r["pnl"] < 0),
                 "rounds": len(rows)}
 
+    def demo_positions(self):
+        """Paper (Demo) rounds as PnL positions for PnL tab switch.
+        Bot ledger only, staked rounds only; never mixed with Real."""
+        from decimal import Decimal
+        out=[]
+        with self.lock:
+            rows=list(self.rounds)
+        for r in rows:
+            if r.get("mode")!="paper" or not r.get("finished_ms"):
+                continue
+            staked=sum(Decimal(str(f.get("stake",0))) for f in r.get("fills",[]))
+            if staked<=0:
+                continue
+            pnl=Decimal(str(r["pnl"]))
+            out.append({"title":pair_label(r["pair"]),"pair_label":pair_label(r["pair"]),
+                        "pnl":pnl,"cost":staked,"claim":staked+pnl,
+                        "settled_ms":int(r["finished_ms"])})
+        return out
+
     def analytics(self, mode):
         rows=sorted([r for r in self.rounds if r["mode"]==mode],key=lambda r:r.get("finished_ms",0))
         payout=[]; equity=[]; cal={}

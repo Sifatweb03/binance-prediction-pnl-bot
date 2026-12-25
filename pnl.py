@@ -298,7 +298,7 @@ def aggregate(positions, range_key, now_ms=None, pair=None):
         if p["settled_ms"] and (p["settled_ms"] < cutoff or
                                 (end_excl and p["settled_ms"] >= end_excl)):
             continue
-        name = pair_name(p["title"], p.get("market_title", ""))
+        name = p.get("pair_label") or pair_name(p["title"], p.get("market_title", ""))
         if pair is not None and name != pair:
             continue
         row = pairs[name]
@@ -316,8 +316,8 @@ def aggregate(positions, range_key, now_ms=None, pair=None):
     in_range = [p for p in positions
                 if not (p["settled_ms"] and (p["settled_ms"] < cutoff or
                         (end_excl and p["settled_ms"] >= end_excl)))
-                and (pair is None or pair_name(
-                    p["title"], p.get("market_title", "")) == pair)]
+                and (pair is None or (p.get("pair_label") or pair_name(
+                    p["title"], p.get("market_title", ""))) == pair)]
     in_range.sort(key=lambda p: p["settled_ms"] or period_end)
     period_start = cutoff if days is not None else (
         min((p["settled_ms"] for p in in_range if p["settled_ms"]),
@@ -360,7 +360,7 @@ def _period_summary(rows, period_start_ms, period_end_ms, label,
     total = cost = claim = Decimal(0)
     wins = losses = 0
     for p in rows:
-        name = pair_name(p["title"], p.get("market_title", ""))
+        name = p.get("pair_label") or pair_name(p["title"], p.get("market_title", ""))
         r = pairs[name]
         r["pnl"] += p["pnl"]; r["cost"] += p["cost"]; r["count"] += 1
         r["claim"] += p.get("claim") or Decimal(0)
@@ -610,7 +610,7 @@ def history_rows(positions, bot_rounds, range_key="1d", filter_key="all",
         if settled and (settled < cutoff
                         or (end_excl and settled >= end_excl)):
             continue
-        name = pair_name(p["title"], p.get("market_title", ""))
+        name = p.get("pair_label") or pair_name(p["title"], p.get("market_title", ""))
         if pair and name != pair:
             continue
         m = matched.get(i)
