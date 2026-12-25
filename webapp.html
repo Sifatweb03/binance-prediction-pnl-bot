@@ -360,6 +360,7 @@ body.scrolled header{box-shadow:0 14px 30px rgba(0,0,0,.45)}
 @keyframes toastBar{from{transform:scaleX(1)}to{transform:scaleX(0)}}
 .graph{width:100%;height:92px;display:block}.cal-mini{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}.cal-mini div{border-radius:10px;padding:7px 2px;text-align:center;font-size:10px;background:var(--panel2)}.cal-mini b{display:block;font-size:11px}
 
+#botDataWrap{transition:opacity .28s var(--ease),transform .28s var(--ease)}#botDataWrap.switching{opacity:0;transform:translateX(18px)}
 /* Dec25 perf: smooth on low-end / slow net */
 .bg i,.hero::before,.empty .eic{animation:none!important}.glow{animation:glowPulse 6s ease-in-out infinite alternate}
 .stat,.pair,.pair-card,.round-row,.hist-row,.switch-row{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}header,#bottomNav,.hero{backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
@@ -454,6 +455,7 @@ img{content-visibility:auto}
 
 <section class="view" id="view-bot"><div class="stagger">
 <div><h1>Bot Trade</h1><div class="sub">Auto trade · Bot PnL (bot ledger only, separate)</div></div>
+<nav class="seg" id="botDataModes" style="margin-top:0"><span class="thumb"></span><button data-bmode="demo">📄 Demo data</button><button data-bmode="real">🔴 Real data</button></nav><div id="botDataWrap">
 <div class="hero">
 <span class="status-pill stopped" id="botStatus"><i></i>Stopped</span>
 <div class="total" id="botTotal" style="margin-top:16px">— <small>USDT</small></div>
@@ -500,7 +502,7 @@ img{content-visibility:auto}
 <div><h2>Pairs — tap to on/off</h2><div id="botPairs"></div></div>
 <div><h2>Bot PnL by pair</h2><div id="botPairPnl"></div></div>
 <div><h2>Recent rounds</h2><div id="botRounds"></div></div>
-<div><h2>Miss report</h2><div id="missReport"></div></div>
+<div><h2>Miss report</h2><div id="missReport"></div></div></div>
 
 </div></section>
 
@@ -569,7 +571,7 @@ const escapeHtml = s => String(s == null ? "" : s)
   .replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;",
                               '"': "&quot;", "'": "&#39;"}[c]));
 const headers = () => initData ? {"X-Telegram-Init-Data": initData} : {};
-const haptic = s => { try { tg && tg.HapticFeedback.impactOccurred(s || "light"); } catch(e) {} };
+const haptic = s => { try { tg && tg.HapticFeedback.impactOccurred(s || "light"); } catch(e) {} try { navigator.vibrate && navigator.vibrate(s==="heavy"?[35,40,35]:s==="medium"?25:12); } catch(e){} };
 const notify = t => { try { tg && tg.HapticFeedback.notificationOccurred(t); } catch(e) {} };
 /* ---------- sound system (WebAudio, no files, on/off + styles) ----------
    Many distinct soft sounds, one per action. Styles: soft (sine),
@@ -1191,7 +1193,7 @@ async function loadBot() {
   try { renderBot(await botApi("/api/auto/status")); }
   catch (e) { toast(e.message, "error"); }
 }
-let lastRoundId = null;
+let lastRoundId = null; let botDataMode=null,botDataTouched=false;
 function tickCountdowns() {
   document.querySelectorAll("[data-countdown]").forEach(el => {
     const left = Math.max(0,
@@ -1308,7 +1310,9 @@ function renderBot(st) {
     + " · Bot PnL today " + money(
       (st.mode === "live" ? st.bot_pnl_live : st.bot_pnl_paper).windows.today)
     + " ›";
-  const live = st.mode === "live";
+  if(!botDataTouched) botDataMode = st.mode==="live"?"real":"demo";
+  document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle("active",b.dataset.bmode===botDataMode)); syncSegs();
+  const live = botDataMode==="real";
   const bp = live ? st.bot_pnl_live : st.bot_pnl_paper;
   const total = bp.windows.all;
   $("botTotal").className = "total " + (total >= 0 ? "green" : "red");
@@ -1428,8 +1432,9 @@ function renderBot(st) {
         + '<span class="amt ' + (p.pnl >= 0 ? "green" : "red") + '">= '
         + money(p.pnl) + "</span></div>";
     }).join("");
-  $("botRounds").innerHTML = st.recent_rounds.length
-    ? st.recent_rounds.map(r =>
+  const _rr=st.recent_rounds.filter(r=>live?r.mode==="live":r.mode!=="live");
+  $("botRounds").innerHTML = _rr.length
+    ? _rr.map(r =>
         '<div class="round-row"><span>' + (r.pnl > 0 ? "🟢" : r.pnl < 0 ? "🔴" : "⚪")
         + " " + r.pair + " " + r.direction + " " + r.result
         + (r.advance ? ' <span class="ct">⏩ ADVANCE'
@@ -1471,7 +1476,7 @@ $("btnPaper").onclick = () =>
     "Demo auto trade started 📄", "botStart");
 $("btnStop").onclick = () =>
   botAction("/api/auto/stop", {}, "Auto trade stopped ⏹", "botStop");
-$("btnLive").onclick = () => {
+$("btnLive").onclick = () => { haptic("heavy");
   const msg = "Start LIVE auto trade? Real money. Per-pair stakes "
     + "as set in the Bot tab (default $1/$2).";
   const go = () => botAction("/api/auto/start",
@@ -1903,6 +1908,7 @@ let _pullY=null;addEventListener("touchstart",e=>{_pullY=scrollY<=0?e.touches[0]
 addEventListener("touchmove",e=>{if(_pullY!==null&&e.touches[0].clientY-_pullY>70)$("pull").classList.add("show");},{passive:true});
 addEventListener("touchend",e=>{if($("pull").classList.contains("show"))refreshAll();$("pull").classList.remove("show");_pullY=null;},{passive:true});
 
+document.querySelectorAll("#botDataModes button").forEach(b=>b.onclick=()=>{if(b.dataset.bmode===botDataMode)return;haptic("medium");playSound("filter");botDataMode=b.dataset.bmode;botDataTouched=true;const w=$("botDataWrap");w.classList.add("switching");setTimeout(()=>{if(botState)renderBot(botState);w.classList.remove("switching");},280);});
 applyTheme();
 syncSegs();
 load();
