@@ -586,7 +586,7 @@ def match_bot_positions(positions, bot_rounds):
 
 
 def history_rows(positions, bot_rounds, range_key="1d", filter_key="all",
-                 pair=None, offset=0, limit=50, now_ms=None):
+                 pair=None, offset=0, limit=50, now_ms=None, mode_key="all"):
     """Trade history rows, newest first, paginated.
 
     filter_key: all | bot | mine. Settled positions are account-wide;
@@ -600,10 +600,12 @@ def history_rows(positions, bot_rounds, range_key="1d", filter_key="all",
         range_key = "1d"
     if filter_key not in ("all", "bot", "mine"):
         filter_key = "all"
+    if mode_key not in ("all", "real", "demo"):
+        mode_key = "all"
     cutoff, end_excl = range_bounds_ms(range_key, now_ms)
     matched = match_bot_positions(positions, bot_rounds)
     rows = []
-    for i, p in enumerate(positions):
+    for i, p in enumerate(positions if mode_key != "demo" else []):
         settled = p.get("settled_ms") or 0
         if settled and (settled < cutoff
                         or (end_excl and settled >= end_excl)):
@@ -625,7 +627,7 @@ def history_rows(positions, bot_rounds, range_key="1d", filter_key="all",
             "mode": "live" if m else None,
             "sold": bool(p.get("sold")),
         })
-    if filter_key in ("all", "bot"):
+    if filter_key in ("all", "bot") and mode_key != "real":
         for rnd in bot_rounds or []:
             if rnd.get("mode") != "paper":
                 continue
@@ -659,7 +661,7 @@ def history_rows(positions, bot_rounds, range_key="1d", filter_key="all",
                       if r.get("pair") in BOT_PAIR_DISPLAY})
     return {"rows": page, "total": total, "offset": offset,
             "limit": limit, "has_more": offset + limit < total,
-            "range": range_key, "filter": filter_key, "pairs": pairs}
+            "range": range_key, "filter": filter_key, "mode": mode_key, "pairs": pairs}
 
 
 def compute_risk(ordered, by_day=None):

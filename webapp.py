@@ -498,7 +498,8 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
                         filter_key=(qs.get("filter") or ["all"])[0],
                         pair=(qs.get("pair") or [""])[0] or None,
                         offset=_int("offset", 0),
-                        limit=_int("limit", 50))
+                        limit=_int("limit", 50),
+                        mode_key=(qs.get("mode") or ["all"])[0])
                     self._send(200, json.dumps(
                         _history_json(h)).encode(), "application/json")
                 elif url.path == "/api/wallet":

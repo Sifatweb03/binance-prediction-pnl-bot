@@ -359,6 +359,15 @@ body.scrolled header{box-shadow:0 14px 30px rgba(0,0,0,.45)}
 #toast::after{content:"";position:absolute;left:12px;right:12px;bottom:5px;height:3px;border-radius:99px;background:var(--gold);transform-origin:left;animation:toastBar 3.6s linear both}
 @keyframes toastBar{from{transform:scaleX(1)}to{transform:scaleX(0)}}
 .graph{width:100%;height:92px;display:block}.cal-mini{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}.cal-mini div{border-radius:10px;padding:7px 2px;text-align:center;font-size:10px;background:var(--panel2)}.cal-mini b{display:block;font-size:11px}
+
+/* Dec25 perf: smooth on low-end / slow net */
+.bg i,.glow,.hero::before,.empty .eic{animation:none!important}
+header,#bottomNav,.hero,.stat,.pair,.pair-card,.round-row,.hist-row,.switch-row{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+.hero,.stat,.pair,.pair-card,.round-row,.hist-row,.switch-row{box-shadow:0 4px 14px rgba(0,0,0,.22),inset 0 1px 0 rgba(255,255,255,.06)}
+.view.show .stagger>*{animation-duration:.28s}
+.view.slide-l,.view.slide-r{animation-duration:.24s}
+.hist-row,.round-row,.pair-card{content-visibility:auto;contain-intrinsic-size:auto 74px}
+img{content-visibility:auto}
 </style>
 </head>
 <body>
@@ -427,7 +436,11 @@ body.scrolled header{box-shadow:0 14px 30px rgba(0,0,0,.45)}
 
 <section class="view" id="view-history"><div class="stagger">
 <div><h1>Trade History</h1><div class="sub" id="histSub">Every settled trade · after fees · Dhaka time</div></div>
-<nav class="seg" id="histFilters" style="margin-top:0"><span class="thumb"></span>
+<nav class="seg" id="histModes" style="margin-top:0"><span class="thumb"></span>
+<button data-mode="real" class="active">🔴 Real</button>
+<button data-mode="demo">📄 Demo</button>
+<button data-mode="all">All</button></nav>
+<nav class="seg" id="histFilters"><span class="thumb"></span>
 <button data-filter="all" class="active">All</button>
 <button data-filter="bot">🤖 Bot</button>
 <button data-filter="mine">👤 My trades</button></nav>
@@ -663,7 +676,7 @@ document.addEventListener("pointerdown", e => {
 let view = "home", range = "1d", cardRange = "7d";
 let yesterdayData = null;
 let botCardRange = "1d", botCardMode = "live", botCardModeTouched = false;
-let histRange = "1d", histFilter = "all", histOffset = 0;
+let histRange = "1d", histFilter = "all", histMode = "real", histOffset = 0;
 let histTotal = 0;
 let data = null, todayData = null, botState = null;
 let shownTotal = 0, shownRoi = 0;
@@ -757,7 +770,7 @@ function syncSegs() {
    ["botCardRanges", botCardRange, "range"],
    ["botCardModes", botCardMode, "mode"],
    ["histRanges", histRange, "range"],
-   ["histFilters", histFilter, "filter"],
+   ["histFilters", histFilter, "filter"], ["histModes", histMode, "mode"],
    ["soundStyles", soundStyle, "style"]]
   .forEach(([id, val, attr]) => {
     const seg = $(id);
@@ -773,6 +786,8 @@ bindSeg("botCardRanges", () => botCardRange,
         v => { botCardRange = v; hideBotCard(); });
 bindSeg("histRanges", () => histRange,
         v => { histRange = v; loadHistory(true); });
+bindSeg("histModes", () => histMode,
+        v => { histMode = v; loadHistory(true); }, "mode");
 bindSeg("histFilters", () => histFilter,
         v => { histFilter = v; loadHistory(true); }, "filter");
 bindSeg("botCardModes", () => botCardMode,
@@ -1156,9 +1171,9 @@ function hideBotCard() { botCardUI.hide(); }
 
 /* ---------- Bot Trade ---------- */
 const BOT_PAIRS = {
-  BTC15: "BTC15 · 15m N=2", ETH5: "ETH5 · 15m N=5", ETH1H: "ETH1H · 1h N=2",
-  BTC: "BTC · 5m N=4", ETH: "ETH · 15m N=2", ETH3: "ETH3 · 15m N=3",
-  BTC1H: "BTC1H · 1h N=2",
+  BTC15: "BTC 15m N=2", ETH5: "ETH 15m N=5", ETH1H: "ETH 1H N=2",
+  BTC: "BTC 5m N=4", ETH: "ETH 15m N=2", ETH3: "ETH 15m N=3",
+  BTC1H: "BTC 1H N=2",
   ETH5M7: "ETH 5m N=7", ETH5M4: "Eth 5m n=4", BTC5M7: "BTC 5m N=7", NVDA15: "NVDA 15m N=5", NVDA15N3: "NVDA 15m N=3",
   BTC1H6: "BTC 1H N=6", ETH1H6: "ETH 1H N=6"
 };
@@ -1183,7 +1198,6 @@ function tickCountdowns() {
       Math.round((Number(el.dataset.countdown) - Date.now()) / 1000));
     const h = Math.floor(left / 3600), m = Math.floor(left % 3600 / 60),
       s = left % 60;
-    document.querySelectorAll("[data-ring]").forEach(r=>{const l=Math.max(0,(Number(r.dataset.ring)-Date.now())/1000);r.style.strokeDashoffset=String(113*(1-Math.min(1,l/900)));});
     el.textContent = "Settles in " + (h ? h + ":" : "")
       + String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
   });
@@ -1786,7 +1800,7 @@ async function loadHistory(reset) {
   if (reset) { histOffset = 0; $("histList").innerHTML =
     '<div class="skl" style="min-height:74px"></div>'; }
   try {
-    const q = "/api/history?range=" + histRange + "&filter=" + histFilter
+    const q = "/api/history?range=" + histRange + "&filter=" + histFilter + "&mode=" + histMode
       + "&offset=" + histOffset + "&limit=50";
     const h = await (await api(q)).json();
     histTotal = h.total;
@@ -1799,13 +1813,16 @@ async function loadHistory(reset) {
 }
 function renderHistory(h, reset) {
   $("histCount").textContent = "Trades · " + h.total;
-  $("histSub").textContent = "Every settled trade · after fees · Dhaka time"
+  $("histSub").textContent = (histMode === "demo"
+      ? "Demo trades only · separate from real"
+      : histMode === "real" ? "Real trades only · after fees · Dhaka time"
+      : "Real + Demo · after fees · Dhaka time")
     + (histFilter === "bot" ? " · bot trades only"
        : histFilter === "mine" ? " · your own trades" : "");
   const rowsHtml = h.rows.map((r, i) => {
     const up = r.outcome === "Up", down = r.outcome === "Down";
     const badge = r.source === "bot"
-      ? '<span class="badge bot">🤖 BOT' + (r.bot_pair ? " " + r.bot_pair : "")
+      ? '<span class="badge bot">🤖 BOT' + (r.bot_pair ? " " + (BOT_PAIRS[r.bot_pair] || r.bot_pair) : "")
         + (r.step ? " s" + r.step : "") + "</span>"
         + (r.mode === "paper" ? '<span class="badge paper">DEMO</span>'
            : '<span class="badge live">LIVE</span>')

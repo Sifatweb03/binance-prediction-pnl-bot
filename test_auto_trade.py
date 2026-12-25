@@ -1335,6 +1335,14 @@ class HistoryWalletRiskTest(unittest.TestCase):
         live_row = [r for r in bot["rows"] if r["mode"] == "live"][0]
         self.assertEqual(live_row["bot_pair"], "BTC15")
         self.assertEqual(live_row["outcome"], "Down")
+        real = history_rows(positions, rounds, "all", "all",
+                            now_ms=now, mode_key="real")
+        self.assertEqual(real["total"], 3)
+        self.assertTrue(all(r["mode"] != "paper" for r in real["rows"]))
+        demo = history_rows(positions, rounds, "all", "all",
+                            now_ms=now, mode_key="demo")
+        self.assertEqual(demo["total"], 1)
+        self.assertEqual(demo["rows"][0]["mode"], "paper")
         mine = history_rows(positions, rounds, "all", "mine",
                             now_ms=now)
         self.assertEqual(mine["total"], 2)
