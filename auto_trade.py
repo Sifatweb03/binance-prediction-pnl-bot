@@ -1812,7 +1812,10 @@ class AutoTrader:
                     self.settings[k] = v
             elif k == "ring_color":
                 if v in ("auto", "gold", "green", "blue",
-                         "purple", "pink"):
+                         "purple", "pink", "red", "orange",
+                         "cyan", "teal", "lime", "white") or (
+                    isinstance(v, str)
+                    and re.fullmatch(r"#[0-9a-fA-F]{6}", v)):
                     self.settings[k] = v
             elif k in self.settings:
                 self.settings[k] = bool(v)
@@ -4021,6 +4024,7 @@ class AutoTrader:
                 "unfilled_reason": unfilled_reason,
                 "candle_start_ms": rnd["candle_start_ms"],
                 "settle_at_ms": settle_ms,
+                "tf_sec": cfg["tf_sec"],
                 "countdown_sec": max(
                     0, int((settle_ms - now_ms) / 1000)),
                 "winning": winning,

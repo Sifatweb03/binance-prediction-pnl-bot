@@ -4093,6 +4093,7 @@ class BatchNotes20261218Test(unittest.TestCase):
         self.assertEqual(r["payout"], 2.10)
         self.assertTrue(r["winning"])
         self.assertEqual(r["countdown_sec"], 240)
+        self.assertEqual(r["tf_sec"], 300)
         # Same candle, Down entry would be losing.
         t.active["BTC5M7"]["direction"] = "DOWN"
         self.assertFalse(
