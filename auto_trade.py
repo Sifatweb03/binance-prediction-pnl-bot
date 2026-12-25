@@ -3741,6 +3741,7 @@ class AutoTrader:
                 "rounds": len(rows),
                 "wins": sum(1 for r in rows if r["pnl"] > 0),
                 "losses": sum(1 for r in rows if r["pnl"] < 0),
+                "win_rate": round(100*sum(1 for r in rows if r["pnl"]>0)/len(rows),1) if rows else 0,
             }
         rows = [r for r in self.rounds if mode is None or r["mode"] == mode]
         return {"windows": out, "per_pair": per_pair,
@@ -3748,6 +3749,20 @@ class AutoTrader:
                 "losses": sum(1 for r in rows if r["pnl"] < 0),
                 "rounds": len(rows)}
 
+    def analytics(self, mode):
+        rows=sorted([r for r in self.rounds if r["mode"]==mode],key=lambda r:r.get("finished_ms",0))
+        payout=[]; equity=[]; cal={}
+        cum=peak=0.0
+        for r in rows:
+            cum=round(cum+r["pnl"],2); peak=max(peak,cum)
+            equity.append({"t":r.get("finished_ms"),"pnl":cum,"dd":round(peak-cum,2)})
+            d=datetime.fromtimestamp(r.get("finished_ms",0)/1000,DHAKA).strftime("%Y-%m-%d")
+            cal[d]=round(cal.get(d,0)+r["pnl"],2)
+            for f in r.get("fills",[]):
+                if f.get("payout"): payout.append({"t":r.get("finished_ms"),"pair":r["pair"],"payout":round(float(f["payout"]),4)})
+        return {"payout":payout[-80:],"equity":equity[-160:],
+                "max_dd":max([e["dd"] for e in equity],default=0),
+                "calendar":[{"date":k,"pnl":v} for k,v in sorted(cal.items())[-35:]]}
     def bot_card_summary(self, range_key="1d", mode=None, now_ms=None):
         """Bot Trade result-card summary from the bot ledger ONLY.
 
@@ -4118,6 +4133,8 @@ class AutoTrader:
                               for k in PAIRS},
                 "open_trades": self._open_trades(now_ms),
                 "recent_rounds": list(reversed(self.rounds[-10:])),
+                "analytics_paper": self.analytics("paper"),
+                "analytics_live": self.analytics("live"),
                 "advance_history": self.advance_history(),
                 "miss_report": self.miss_report(),
                 "feed_stale": dict(self.feed_stale),
