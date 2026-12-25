@@ -347,7 +347,7 @@ body.scrolled header{box-shadow:0 14px 30px rgba(0,0,0,.45)}
 @keyframes flashWin{0%{box-shadow:0 0 0 rgba(14,203,129,0)}35%{box-shadow:0 0 46px rgba(14,203,129,.75)}100%{box-shadow:0 20px 48px rgba(0,0,0,.35)}}
 @keyframes flashLoss{0%{box-shadow:0 0 0 rgba(246,70,93,0)}35%{box-shadow:0 0 46px rgba(246,70,93,.8)}100%{box-shadow:0 20px 48px rgba(0,0,0,.35)}}
 .coin{width:26px;height:26px;border-radius:50%;vertical-align:-7px;margin-right:8px;object-fit:contain;background:#fff2}
-.ring{width:44px;height:44px;flex:none}.ring circle{fill:none;stroke-width:4}.ring .bgc{stroke:rgba(128,128,128,.25)}.ring .fgc{stroke:var(--gold);stroke-linecap:round;transform:rotate(-90deg);transform-origin:center;transition:stroke-dashoffset .9s linear}
+.ring{width:48px;height:48px;flex:none}.ring circle{fill:none;stroke-width:4}.ring .bgc{stroke:rgba(128,128,128,.25)}.ring .fgc{stroke:var(--ring,#0ECB81);stroke-linecap:round;transform:rotate(-90deg);transform-origin:center;transition:stroke-dashoffset .25s linear,stroke .4s}.ring.warn .fgc{stroke:#F0B90B}.ring.danger .fgc{stroke:#F6465D}.ring.blink{animation:ringBlink .55s ease-in-out infinite}@keyframes ringBlink{50%{opacity:.25;filter:drop-shadow(0 0 7px rgba(246,70,93,.95))}}.ring text{fill:currentColor;font-size:11px;font-weight:800;text-anchor:middle;dominant-baseline:central}
 .empty{text-align:center;padding:34px 18px;color:var(--gray)}.empty .eic{font-size:44px;display:block;margin-bottom:10px;animation:floaty 2.6s ease-in-out infinite}
 @keyframes floaty{50%{transform:translateY(-8px)}}
 #pull{position:fixed;top:8px;left:50%;transform:translate(-50%,-70px);z-index:70;background:#1e2329;color:#fff;border:1px solid rgba(240,185,11,.5);padding:10px 18px;border-radius:999px;font-weight:800;transition:transform .3s var(--spring)}
@@ -418,7 +418,7 @@ img{content-visibility:auto}
 
 <section class="view" id="view-pnl"><div class="stagger">
 <div><h1>PnL Breakdown</h1><div class="sub" id="pnlSub">Per-pair profit · tap a pair for detail</div></div>
-<nav class="seg" id="pnlModes" style="margin-top:0"><span class="thumb"></span><button data-pmode="real" class="active">🔴 Real</button><button data-pmode="demo">📄 Demo</button></nav>
+<nav class="seg" id="pnlModes" style="margin-top:0"><span class="thumb"></span><button data-pmode="real" class="active">🔴 Real</button><button data-pmode="demo">🧪 Demo</button></nav>
 <nav class="seg" id="pnlRanges"><span class="thumb"></span>
 <button data-range="1d" class="active">1D</button><button data-range="yesterday">Yday</button><button data-range="7d">7D</button>
 <button data-range="30d">30D</button><button data-range="all">All</button></nav>
@@ -440,7 +440,7 @@ img{content-visibility:auto}
 <div><h1>Trade History</h1><div class="sub" id="histSub">Every settled trade · after fees · Dhaka time</div></div>
 <nav class="seg" id="histModes" style="margin-top:0"><span class="thumb"></span>
 <button data-mode="real" class="active">🔴 Real</button>
-<button data-mode="demo">📄 Demo</button>
+<button data-mode="demo">🧪 Demo</button>
 <button data-mode="all">All</button></nav>
 <nav class="seg" id="histFilters"><span class="thumb"></span>
 <button data-filter="all" class="active">All</button>
@@ -456,7 +456,7 @@ img{content-visibility:auto}
 
 <section class="view" id="view-bot"><div class="stagger">
 <div><h1>Bot Trade</h1><div class="sub">Auto trade · Bot PnL (bot ledger only, separate)</div></div>
-<nav class="seg" id="botDataModes" style="margin-top:0"><span class="thumb"></span><button data-bmode="demo">📄 Demo data</button><button data-bmode="real">🔴 Real data</button></nav><div id="botDataWrap">
+<nav class="seg" id="botDataModes" style="margin-top:0"><span class="thumb"></span><button data-bmode="demo">🧪 Demo data</button><button data-bmode="real">🔴 Real data</button></nav><div id="botDataWrap">
 <div class="hero">
 <span class="status-pill stopped" id="botStatus"><i></i>Stopped</span>
 <div class="total" id="botTotal" style="margin-top:16px">— <small>USDT</small></div>
@@ -474,7 +474,7 @@ img{content-visibility:auto}
 <div><h2>Bot Trade Card</h2>
 <div class="sub" style="margin-bottom:10px">Result card · bot ledger only · demo/live never mixed</div>
 <nav class="seg" id="botCardModes" style="margin-top:0"><span class="thumb"></span>
-<button data-mode="live" class="active">🔴 Live</button><button data-mode="paper">📄 Demo</button></nav>
+<button data-mode="live" class="active">🔴 Live</button><button data-mode="paper">🧪 Demo</button></nav>
 <nav class="seg" id="botCardRanges"><span class="thumb"></span>
 <button data-range="1d" class="active">1D</button><button data-range="7d">7D</button>
 <button data-range="30d">30D</button><button data-range="all">All</button></nav>
@@ -537,10 +537,18 @@ img{content-visibility:auto}
 <button data-style="soft" data-sound="none" class="active">Soft</button>
 <button data-style="arcade" data-sound="none">Arcade</button>
 <button data-style="minimal" data-sound="none">Minimal</button></nav></div>
+<div><h2>Countdown ring color</h2>
+<nav class="seg" id="ringColors" style="margin-top:0"><span class="thumb"></span>
+<button data-ringcolor="auto" class="active">Auto</button>
+<button data-ringcolor="gold">🟡 Gold</button>
+<button data-ringcolor="green">🟢 Green</button>
+<button data-ringcolor="blue">🔵 Blue</button>
+<button data-ringcolor="purple">🟣 Purple</button>
+<button data-ringcolor="pink">🩷 Pink</button></nav></div>
 <button class="switch-row" id="setRefresh" data-sound="none"><span>↻ Refresh data now</span><span>›</span></button>
 <button class="switch-row" id="setDaily"><span>📅 Daily report · midnight</span>
 <span class="switch on" id="setDailySwitch"></span></button>
-<button class="switch-row" id="setPaperNotify"><span>📄 Demo trade notifications</span>
+<button class="switch-row" id="setPaperNotify"><span>🧪 Demo trade notifications</span>
 <span class="switch" id="setPaperNotifySwitch"></span></button>
 <button class="switch-row" id="setBackup" data-sound="none"><span>⬇ Backup export · settings + ledger</span><span>›</span></button>
 
@@ -775,7 +783,8 @@ function syncSegs() {
    ["botCardModes", botCardMode, "mode"],
    ["pnlModes", pnlMode, "pmode"], ["histRanges", histRange, "range"],
    ["histFilters", histFilter, "filter"], ["histModes", histMode, "mode"],
-   ["soundStyles", soundStyle, "style"]]
+   ["soundStyles", soundStyle, "style"],
+   ["ringColors", (typeof appSettings!=="undefined"&&appSettings.ring_color)||"auto", "ringcolor"]]
   .forEach(([id, val, attr]) => {
     const seg = $(id);
     seg.querySelectorAll("button").forEach(x =>
@@ -1208,8 +1217,25 @@ function tickCountdowns() {
     el.textContent = "Settles in " + (h ? h + ":" : "")
       + String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
   });
+  document.querySelectorAll("[data-ring]").forEach(el => {
+    const settle = Number(el.dataset.ring);
+    const start = Number(el.dataset.ringStart || 0);
+    const total = Math.max(1000, settle - start);
+    const leftMs = Math.max(0, settle - Date.now());
+    const frac = Math.min(1, leftMs / total);
+    el.style.strokeDashoffset = String(113 * (1 - frac));
+    const svg = el.closest("svg");
+    if (svg) {
+      svg.classList.toggle("warn", frac <= 0.5 && frac > 0.2);
+      svg.classList.toggle("danger", frac <= 0.2);
+      svg.classList.toggle("blink", leftMs <= 30000 && leftMs > 0);
+      const t = svg.querySelector("text");
+      if (t) t.textContent = leftMs >= 60000
+        ? Math.ceil(leftMs / 60000) + "m" : Math.ceil(leftMs / 1000) + "s";
+    }
+  });
 }
-setInterval(tickCountdowns, 1000);
+setInterval(tickCountdowns, 250);
 function openPairSettings(k) {
   const ps = (botState && botState.pair_settings
     && botState.pair_settings[k]) || {};
@@ -1347,11 +1373,11 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
         + " @ " + Number(r.payout).toFixed(2) + "x"
       : "step " + r.step)
       + (r.unfilled_reason ? " · " + escapeHtml(r.unfilled_reason) : "");
-    return '<div class="round-row open-row"><svg class="ring" viewBox="0 0 44 44"><circle class="bgc" cx="22" cy="22" r="18"/><circle class="fgc" data-ring="'+r.settle_at_ms+'" cx="22" cy="22" r="18" stroke-dasharray="113" stroke-dashoffset="0"/></svg><span>'
-      + (r.mode === "live" ? "🔴" : "📄") + " "
+    return '<div class="round-row open-row"><svg class="ring" viewBox="0 0 44 44"><circle class="bgc" cx="22" cy="22" r="18"/><circle class="fgc" data-ring="'+r.settle_at_ms+'" data-ring-start="'+(r.candle_start_ms||0)+'" cx="22" cy="22" r="18" stroke-dasharray="113" stroke-dashoffset="0"/><text x="22" y="23"></text></svg><span>'
+      + (r.mode === "live" ? "🔴" : "🧪") + " "
       + escapeHtml(r.label || r.pair) + " " + dir
       + (r.advance ? ' <span class="ct">⏩ ADVANCE</span>' : '')
-      + '<br><span class="ct">' + detail + " · " + r.mode
+      + '<br><span class="ct">' + detail + " · " + (r.mode === "live" ? "live" : "demo")
       + '</span></span><span class="amt">' + state
       + (r.live_payout
         ? '<br><span class="ct">Live payout '
@@ -1479,7 +1505,7 @@ async function botAction(path, body, okMsg, soundName) {
 }
 $("btnPaper").onclick = () =>
   botAction("/api/auto/start", {mode: "paper"},
-    "Demo auto trade started 📄", "botStart");
+    "Demo auto trade started 🧪", "botStart");
 $("btnStop").onclick = () =>
   botAction("/api/auto/stop", {}, "Auto trade stopped ⏹", "botStop");
 $("btnLive").onclick = () => { haptic("heavy");
@@ -1705,8 +1731,9 @@ $("calSendBtn").onclick = async () => {
   } catch (e) { toast(e.message, "error"); }
   finally { btn.disabled = false; btn.textContent = "✈️ Send to chat"; }
 };
+try{const _rc=localStorage.getItem('pnlbot-ring-color');if(_rc)document.documentElement.style.setProperty('--ring',{auto:'#0ECB81',gold:'#F0B90B',green:'#0ECB81',blue:'#2E8CFF',purple:'#9B5CFF',pink:'#FF5CA8'}[_rc]||'#0ECB81');}catch(e){}
 let appSettings = {daily_report: true, paper_notifications: false,
-                   sound: true, sound_style: "soft",
+                   sound: true, sound_style: "soft", ring_color: "auto",
                    advance_5m: false, advance_15m: true,
                    advance_1h: true};
 function renderAdvance() {
@@ -1717,7 +1744,18 @@ function renderAdvance() {
   $("adv5Switch").className = "switch"
     + (appSettings.advance_5m ? " on" : "");
 }
+
+const RING_COLORS={auto:"#0ECB81",gold:"#F0B90B",green:"#0ECB81",
+  blue:"#2E8CFF",purple:"#9B5CFF",pink:"#FF5CA8"};
+function applyRingColor(){
+  const c=RING_COLORS[appSettings.ring_color]||RING_COLORS.auto;
+  document.documentElement.style.setProperty("--ring",c);
+  document.querySelectorAll("#ringColors button").forEach(b=>
+    b.classList.toggle("active",
+      b.dataset.ringcolor===(appSettings.ring_color||"auto")));
+}
 function renderSettings() {
+  applyRingColor();
   renderAdvance();
   $("setDailySwitch").className = "switch"
     + (appSettings.daily_report ? " on" : "");
@@ -1740,6 +1778,7 @@ async function loadSettings() {
       try { localStorage.setItem("pnlbot-sound",
         soundOn ? "on" : "off"); } catch(e) {}
     }
+    if (RING_COLORS[appSettings.ring_color]) applyRingColor();
     renderSettings();
   } catch (e) { console.error("settings", e); }
 }
@@ -1782,6 +1821,21 @@ document.querySelectorAll("#soundStyles button").forEach(b =>
     haptic("light"); syncSegs();
     ensureAudio(); playSound("generate");  // preview the new style
     toast("Sound style: " + soundStyle, "ok");
+    try {
+      const d = await (await api("/api/settings",
+        {method: "POST",
+         body: JSON.stringify({settings: appSettings})})).json();
+      appSettings = d.settings || appSettings;
+      renderSettings(); syncSegs();
+    } catch(e) { /* local choice already saved */ }
+  });
+document.querySelectorAll("#ringColors button").forEach(b =>
+  b.onclick = async () => {
+    appSettings.ring_color = b.dataset.ringcolor;
+    try { localStorage.setItem("pnlbot-ring-color",
+      appSettings.ring_color); } catch(e) {}
+    haptic("light"); applyRingColor(); syncSegs();
+    toast("Ring color: " + appSettings.ring_color, "ok");
     try {
       const d = await (await api("/api/settings",
         {method: "POST",

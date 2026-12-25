@@ -1156,6 +1156,7 @@ class AutoTrader:
         self.settings = {"daily_report": True,
                          "paper_notifications": False,
                          "sound": True, "sound_style": "soft",
+                         "ring_color": "auto",
                          # Advance entry: 15m/1H ON, 5m OFF (Sifat
                          # 2026-12-17); toggles in Bot tab.
                          "advance_5m": False, "advance_15m": True,
@@ -1808,6 +1809,10 @@ class AutoTrader:
         for k, v in (new or {}).items():
             if k == "sound_style":
                 if v in ("soft", "arcade", "minimal"):
+                    self.settings[k] = v
+            elif k == "ring_color":
+                if v in ("auto", "gold", "green", "blue",
+                         "purple", "pink"):
                     self.settings[k] = v
             elif k in self.settings:
                 self.settings[k] = bool(v)
