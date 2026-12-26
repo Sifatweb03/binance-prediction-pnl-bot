@@ -362,7 +362,10 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
             url = urlparse(self.path)
             qs = parse_qs(url.query)
             try:
-                if url.path == "/healthz":
+                if url.path == "/win-cash.mp3":
+                    import base64 as _b64;body=_b64.b64decode(open(os.path.join(HERE,"win-cash.b64")).read())
+                    self.send_response(200);self.send_header("Content-Type","audio/mpeg");self.send_header("Content-Length",str(len(body)));self.send_header("Cache-Control","public, max-age=86400");self.end_headers();self.wfile.write(body);return
+                elif url.path == "/healthz":
                     body = json.dumps(_health_json(
                         auto, health_errors, _started_at,
                         sold_merge_diagnostics)).encode()

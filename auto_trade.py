@@ -4227,7 +4227,7 @@ class AutoTrader:
             }
         return out
 
-    def miss_report(self, limit=30):
+    def miss_report(self, limit=30, mode=None):
         """Missed entries skipped because of payout only.
 
         Sifat 2026-12-23: liquidity/error misses are not shown;
@@ -4235,6 +4235,7 @@ class AutoTrader:
         """
         rows = []
         for r in self.rounds:
+            if mode and r.get("mode")!=mode: continue
             if r.get("result") in ("UNFILLED", "STEP2_UNFILLED") \
                     and "payout" in str(r.get("reason") or "").lower():
                 rows.append({
@@ -4249,6 +4250,7 @@ class AutoTrader:
                     "payout": r.get("last_payout"),
                 })
         for d in self.entry_decisions:
+            if mode and d.get("mode")!=mode: continue
             if d.get("decision") == "entry_skipped" \
                     and d.get("fill_result") == "unfilled" \
                     and "payout" in str(d.get("reason") or "").lower():
@@ -4405,7 +4407,30 @@ class AutoTrader:
             return {"balance":balance,"suggested":chosen,
                     "est_combined_dd":round(used,2)}
         planner={"demo":plan(bal),"tiers":[plan(x) for x in (50,100,200)]}
-        return {"compare":comp,"quality":quality,"advance":advance,
+        by_mode={}
+        for mode in ("live","paper"):
+            advd=[d for d in self.entry_decisions if d.get("kind")=="advance" and d.get("mode")==mode]
+            advm={"decisions":len(advd),"fired":sum(1 for d in advd if d.get("decision")=="fired"),
+                  "skipped":sum(1 for d in advd if d.get("decision")!="fired"),
+                  "avg_quote":avg([d.get("next_payout") for d in advd if d.get("next_payout")]),"by_pair":{}}
+            for pair in PAIRS:
+                rows=[d for d in advd if d.get("pair")==pair]
+                if rows: advm["by_pair"][pair]={"decisions":len(rows),"fired":sum(1 for d in rows if d.get("decision")=="fired"),"avg_quote":avg([d.get("next_payout") for d in rows if d.get("next_payout")]),"floor_step1":self.pair_settings_for(pair).get("advance_step1_min"),"floor_step2":self.pair_settings_for(pair).get("advance_step2_min")}
+            mm=self.miss_report(50,mode); rr={}
+            for d in self.entry_decisions:
+                if d.get("mode")==mode and d.get("fill_result")=="unfilled":
+                    r=str(d.get("reason") or "unknown").lower();k=("payout" if "payout" in r else "liquidity" if "liquid" in r or "-9000" in r else "balance" if "balance" in r else "other");rr[k]=rr.get(k,0)+1
+            ctx=self._contexts[mode]; cols=[m.run_colour for pair,m in ctx["machines"].items() if self.pairs_on.get(pair) and m.run_colour and m.run_count>=2]
+            rec=[r for r in self.rounds if r.get("mode")==mode and r.get("fills")][-30:]
+            dd=self.analytics(mode)["max_dd"]; mbal=bal if mode=="paper" else 50.0
+            buf=round(mbal-dd-open_risk,2)
+            by_mode[mode]={"advance":advm,"miss_score":{"payout_misses":len(mm),"reasons":rr,"recent":mm[:10]},
+              "miss_report":mm,"planner":plan(mbal),
+              "survival":{"balance":mbal,"demo_balance":bal,"max_dd":dd,"open_risk":open_risk,"buffer":buf,"status":("Safe" if buf>mbal*0.4 else "Watch" if buf>0 else "Danger"),"pairs_on":sum(1 for v in self.pairs_on.values() if v)},
+              "regime":{"label":("Trending" if max(cols.count("green"),cols.count("red"))>=4 and abs(cols.count("green")-cols.count("red"))>=3 else "Sideways" if cols else "Calm"),"green_runs":cols.count("green"),"red_runs":cols.count("red"),"recent_rounds":len(rec),"recent_stops":sum(1 for r in rec if r.get("pnl",0)<=-2.99)}}
+        schedule=[{"pair":k,"label":pair_label(k),"on":bool(self.pairs_on.get(k)),
+                   "window":("17:00–03:00 Dhaka · US days" if k.startswith("NVDA") else "All day · suggestion only")} for k in PAIRS if self.pairs_on.get(k)]
+        return {"compare":comp,"quality":quality,"advance":advance,"by_mode":by_mode,"schedule":schedule,
                 "miss_score":miss_score,"survival":survival,
                 "regime":regime,"feed_alerts":feed_alerts,
                 "planner":planner}
