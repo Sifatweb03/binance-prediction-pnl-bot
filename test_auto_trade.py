@@ -16,7 +16,8 @@ from auto_trade import (AutoTrader, PairMachine, advance_signal,
                         is_amount_too_small_error,
                         entry_allowed, entry_block_reason,
                         parse_klines_candles, parse_klines_current,
-                        simulated_payout)  # noqa: E402
+                        simulated_payout,
+                        simulated_advance_payout)  # noqa: E402
 import webapp  # noqa: E402
 from mock_data import mock_positions  # noqa: E402
 
@@ -6046,6 +6047,48 @@ class DemoBalanceErrorTest(unittest.TestCase):
         fill = t._paper_entry("ETH", self._rnd(), 1.0, 0)
         self.assertIsNotNone(fill)
         self.assertEqual(fill["source"], "market-price")
+
+    def test_demo_advance_fills_simulated_when_no_price(self):
+        # 2026-12-26: Demo advance fill was 0 because the
+        # next-candle quote needs real balance and its market
+        # price is in no payload. Advance now fills on a
+        # labelled simulated payout; normal entry still waits
+        # for a real price.
+        class LowBal:
+            last_market_reason = ""
+            def quote_for(self, *a):
+                raise RuntimeError(
+                    "-9000: ensure your account has enough USDT")
+            def outcome_price_for(self, *a):
+                return None
+        t = make_trader(live_client_factory=lambda: LowBal())
+        # Normal entry: no price -> still retrying, no fill.
+        self.assertIsNone(t._paper_entry("ETH", self._rnd(),
+                                         1.0, 0))
+        # Step-2 advance (floor 1.75x): fills simulated.
+        for i in range(50):
+            rnd = self._rnd(1_700_000_100_000 + i * 900_000)
+            rnd["step"] = 2
+            if simulated_advance_payout(rnd["id"], step=2) < 1.75:
+                continue
+            fill = t._paper_entry("ETH", rnd, 2.0, 0,
+                                  advance=True)
+            self.assertIsNotNone(fill)
+            self.assertEqual(fill["source"], "simulated-advance")
+            self.assertTrue(fill["simulated"])
+            self.assertFalse(fill["liquidity_checked"])
+            break
+        else:
+            self.fail("no step-2 simulated payout >= 1.75x")
+        # Simulated cluster: step 1 (1.92x floor) rarely fills,
+        # step 2 (1.75x floor) usually fills, like live.
+        ids = [f"ETH-{i}" for i in range(900)]
+        s1 = sum(simulated_advance_payout(x, step=1) >= 1.92
+                 for x in ids)
+        s2 = sum(simulated_advance_payout(x, step=2) >= 1.75
+                 for x in ids)
+        self.assertLess(s1, len(ids) * 0.2)
+        self.assertGreater(s2, len(ids) * 0.8)
 
     def test_demo_price_outside_band_retries(self):
         class LowBal:

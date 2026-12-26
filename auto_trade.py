@@ -1062,6 +1062,27 @@ def simulated_payout(round_id, pair_key=None):
     return round(1.93 + (h % 38) / 100.0, 2)  # 1.93x - 2.30x
 
 
+# Live advance quotes cluster below the normal band (Dec 24
+# live: step-1 quotes mostly 1.73x-1.89x, median 1.852x, fills
+# at the 1.92x floor; advance fills avg 1.867x). Demo advance
+# with a low REAL balance cannot get a next-candle quote or
+# market price, so it uses this deterministic, labelled
+# simulated payout drawn from that observed cluster instead
+# of never filling (Dec 25: 0 advance fills, 78 balance-low
+# records). Floors still apply: step 1 at 1.92x fills rarely,
+# step 2 at 1.75x usually fills, like live.
+SIMULATED_ADVANCE_PAYOUTS = (1.73, 1.76, 1.79, 1.82, 1.85,
+                             1.8853, 1.8853, 1.89, 1.92)
+
+
+def simulated_advance_payout(round_id, step=1):
+    h = int(hashlib.sha256(
+        f"{round_id}-advance-s{step}".encode()
+    ).hexdigest()[:8], 16)
+    return SIMULATED_ADVANCE_PAYOUTS[
+        h % len(SIMULATED_ADVANCE_PAYOUTS)]
+
+
 def default_state_file():
     """Persistent state path (Sifat 2026-12-18: update-e data
     chole jay). STATE_FILE env wins; else Railway Volume mount
@@ -3188,6 +3209,42 @@ class AutoTrader:
                         price = client.outcome_price_for(
                             pair, rnd["direction"], end_ms)
                     payout = net_payout_from_price(price)
+                    if payout is None and advance:
+                        # Next-candle market exists (the quote
+                        # reached Binance's balance check) but
+                        # its price is not in any payload and
+                        # the real balance is too low to quote
+                        # it. Demo advance fills on a labelled
+                        # simulated payout from the live advance
+                        # quote cluster (Sifat 2026-12-26);
+                        # advance floors/certainty/weak filter
+                        # already applied upstream. Normal Demo
+                        # entry keeps retrying for a real price.
+                        payout = simulated_advance_payout(
+                            rnd["id"], step=rnd["step"])
+                        rnd["last_payout"] = payout
+                        if not entry_allowed(
+                                pair, elapsed, payout,
+                                advance=True, step=rnd["step"],
+                                settings=self.pair_settings_for(
+                                    pair)):
+                            rnd["unfilled_reason"] = (
+                                entry_block_reason(
+                                    pair, elapsed, payout,
+                                    advance=True,
+                                    step=rnd["step"],
+                                    settings=(
+                                        self.pair_settings_for(
+                                            pair)))
+                                + " (simulated advance payout)")
+                            return None
+                        return {"step": rnd["step"],
+                                "stake": stake,
+                                "payout": payout,
+                                "simulated": True,
+                                "source": "simulated-advance",
+                                "liquidity_checked": False,
+                                "payout_estimated": True}
                     if payout is None:
                         rnd["unfilled_reason"] = (
                             "demo: real balance low and no market "

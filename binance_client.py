@@ -1627,6 +1627,32 @@ def outcome_price_for(self, pair_key, direction, candle_end_ms,
     candidates, dbg = find_market_candidates(
         topics, cfg, direction, candle_end_ms)
     if len(candidates) != 1:
+        # Next-candle market is usually absent from list/search
+        # (advance entry): it is tracked via current-detail
+        # timeline discovery, so read its detail payload price
+        # directly. No balance needed. (2026-12-26: Demo
+        # advance never filled because this lookup only
+        # searched the list, where the next candle is missing.)
+        start_ms = candle_end_ms - cfg["tf_sec"] * 1000
+        try:
+            discover_next_from_detail(self, cfg, start_ms)
+        except Exception:
+            pass
+        rec = _past_state(self)["tracked"].get(
+            (cfg["asset"], cfg["tf_sec"], int(start_ms)))
+        if rec and rec.get("topic_id"):
+            try:
+                for row in _detail_rows(self, rec["topic_id"]):
+                    price = _outcome_price(row, direction)
+                    if price:
+                        return price
+                    for _t, dm in _iter_markets(row):
+                        price = _outcome_price(dm, direction)
+                        if price:
+                            return price
+            except Exception as e:
+                print(f"outcome price tracked detail "
+                      f"{pair_key}: {e}")
         self.last_market_reason = (
             f"outcome price: {len(candidates)} matching markets "
             f"(seen {dbg['seen']}, window {dbg['window']}); skipped")
