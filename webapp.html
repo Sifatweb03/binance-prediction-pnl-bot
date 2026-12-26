@@ -414,6 +414,17 @@ nav.bottom button.active::after{box-shadow:0 0 10px 2px rgba(240,185,11,.85)}
 /* light mode: soften so it stays readable */
 body.light .total.green,body.light .total.red,body.light .amt.green,body.light .amt.red{text-shadow:none}
 body.light .pair-card:not(.off){box-shadow:0 4px 14px rgba(0,0,0,.1)}
+
+/* Dec26 Observation + glass nav + coin ring + skeleton */
+nav.bottom{background:linear-gradient(160deg,rgba(255,255,255,.10),rgba(255,255,255,.03));backdrop-filter:blur(22px) saturate(1.4);-webkit-backdrop-filter:blur(22px) saturate(1.4);border-top:1px solid rgba(240,185,11,.28);box-shadow:0 -12px 34px rgba(0,0,0,.35)}
+.pair-card:not(.off) .coin{box-shadow:0 0 0 2px rgba(240,185,11,.85),0 0 12px rgba(240,185,11,.55)}
+.pair-card.off .coin{opacity:.55;filter:grayscale(.4)}
+.skl::after{background:linear-gradient(100deg,transparent 20%,rgba(255,255,255,.14) 50%,transparent 80%);animation:sklShine 1.15s ease-in-out infinite}
+@keyframes sklShine{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+.obs-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.obs-note{color:var(--gray);font-size:12.5px;line-height:1.5}
+.meter{height:10px;border-radius:99px;background:var(--panel2);overflow:hidden}
+.meter i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#0ECB81,#F0B90B);transition:width .6s var(--ease)}
 </style>
 </head>
 <body>
@@ -541,15 +552,29 @@ body.light .pair-card:not(.off){box-shadow:0 4px 14px rgba(0,0,0,.1)}
 <button class="switch-row" id="adv5"><span>⏩ Advance · 5m pairs</span>
 <span class="switch" id="adv5Switch"></span></button>
 </div>
-<div><h2>Payout history</h2><div class="stat"><svg class="graph" id="payoutGraph" viewBox="0 0 480 92" preserveAspectRatio="none"></svg><div class="meta" id="payoutMeta"></div></div></div>
-<div><h2>Drawdown</h2><div class="stat"><svg class="graph" id="botDdGraph" viewBox="0 0 480 92" preserveAspectRatio="none"></svg><div class="meta" id="botDdMeta"></div></div></div>
-<div><h2>Win rate by pair</h2><div id="winRates"></div></div>
-<div><h2>Calendar PnL</h2><div class="cal-mini" id="botCalendar"></div></div>
 <div><h2>Pairs — tap to on/off</h2><div id="botPairs"></div></div>
 <div><h2>Bot PnL by pair</h2><div id="botPairPnl"></div></div>
 <div><h2>Recent rounds</h2><div id="botRounds"></div></div>
-<div><h2>Miss report</h2><div id="missReport"></div></div></div>
+</div>
 
+</div></section>
+
+<section class="view" id="view-observation"><div class="stagger">
+<div><h1>Observation</h1><div class="sub">Live vs Demo · risk · quality</div></div>
+<nav class="seg" id="obsModes" style="margin-top:0"><span class="thumb"></span><button data-omode="real" class="active">🔴 Live</button><button data-omode="demo">🧪 Demo</button></nav>
+<div><h2>Live vs Demo</h2><div class="obs-grid" id="obsCompare"></div></div>
+<div><h2>Survival meter</h2><div class="stat" id="obsSurvival"></div></div>
+<div><h2>Balance curve</h2><div class="stat"><svg class="graph" id="balanceGraph" viewBox="0 0 480 92" preserveAspectRatio="none"></svg><div class="meta" id="balanceMeta"></div></div></div>
+<div><h2>Payout quality</h2><div class="stat"><svg class="graph" id="payoutGraph" viewBox="0 0 480 92" preserveAspectRatio="none"></svg><div class="meta" id="payoutMeta"></div><div id="obsPayout"></div></div></div>
+<div><h2>Drawdown</h2><div class="stat"><svg class="graph" id="botDdGraph" viewBox="0 0 480 92" preserveAspectRatio="none"></svg><div class="meta" id="botDdMeta"></div></div></div>
+<div><h2>Fill quality</h2><div id="obsFill"></div></div>
+<div><h2>Advance report</h2><div id="obsAdvance"></div></div>
+<div><h2>Miss score · Miss report</h2><div id="obsMiss"></div><div id="missReport"></div></div>
+<div><h2>Regime detector</h2><div class="stat" id="obsRegime"></div></div>
+<div><h2>Feed disagreement</h2><div id="obsFeed"></div></div>
+<div><h2>Capital planner</h2><div class="obs-note">Suggestion only · nothing changes without you</div><div id="obsPlanner"></div></div>
+<div><h2>Win rate by pair</h2><div id="winRates"></div></div>
+<div><h2>Calendar PnL</h2><div class="cal-mini" id="botCalendar"></div></div>
 </div></section>
 
 <section class="view" id="view-card"><div class="stagger">
@@ -614,7 +639,7 @@ body.light .pair-card:not(.off){box-shadow:0 4px 14px rgba(0,0,0,.1)}
 <button data-view="pnl"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg>PnL</button>
 <button data-view="history"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>History</button>
 <button data-view="bot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M8 4h8"/><circle cx="9" cy="14" r="1" fill="currentColor"/><circle cx="15" cy="14" r="1" fill="currentColor"/></svg>Bot</button>
-<button data-view="card"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Card</button>
+<button data-view="observation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Observe</button>
 <button data-view="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5 5l2.1 2.1M16.9 16.9 19 19M19 5l-2.1 2.1M7.1 16.9 5 19"/></svg>Settings</button>
 </nav>
 <div id="toast"></div>
@@ -793,7 +818,7 @@ function countUp(el, from, to, fmt, dur) {
 function goto(v) {
   if (v === view) { scrollTo({top: 0, behavior: reduced ? "auto" : "smooth"}); return; }
   view = v; haptic("light");
-  const order=["home","pnl","history","bot","card","settings"];
+  const order=["home","pnl","history","bot","observation","card","settings"];
   document.querySelectorAll(".view").forEach(s => {
     s.classList.toggle("show", s.id === "view-" + v);
     s.classList.remove("slide-l","slide-r");
@@ -803,7 +828,7 @@ function goto(v) {
     b.classList.toggle("active", b.dataset.view === v));
   scrollTo(0, 0);
   requestAnimationFrame(moveAllThumbs);
-  if (v === "bot") loadBot();
+  if (v === "bot" || v === "observation") loadBot();
   if (v === "settings") loadSettings();
   if (v === "history") loadHistory(true);
 }
@@ -1451,7 +1476,7 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
       + '<br><span class="ct" data-countdown="'
       + r.settle_at_ms + '"></span></span></div>';
   }).join("") : '<div class="empty"><span class="eic">💤</span>No open trade</div>';
-  tickCountdowns(); renderAnalytics(st,live);
+  tickCountdowns(); renderAnalytics(st,botDataMode==="real"); renderObservation(st);
   const box = $("botPairs");
   box.innerHTML = "";
   BOT_PAIR_GROUPS.forEach(([groupLabel, keys]) => {
@@ -1612,7 +1637,7 @@ $("btnPaperBalance").onclick = () => {
   botAction("/api/auto/paper-balance", {amount},
     "Demo balance updated ✏️");
 };
-setInterval(() => { if (view === "bot") loadBot(); }, 15000);
+setInterval(() => { if (view === "bot" || view === "observation") loadBot(); }, 15000);
 
 
 /* ---------- Stats + Calendar + Settings ---------- */
@@ -2064,6 +2089,35 @@ const COIN={BTC:"data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%
 function coinImg(k){const a=String(k).startsWith("NVDA")?"NVDA":String(k).startsWith("ETH")?"ETH":"BTC";return '<img class="coin" loading="lazy" alt="'+a+'" src="'+COIN[a]+'">';}
 function confirmDialog(msg,go){$("confirmMsg").textContent=msg;$("confirmBack").classList.add("show");playSound("sheet");$("confirmYes").onclick=()=>{$("confirmBack").classList.remove("show");go();};$("confirmNo").onclick=()=>$("confirmBack").classList.remove("show");}
 function lineGraph(id,vals,color){const el=$(id);if(!el)return;if(!vals.length){el.innerHTML="";return;}const mn=Math.min(...vals),mx=Math.max(...vals),rg=(mx-mn)||1;const pts=vals.map((v,i)=>(i/(vals.length-1||1)*470+5)+","+(84-(v-mn)/rg*74)).join(" ");el.innerHTML='<polyline points="'+pts+'" fill="none" stroke="'+color+'" stroke-width="3" stroke-linejoin="round"/>';}
+
+let obsMode="real";
+document.querySelectorAll("#obsModes button").forEach(b=>b.onclick=()=>{obsMode=b.dataset.omode;document.querySelectorAll("#obsModes button").forEach(x=>x.classList.toggle("active",x===b));syncSegs();if(botState)renderObservation(botState);});
+function obsRow(a,b,c){return '<div class="round-row"><span>'+a+'</span><span class="ct">'+(b||"")+'</span><span class="amt">'+(c||"")+'</span></div>';}
+function renderObservation(st){
+ const o=st.observation; if(!o)return;
+ const live=obsMode==="real", mode=live?"live":"paper";
+ const c=o.compare;
+ $("obsCompare").innerHTML=[["🔴 Live",c.live],["🧪 Demo",c.paper]].map(([lb,v])=>statCard(lb+" · today",money(v.pnl_today),v.wins+"W/"+v.losses+"L · "+v.fills+" fills · avg "+(v.avg_payout?v.avg_payout.toFixed(3)+"x":"—"),v.pnl_today>=0?"green":"red")).join("");
+ const sv=o.survival, pct=Math.max(0,Math.min(100,sv.demo_balance?sv.buffer/sv.demo_balance*100:0));
+ $("obsSurvival").innerHTML='<div class="lb">'+sv.status+' · '+sv.pairs_on+' pairs ON</div><div class="total '+(sv.buffer>=0?"green":"red")+'">$'+sv.buffer.toFixed(2)+' <small>buffer</small></div><div class="meter"><i style="width:'+pct+'%"></i></div><div class="meta">Demo balance $'+sv.demo_balance.toFixed(2)+' · max Drawdown $'+Number(sv.demo_max_dd).toFixed(2)+' · open risk $'+sv.open_risk.toFixed(2)+'</div>';
+ const a=live?st.analytics_live:st.analytics_paper;
+ if(a){lineGraph("balanceGraph",a.equity.map(x=>x.pnl),"#0ECB81");
+  const peak=a.equity.length?Math.max(...a.equity.map(x=>x.pnl)):0;
+  $("balanceMeta").textContent=(live?"Live":"Demo")+" · Peak "+money(peak)+" · max Drawdown $"+Number(a.max_dd||0).toFixed(2);}
+ renderAnalytics(st,live);
+ const q=o.quality[mode];
+ $("obsPayout").innerHTML=obsRow("Advance",q.advance_fills+" fills",q.advance_avg?q.advance_avg.toFixed(3)+"x":"—")+obsRow("Normal",q.normal_fills+" fills",q.normal_avg?q.normal_avg.toFixed(3)+"x":"—")+obsRow("Step 1 / Step 2","",((q.step1_avg?q.step1_avg.toFixed(3):"—")+"x / "+(q.step2_avg?q.step2_avg.toFixed(3):"—")+"x"));
+ $("obsFill").innerHTML=obsRow("Fill rate",(live?"Live":"Demo"),q.fill_rate==null?"—":q.fill_rate+"%")+obsRow("Filled / unfilled","",q.filled+" / "+q.unfilled);
+ const adv=o.advance;
+ $("obsAdvance").innerHTML=obsRow("Advance decisions","fired "+adv.fired+" · skipped "+adv.skipped,adv.avg_quote?adv.avg_quote.toFixed(3)+"x":"—")+Object.keys(adv.by_pair).map(k=>{const v=adv.by_pair[k];return obsRow(coinImg(k)+(BOT_PAIRS[k]||k),"fired "+v.fired+"/"+v.decisions+" · floor "+v.floor_step1+"x/"+v.floor_step2+"x",v.avg_quote?v.avg_quote.toFixed(3)+"x":"—");}).join("");
+ const ms=o.miss_score;
+ $("obsMiss").innerHTML=obsRow("Payout misses","would-win not scored in ledger",ms.payout_misses)+Object.keys(ms.reasons).map(k=>obsRow(k+" unfilled","",ms.reasons[k])).join("");
+ const rg=o.regime;
+ $("obsRegime").innerHTML='<div class="lb">'+rg.label+'</div><div class="meta">Green runs '+rg.green_runs+' · red runs '+rg.red_runs+' · recent STOP '+rg.recent_stops+"/"+rg.recent_rounds+'</div>';
+ $("obsFeed").innerHTML=o.feed_alerts.length?o.feed_alerts.map(f=>obsRow("⚠️ "+escapeHtml(f.label),escapeHtml(f.source)+(f.stale?" · stale":""),"")).join(""):'<div class="empty"><span class="eic">✅</span>All feeds agree</div>';
+ const pl=o.planner.demo;
+ $("obsPlanner").innerHTML=obsRow("For $"+pl.balance.toFixed(0)+" balance","est. Drawdown $"+pl.est_combined_dd,"")+pl.suggested.map(x=>obsRow(coinImg(x.pair)+escapeHtml(x.label),"est. DD $"+x.est_dd,x.on?"ON":"OFF")).join("");
+}
 function renderAnalytics(st,live){const a=live?st.analytics_live:st.analytics_paper;if(!a)return;lineGraph("payoutGraph",a.payout.map(x=>x.payout),"#F0B90B");$("payoutMeta").textContent=a.payout.length?("Last "+a.payout.length+" fills · avg "+(a.payout.reduce((x,y)=>x+y.payout,0)/a.payout.length).toFixed(3)+"x"):"No fills yet";lineGraph("botDdGraph",a.equity.map(x=>-x.dd),"#F6465D");$("botDdMeta").textContent="Max Drawdown $"+Number(a.max_dd||0).toFixed(2);const bp=live?st.bot_pnl_live:st.bot_pnl_paper;$("winRates").innerHTML=Object.keys(BOT_PAIRS).filter(k=>bp.per_pair[k]&&bp.per_pair[k].rounds).map(k=>{const p=bp.per_pair[k];return '<div class="round-row"><span>'+coinImg(k)+BOT_PAIRS[k]+'</span><span class="ct">'+p.wins+'W/'+p.losses+'L</span><span class="amt">'+(p.win_rate??(p.rounds?Math.round(p.wins/p.rounds*100):0))+'%</span></div>';}).join("")||'<div class="empty"><span class="eic">📊</span>No rounds yet</div>';$("botCalendar").innerHTML=a.calendar.map(d=>'<div style="background:'+(d.pnl>=0?"rgba(14,203,129,.18)":"rgba(246,70,93,.18)")+'">'+d.date.slice(8)+'<b>'+money(d.pnl)+'</b></div>').join("")||'<div class="empty"><span class="eic">📅</span>No PnL yet</div>';}
 addEventListener("scroll",()=>document.body.classList.toggle("scrolled",scrollY>12),{passive:true});
 let _pullY=null;addEventListener("touchstart",e=>{_pullY=scrollY<=0?e.touches[0].clientY:null;},{passive:true});

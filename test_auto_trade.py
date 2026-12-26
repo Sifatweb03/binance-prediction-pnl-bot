@@ -1287,6 +1287,17 @@ class YesterdayTest(unittest.TestCase):
         self.assertEqual(card["label"], "Yesterday")
 
 
+class ObservationTest(unittest.TestCase):
+    def test_observation_items(self):
+        t=make_trader(); o=t.status()["observation"]
+        for k in ("compare","quality","advance","miss_score","survival","regime","feed_alerts","planner"):
+            self.assertIn(k,o)
+        html=open("webapp.html").read()
+        for txt in ("view-observation","Live vs Demo","Survival meter","Capital planner","Observe"):
+            self.assertIn(txt,html)
+        self.assertEqual(html.count('id="payoutGraph"'),1)
+        self.assertEqual(html.count('id="missReport"'),1)
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -4285,6 +4285,131 @@ class AutoTrader:
                 "entry_decisions": list(self.entry_decisions),
             }
 
+    # Known paper Drawdown estimates (2026 backtests @1.91x) for
+    # Capital planner suggestions only — never auto-applied.
+    _PLAN_DD = {"BTC15":31.64,"ETH":48.10,"BTC5M7":25.33,"ETH5M7":20.41,
+                "ETH5":19.70,"BTC1H":71.42,"ETH1H":74.90,"BTC1H6":6.0,
+                "ETH1H6":22.18,"NVDA15N3":49.26,"NVDA15":12.52,
+                "BTC5M4":60.0,"ETH5M4":40.0,"ETH3":45.0}
+    def observation(self):
+        """Observation tab data (2026-12-26): comparison, survival,
+        miss/advance/payout/fill quality, balance curve, regime,
+        capital planner, feed disagreement. Read-only; planner is
+        suggestion only and never changes pairs/stakes."""
+        def fills(mode):
+            out=[]
+            for r in self.rounds:
+                if r.get("mode")!=mode: continue
+                for f in r.get("fills",[]):
+                    if f.get("payout"): out.append((r,f))
+            return out
+        def avg(vals):
+            vals=[v for v in vals if v]
+            return round(sum(vals)/len(vals),4) if vals else None
+        comp={}
+        for mode in ("live","paper"):
+            fl=fills(mode); bp=self.bot_pnl(mode)
+            comp[mode]={"pnl_today":bp["windows"]["today"],
+                        "pnl_all":bp["windows"]["all"],
+                        "rounds":bp["rounds"],"wins":bp["wins"],
+                        "losses":bp["losses"],"fills":len(fl),
+                        "avg_payout":avg([float(f["payout"]) for _,f in fl])}
+        # payout / fill quality from decisions + fills (both modes split)
+        quality={}
+        for mode in ("live","paper"):
+            fl=fills(mode)
+            dec=[d for d in self.entry_decisions if d.get("mode")==mode]
+            filled=sum(1 for d in dec if d.get("fill_result")=="filled")
+            unfilled=sum(1 for d in dec if d.get("fill_result")=="unfilled")
+            adv=[float(f["payout"]) for r,f in fl if r.get("advance") or f.get("advance")]
+            nor=[float(f["payout"]) for r,f in fl if not (r.get("advance") or f.get("advance"))]
+            s1=[float(f["payout"]) for _,f in fl if f.get("step")==1]
+            s2=[float(f["payout"]) for _,f in fl if f.get("step")==2]
+            quality[mode]={
+              "avg_payout":avg([float(f["payout"]) for _,f in fl]),
+              "advance_avg":avg(adv),"advance_fills":len(adv),
+              "normal_avg":avg(nor),"normal_fills":len(nor),
+              "step1_avg":avg(s1),"step2_avg":avg(s2),
+              "filled":filled,"unfilled":unfilled,
+              "fill_rate":round(100*filled/(filled+unfilled),1) if filled+unfilled else None}
+        # advance report
+        adv_dec=[d for d in self.entry_decisions if d.get("kind")=="advance"]
+        advance={"decisions":len(adv_dec),
+                 "fired":sum(1 for d in adv_dec if d.get("decision")=="fired"),
+                 "skipped":sum(1 for d in adv_dec if d.get("decision")!="fired"),
+                 "avg_quote":avg([d.get("next_payout") for d in adv_dec if d.get("next_payout")]),
+                 "by_pair":{}}
+        for pair in PAIRS:
+            rows=[d for d in adv_dec if d.get("pair")==pair]
+            if rows:
+                advance["by_pair"][pair]={
+                  "decisions":len(rows),
+                  "fired":sum(1 for d in rows if d.get("decision")=="fired"),
+                  "avg_quote":avg([d.get("next_payout") for d in rows if d.get("next_payout")]),
+                  "floor_step1":self.pair_settings_for(pair).get("advance_step1_min"),
+                  "floor_step2":self.pair_settings_for(pair).get("advance_step2_min")}
+        # miss score: payout misses + reason buckets (would-win unscored
+        # in ledger, labelled honestly in UI)
+        misses=self.miss_report(50)
+        reasons={}
+        for d in self.entry_decisions:
+            if d.get("fill_result")=="unfilled":
+                r=str(d.get("reason") or "unknown").lower()
+                key=("payout" if "payout" in r else
+                     "liquidity" if "liquid" in r or "-9000" in r else
+                     "balance" if "balance" in r else "other")
+                reasons[key]=reasons.get(key,0)+1
+        miss_score={"payout_misses":len(misses),"reasons":reasons,
+                    "recent":misses[:10]}
+        # survival: demo balance vs observed DD + open risk
+        open_risk=round(sum(self.pair_stakes[r["pair"]][1]+self.pair_stakes[r["pair"]][2]
+                            for r in self._all_active() if r.get("pair") in self.pair_stakes),2)
+        dd_demo=self.analytics("paper")["max_dd"]; dd_live=self.analytics("live")["max_dd"]
+        bal=round(self.paper_balance,2)
+        buffer=round(bal-dd_demo-open_risk,2)
+        survival={"demo_balance":bal,"demo_max_dd":dd_demo,
+                  "live_max_dd":dd_live,"open_risk":open_risk,
+                  "buffer":buffer,
+                  "status":("Safe" if buffer>bal*0.4 else
+                            "Watch" if buffer>0 else "Danger"),
+                  "pairs_on":sum(1 for v in self.pairs_on.values() if v)}
+        # regime: aligned run colours + recent STOP rate
+        colours=[]
+        for mode in ("paper","live"):
+            ctx=self._contexts[mode]
+            for pair,m in ctx["machines"].items():
+                if self.pairs_on.get(pair) and m.run_colour and m.run_count>=2:
+                    colours.append(m.run_colour)
+        green=colours.count("green"); red=colours.count("red")
+        recent=[r for r in self.rounds[-30:] if r.get("fills")]
+        stops=sum(1 for r in recent if r.get("pnl",0)<=-2.99)
+        regime={"label":("Trending" if max(green,red)>=4 and abs(green-red)>=3
+                         else "Sideways" if colours else "Calm"),
+                "green_runs":green,"red_runs":red,
+                "recent_rounds":len(recent),"recent_stops":stops}
+        # feed disagreement: spot-fallback / stale pairs
+        feed_alerts=[{"pair":k,"label":pair_label(k),"source":v,
+                      "stale":bool(self.feed_stale.get(k))}
+                     for k,v in self.feed_source.items()
+                     if v!="binance-past" or self.feed_stale.get(k)]
+        # capital planner: suggestion only, by balance tiers
+        def plan(balance):
+            ranked=sorted(PAIRS,key=lambda k:self._PLAN_DD.get(k,60))
+            chosen=[]; used=0.0
+            for k in ranked:
+                dd=self._PLAN_DD.get(k,60)
+                if used+dd*0.55 <= balance*0.85 and len(chosen)<6:
+                    chosen.append({"pair":k,"label":pair_label(k),
+                                   "est_dd":dd,"on":bool(self.pairs_on.get(k))})
+                    used+=dd*0.55
+            return {"balance":balance,"suggested":chosen,
+                    "est_combined_dd":round(used,2)}
+        planner={"demo":plan(bal),"tiers":[plan(x) for x in (50,100,200)]}
+        return {"compare":comp,"quality":quality,"advance":advance,
+                "miss_score":miss_score,"survival":survival,
+                "regime":regime,"feed_alerts":feed_alerts,
+                "planner":planner}
+
     def status(self, now_ms=None):
         now_ms = now_ms or int(time.time() * 1000)
         with self.lock:
@@ -4339,6 +4464,7 @@ class AutoTrader:
                 "analytics_live": self.analytics("live"),
                 "advance_history": self.advance_history(),
                 "miss_report": self.miss_report(),
+                "observation": self.observation(),
                 "feed_stale": dict(self.feed_stale),
                 "feed_source": dict(self.feed_source),
                 "last_error": self.last_error,
