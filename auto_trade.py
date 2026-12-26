@@ -2104,6 +2104,19 @@ class AutoTrader:
             self.last_error = clean
         self.error_alerter.alert(clean)
 
+    def _entry_error(self, msg, exc, mode=None):
+        # Liquidity (-9000) is a market condition, not a fault:
+        # healthz/decision log only, never an app toast (Demo
+        # toast Dec26 confused Sifat: Live was not even on).
+        # Other entry errors toast with clear Demo/Live label.
+        if is_liquidity_error(exc):
+            self._log_error_healthz(msg)
+        elif mode:
+            label = "Demo" if mode != "live" else "Live"
+            self._set_error(f"{label} {msg}")
+        else:
+            self._set_error(msg)
+
     def _log_error_healthz(self, msg):
         # Log-only variant: recorded in /healthz last_errors for
         # Muse's checks, but last_error (which the app toasts) is
@@ -2681,7 +2694,7 @@ class AutoTrader:
                 certainty = ({"payout": q["payout"], "price": None,
                               "source": "quote"} if q else None)
         except Exception as e:
-            self._set_error(f"advance quote {pair}: {e}")
+            self._entry_error(f"advance quote {pair}: {e}", e)
             self._log_advance(pair, "quote_failed", same_dir,
                               reason=str(e))
             return
@@ -2746,7 +2759,7 @@ class AutoTrader:
                 fill = self._paper_entry(pair, rnd, stake, 0,
                                          advance=True)
         except Exception as e:
-            self._set_error(f"advance entry {pair}: {e}")
+            self._entry_error(f"advance entry {pair}: {e}", e, rnd["mode"])
             self._log_advance(pair, "entry_error", same_dir,
                               certainty=certainty, reason=str(e),
                               next_payout=rnd.get("last_payout"))
@@ -2872,7 +2885,7 @@ class AutoTrader:
                 certainty = ({"payout": q["payout"], "price": None,
                               "source": "quote"} if q else None)
         except Exception as e:
-            self._set_error(f"step2 advance quote {pair}: {e}")
+            self._entry_error(f"step2 advance quote {pair}: {e}", e)
             self._log_advance(pair, "quote_failed", certainty_dir,
                               reason=str(e), step=2)
             return
@@ -2966,7 +2979,7 @@ class AutoTrader:
                 fill = self._paper_entry(pair, entry_rnd, stake, 0,
                                          advance=True)
         except Exception as e:
-            self._set_error(f"step2 advance entry {pair}: {e}")
+            self._entry_error(f"step2 advance entry {pair}: {e}", e, entry_rnd["mode"])
             self._log_advance(pair, "entry_error", certainty_dir,
                               certainty=certainty, reason=str(e),
                               next_payout=entry_rnd.get("last_payout"),
@@ -3193,7 +3206,7 @@ class AutoTrader:
             else:
                 fill = self._paper_entry(pair, rnd, stake, elapsed)
         except Exception as e:
-            self._set_error(f"entry {pair}: {e}")
+            self._entry_error(f"entry {pair}: {e}", e, rnd["mode"])
             rnd["unfilled_reason"] = f"API error: {str(e)[:100]}"
             if guard not in self._decision_skip_logged:
                 self._decision_skip_logged.add(guard)

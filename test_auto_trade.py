@@ -5931,6 +5931,12 @@ class PaperLiquidityResetTest(unittest.TestCase):
         # halved-stake retry armed like live
         self.assertLess(
             t._liquidity_stake_scale[f"{rnd['id']}-s1"], 1.0)
+        # Demo liquidity = market condition: no app toast
+        # (last_error empty), still in healthz last_errors.
+        self.assertEqual(t.last_error, "")
+        self.assertTrue(any(
+            "liquidity" in e["error"]
+            for e in t.health()["last_errors"]))
 
     def test_paper_quote_fill_is_liquidity_checked(self):
         class Q:
