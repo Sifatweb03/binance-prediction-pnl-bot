@@ -4470,6 +4470,7 @@ class FillVerifyTest(unittest.TestCase):
                         notify=msgs2.append,
                         live_client_factory=lambda: client)
         self.assertEqual(t2.mode, "stopped")
+        t2._activate_ctx("live")
         self.assertEqual(t2.active["BTC5M7"]["state"],
                          "awaiting_verify")
         t2.tick(base + 31_000, candles_by_pair={"BTC5M7": []})
@@ -5786,6 +5787,7 @@ class Batch20261222Test(unittest.TestCase):
         t2 = AutoTrader(state_file=t.state_file,
                         notify=lambda x: None)
         self.assertEqual(t2.mode, "stopped")  # never auto LIVE
+        t2._activate_ctx("live")
         self.assertIn("ETH", t2.active)
         self.assertTrue(t2.active["ETH"].get("restored"))
         # Frozen while stopped: settle candle does not book.
@@ -5793,7 +5795,7 @@ class Batch20261222Test(unittest.TestCase):
         self.assertIn("ETH", t2.active)
         self.assertEqual(t2.rounds, [])
         # After Start it settles normally.
-        t2._resume_restored()
+        t2._resume_restored("live")
         t2.mode = "live"
         t2._on_candle("ETH", candle(base, "green"), base + TF)
         self.assertEqual(len(t2.rounds), 1)
@@ -6136,3 +6138,134 @@ class PnlDemoSwitchDailySkip20261225Test(unittest.TestCase):
         finally:
             botmod.positions, botmod.tg = old_pos, old_tg
         self.assertEqual(calls, [])
+
+
+class ParallelLiveDemo20261226Test(unittest.TestCase):
+    """Live/Demo independent toggles: neither auto-starts other."""
+
+    def _client(self):
+        class Client:
+            def __init__(self):
+                self.places = 0
+                self.quotes = 0
+            def quote_for(self, pair, direction, stake, end_ms,
+                          fresh_retry=False):
+                self.quotes += 1
+                return {"payout": 2.00, "quote_id": "q"}
+            def place_market_order(self, q, stake):
+                self.places += 1
+                return {"orderId": "o1", "status": "SUCCESS"}
+            def verify_order_fill(self, pending):
+                return {"state": "filled", "filled_usdt": 1.0,
+                        "status": "FILLED", "detail": ""}
+        return Client()
+
+    def test_toggles_fully_independent(self):
+        t = make_trader()
+        self.addCleanup(t.stop)
+        t.start_paper()
+        self.assertEqual(t.running_modes, {"paper"})
+        self.assertEqual(t.mode, "paper")
+        t.start_live(confirm=True)
+        self.assertEqual(t.running_modes, {"paper", "live"})
+        self.assertEqual(t.mode, "both")
+        t.stop_mode("paper")
+        self.assertEqual(t.running_modes, {"live"})
+        t.start_paper()
+        t.stop_mode("live")
+        self.assertEqual(t.running_modes, {"paper"})
+        t.stop()
+        self.assertEqual(t.running_modes, set())
+        t.start_live(confirm=True)
+        self.assertEqual(t.running_modes, {"live"})  # no auto Demo
+
+    def test_same_signal_both_modes_one_live_order(self):
+        client = self._client()
+        t = make_trader(live_client_factory=lambda: client)
+        self.addCleanup(t.stop)
+        t.set_pairs({"ETH": True})
+        for k in list(t.pairs_on):
+            if k != "ETH":
+                t.pairs_on[k] = False
+        t.paper_balance = 100.0
+        t.start_paper()
+        t.start_live(confirm=True)
+        base = 1_700_000_100_000
+        candles = [candle(base - TF, "red"),
+                   candle(base, "green")]
+        # Sync both contexts, then signal candle.
+        t.tick(base, candles_by_pair={"ETH": candles},
+               current_by_pair={})
+        t.tick(base + TF,
+               candles_by_pair={"ETH": candles + [
+                   candle(base + TF, "green")]},
+               current_by_pair={})
+        t.tick(base + 2 * TF, candles_by_pair={"ETH": []},
+               current_by_pair={})
+        self.assertEqual(client.places, 1)  # live only, never demo
+        live_rnd = t._contexts["live"]["active"]["ETH"]
+        paper_rnd = t._contexts["paper"]["active"]["ETH"]
+        self.assertNotEqual(live_rnd["id"], paper_rnd["id"])
+        self.assertEqual(live_rnd["state"], "awaiting_settle")
+        self.assertEqual(paper_rnd["state"], "awaiting_settle")
+        # Verify live, settle both on red (DOWN wins).
+        t.tick(base + 2 * TF + 5_000,
+               candles_by_pair={"ETH": []}, current_by_pair={})
+        t.tick(base + 3 * TF,
+               candles_by_pair={"ETH": [
+                   candle(base + 2 * TF, "red")]},
+               current_by_pair={})
+        modes = sorted(r["mode"] for r in t.rounds)
+        self.assertEqual(modes, ["live", "paper"])
+        self.assertTrue(all(r["result"] == "WIN"
+                            for r in t.rounds))
+        self.assertAlmostEqual(t.paper_balance, 101.0)
+        self.assertEqual(client.places, 1)
+
+    def test_demo_only_places_no_live_order(self):
+        client = self._client()
+        t = make_trader(live_client_factory=lambda: client)
+        self.addCleanup(t.stop)
+        t.set_pairs({"ETH": True})
+        for k in list(t.pairs_on):
+            if k != "ETH":
+                t.pairs_on[k] = False
+        t.start_paper()
+        base = 1_700_000_100_000
+        candles = [candle(base - TF, "red"),
+                   candle(base, "green")]
+        t.tick(base, candles_by_pair={"ETH": candles},
+               current_by_pair={})
+        t.tick(base + TF,
+               candles_by_pair={"ETH": candles + [
+                   candle(base + TF, "green")]},
+               current_by_pair={})
+        self.assertEqual(client.places, 0)
+        self.assertNotIn("ETH", t._contexts["live"]["active"])
+        self.assertIn("ETH", t._contexts["paper"]["active"])
+
+    def test_both_active_rounds_persist_restart_stopped(self):
+        t = make_trader()
+        base = 1_700_000_100_000
+        for mode in ("live", "paper"):
+            t._contexts[mode]["active"]["ETH"] = {
+                "id": f"{mode}-ETH-{base}", "pair": "ETH",
+                "direction": "UP", "run_colour": "red", "step": 1,
+                "state": "awaiting_settle",
+                "candle_start_ms": base, "mode": mode, "pnl": 0.0,
+                "fills": [{"step": 1, "stake": 1.0,
+                           "payout": 2.0}],
+                "started_ms": base}
+        t.paper_balance = 100.0
+        t._save_state()
+        t2 = AutoTrader(state_file=t.state_file,
+                        notify=lambda x: None)
+        self.assertEqual(t2.mode, "stopped")
+        self.assertEqual(t2.paper_balance, 100.0)
+        for mode in ("live", "paper"):
+            rnd = t2._contexts[mode]["active"]["ETH"]
+            self.assertTrue(rnd["restored"])
+            self.assertEqual(rnd["mode"], mode)
+        st = t2.status()
+        self.assertEqual(st["running_modes"], [])
+        self.assertEqual(len(st["open_trades"]), 2)

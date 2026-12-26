@@ -550,7 +550,12 @@ def handle_message(msg):
                                 "text": "📄 Paper auto trade started.\n"
                                         + auto_status_text()})
     elif text.startswith("/autostop"):
-        AUTO.stop()
+        parts = text.split()[1:]
+        if parts and parts[0] in ("live", "paper", "demo"):
+            AUTO.stop_mode("paper" if parts[0] == "demo"
+                           else parts[0])
+        else:
+            AUTO.stop()
         tg("sendMessage", json={"chat_id": chat_id, "parse_mode": "HTML",
                                 "text": "⏹ Auto trade stopped.\n"
                                         + auto_status_text()})

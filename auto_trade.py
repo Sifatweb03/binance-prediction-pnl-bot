@@ -1100,7 +1100,54 @@ def default_state_file():
 
 
 class AutoTrader:
-    """Engine: paper by default, live double-gated, bot-ledger PnL only."""
+    """Engine: Live and Demo are independent toggles (Sifat
+    2026-12-26). Either runs alone; both run only when he turns
+    both ON separately. Separate machines/active rounds per mode,
+    shared pairs/settings/stakes, one tick thread, Live first."""
+
+    @property
+    def mode(self):
+        running = getattr(self, "running_modes", set())
+        if running == {"live", "paper"}:
+            return "both"
+        if running == {"live"}:
+            return "live"
+        if running == {"paper"}:
+            return "paper"
+        return "stopped"
+
+    @mode.setter
+    def mode(self, value):
+        if value == "stopped":
+            self.running_modes = set()
+        elif value in ("live", "paper"):
+            self.running_modes = {value}
+            if hasattr(self, "_contexts"):
+                self._activate_ctx(value)
+        elif value == "both":
+            self.running_modes = {"live", "paper"}
+        else:
+            raise ValueError(f"Unknown mode {value}")
+
+    def _activate_ctx(self, mode):
+        ctx = self._contexts[mode]
+        self._ctx_mode = mode
+        self.machines = ctx["machines"]
+        self.active = ctx["active"]
+        self._needs_sync = ctx["needs_sync"]
+        self._fed_candles = ctx["fed_candles"]
+        self._advance_certainty = ctx["advance_certainty"]
+        self._step2_advance_certainty = \
+            ctx["step2_advance_certainty"]
+
+    def _ctx_running(self):
+        return self._ctx_mode in self.running_modes
+
+    def _all_active(self):
+        out = []
+        for mode in ("live", "paper"):
+            out.extend(self._contexts[mode]["active"].values())
+        return out
 
     def __init__(self, state_file=None, notify=None, demo=False,
                  feed=None, live_client_factory=None):
@@ -1111,7 +1158,8 @@ class AutoTrader:
         self.feed = feed or BinanceFeed()
         self.live_client_factory = live_client_factory
         self.lock = threading.RLock()
-        self.mode = "stopped"  # stopped | paper | live
+        self.running_modes = set()  # subset of {"live", "paper"}
+        self._ctx_mode = "paper"
         # Baked defaults first (Sifat 2026-12-17 23:53 screenshots);
         # saved state overlays in _load_state, except a one-time
         # defaults-version migration replaces toggles/stakes/advance.
@@ -1125,12 +1173,16 @@ class AutoTrader:
         # Per-pair Advance setting overrides (Sifat 2026-12-22);
         # empty = global defaults exactly as before.
         self.pair_settings = {k: {} for k in PAIRS}
-        self.machines = {k: PairMachine(k) for k in PAIRS}
-        # Pairs whose tracker must sync from feed history before it
-        # may signal (startup, each Start, pair toggled ON). Sync
-        # replays history for run/cooldown state only, no signals.
-        self._needs_sync = set(PAIRS)
-        self.active = {}       # pair -> round dict awaiting entry/settle
+        # Per-mode contexts: machines/active/sync/caches never
+        # shared between Live and Demo, so neither can block,
+        # duplicate or settle the other's round.
+        self._contexts = {
+            mode: {"machines": {k: PairMachine(k) for k in PAIRS},
+                   "active": {}, "needs_sync": set(PAIRS),
+                   "fed_candles": {}, "advance_certainty": {},
+                   "step2_advance_certainty": {}}
+            for mode in ("live", "paper")}
+        self._activate_ctx("paper")
         self.entered = set()   # duplicate-entry guard keys
         self.finished_rounds = set()  # round ids already in ledger
         self.notified = set()  # entry/result notification dedupe keys
@@ -1155,7 +1207,6 @@ class AutoTrader:
         # Past Markets correction tracking: colours already fed to
         # each machine, so a late authoritative colour can re-sync
         # run counting without duplicate signals.
-        self._fed_candles = {}
         # Sanitized structured candidate fields from the last
         # market no-match, for /healthz diagnosis.
         self.last_market_debug = None
@@ -1166,10 +1217,8 @@ class AutoTrader:
         # Advance retry: certainty result cached per current candle
         # so tick retries (every ~5s until candle start) re-try the
         # next-candle market search without re-quoting certainty.
-        self._advance_certainty = {}
         # Same cache for step-2 advance certainty (certain step-1
         # loss), keyed pair -> (candle_end_ms, round_id, certainty).
-        self._step2_advance_certainty = {}
         self._client_cache = None
         # User settings (persisted): daily midnight report ON by
         # default; paper trade notifications OFF (spam), live trade
@@ -1325,6 +1374,7 @@ class AutoTrader:
         # order) and tick verification resumes checking Binance
         # even while stopped, so real money is never lost track
         # of across a deploy.
+        self._activate_ctx("live")
         for guard, rec in self.pending_verify.items():
             pair = rec["pair"]
             rnd = self._restore_pending_round(rec, guard)
@@ -1338,10 +1388,15 @@ class AutoTrader:
         # stay frozen until Sifat presses Start (mode stays
         # stopped; never auto-resume LIVE), then settlement /
         # step 2 / entry resume from the saved state.
-        for pair, rnd in (getattr(self, "_saved_active_rounds", {})
-                          or {}).items():
-            if pair not in PAIRS or pair in self.active:
+        for key, rnd in (getattr(self, "_saved_active_rounds", {})
+                         or {}).items():
+            pair = key.split(":", 1)[-1]
+            if pair not in PAIRS or not isinstance(rnd, dict):
                 continue
+            ctx = self._contexts.get(rnd.get("mode"))
+            if ctx is None or pair in ctx["active"]:
+                continue
+            self._activate_ctx(rnd["mode"])
             if not isinstance(rnd, dict):
                 continue
             if rnd.get("state") not in ("awaiting_entry",
@@ -1359,9 +1414,10 @@ class AutoTrader:
             m.in_round = True
             m.cooldown_colour = rnd.get("run_colour")
             self._needs_sync.discard(pair)
-        # Never resume trading after restart. Paper/live both start
-        # stopped; Sifat presses Start again. (Safety, deliberate.)
-        self.mode = "stopped"
+        # Never resume trading after restart. Live and Demo both
+        # start stopped; Sifat turns each ON again himself.
+        self.running_modes = set()
+        self._activate_ctx("paper")
 
     @staticmethod
     def _is_step2_advance_rec(rec):
@@ -1549,7 +1605,7 @@ class AutoTrader:
             with open(tmp, "w") as f:
                 json.dump({"defaults_version": DEFAULTS_VERSION,
                            "paper_balance": self.paper_balance,
-                           "rounds": self.rounds[-500:],
+                           "rounds": self.rounds[-1000:],
                            "entered": sorted(self.entered)[-2000:],
                            "finished_rounds":
                                sorted(self.finished_rounds)[-2000:],
@@ -1568,8 +1624,11 @@ class AutoTrader:
                                self.daily_pinned_message_id,
                            "pending_verify": self.pending_verify,
                            "active_rounds": {
-                               k: json.loads(json.dumps(v))
-                               for k, v in self.active.items()
+                               f"{mode}:{k}":
+                                   json.loads(json.dumps(v))
+                               for mode in ("live", "paper")
+                               for k, v in self._contexts[mode][
+                                   "active"].items()
                                if v.get("state") in (
                                    "awaiting_entry",
                                    "awaiting_settle",
@@ -1656,41 +1715,62 @@ class AutoTrader:
             if pair not in self.active:
                 self._needs_sync.add(pair)
 
-    def _resume_restored(self):
-        for rnd in self.active.values():
+    def _resume_restored(self, mode):
+        for rnd in self._contexts[mode]["active"].values():
             rnd.pop("restored", None)
 
     def start_paper(self):
+        """Turn Demo ON only. Live state is untouched."""
         with self.lock:
-            self._resume_restored()
+            self._activate_ctx("paper")
+            self._resume_restored("paper")
             self._request_sync()
-            self.mode = "paper"
-            self.live_errors = 0
+            self.running_modes.add("paper")
             self._ensure_thread()
             return self.status()
 
     def start_live(self, confirm=False):
+        """Turn Live ON only. Demo state is untouched."""
         with self.lock:
             if self.demo:
                 raise RuntimeError("Live is not available in demo mode.")
             if not confirm:
                 raise RuntimeError("Live needs explicit confirmation.")
-            self._resume_restored()
+            self._activate_ctx("live")
+            self._resume_restored("live")
             self._request_sync()
-            self.mode = "live"
+            was_live = "live" in self.running_modes
+            self.running_modes.add("live")
             self.live_errors = 0
             self._ensure_thread()
-            self._notify_safe("🔴 Auto Trade LIVE started "
-                        "(per-pair stakes). /autostop to stop.")
+            if not was_live:
+                self._notify_safe("🔴 Auto Trade LIVE started "
+                            "(per-pair stakes). /autostop to stop.")
+            return self.status()
+
+    def stop_mode(self, mode, reason=""):
+        """Turn one mode OFF only; the other keeps running."""
+        with self.lock:
+            if mode not in ("live", "paper"):
+                raise ValueError(f"Unknown mode {mode}.")
+            was = mode in self.running_modes
+            self.running_modes.discard(mode)
+            for rnd in self._contexts[mode]["active"].values():
+                if rnd["state"] == "awaiting_entry":
+                    rnd["state"] = "cancelled"
+            self._save_state()
+            if was:
+                label = "LIVE" if mode == "live" else "Demo"
+                self._notify_safe(
+                    f"⏹ Auto Trade {label} stopped. {reason}".strip())
             return self.status()
 
     def stop(self, reason=""):
+        """Stop both modes (kill switch)."""
         with self.lock:
             was = self.mode
-            self.mode = "stopped"
-            # Kill switch: cancel pending entries immediately. Filled
-            # steps still settle in bookkeeping; no step2 entry after stop.
-            for rnd in self.active.values():
+            self.running_modes = set()
+            for rnd in self._all_active():
                 if rnd["state"] == "awaiting_entry":
                     rnd["state"] = "cancelled"
             self._save_state()
@@ -1708,6 +1788,7 @@ class AutoTrader:
             paper_ids = {r.get("id") for r in self.rounds
                          if r.get("mode") == "paper"}
             cleared_pairs = []
+            self._activate_ctx("paper")
             for pair, rnd in list(self.active.items()):
                 if rnd.get("mode") == "paper":
                     paper_ids.add(rnd.get("id"))
@@ -1753,7 +1834,9 @@ class AutoTrader:
             for k, v in (pairs_on or {}).items():
                 if k in self.pairs_on:
                     if bool(v) and not self.pairs_on[k]:
-                        self._request_sync([k])  # ON: sync, no stale fire
+                        for ctx in self._contexts.values():
+                            if k not in ctx["active"]:
+                                ctx["needs_sync"].add(k)
                     self.pairs_on[k] = bool(v)
             self._save_state()
             return self.status()
@@ -1980,7 +2063,8 @@ class AutoTrader:
             return 1.0
         awaiting = any(
             r.get("state") == "awaiting_entry"
-            for r in getattr(self, "active", {}).values())
+            for r in self._all_active()) \
+            if hasattr(self, "_contexts") else False
         to_boundary = 300 - into
         # Sifat 2026-12-20 21:03: step-2 advance tries from
         # ~20s before candle end and retries on failure instead
@@ -2100,13 +2184,16 @@ class AutoTrader:
         for pair, cfg in PAIRS.items():
             if not self.pairs_on.get(pair):
                 continue
-            rnd = self.active.get(pair)
-            m = self.machines[pair]
-            if (rnd and rnd["state"] == "awaiting_settle") or (
-                    not rnd and not m.in_round
-                    and m.cooldown_colour is None
-                    and m.run_count == cfg["n"] - 1):
-                current_keys.add((cfg["symbol"], cfg["tf_sec"]))
+            for mode in self.running_modes:
+                ctx = self._contexts[mode]
+                rnd = ctx["active"].get(pair)
+                m = ctx["machines"][pair]
+                if (rnd and rnd["state"] == "awaiting_settle") or (
+                        not rnd and not m.in_round
+                        and m.cooldown_colour is None
+                        and m.run_count == cfg["n"] - 1):
+                    current_keys.add((cfg["symbol"], cfg["tf_sec"]))
+                    break
         jobs = ([("closed", k) for k in keys]
                 + [("current", k) for k in current_keys])
         if len(jobs) < 2:
@@ -2128,87 +2215,106 @@ class AutoTrader:
                     current_by_pair=None):
         with self.lock:
             self.last_tick_at = now_ms / 1000.0
-            # Fill verification runs in every mode (even stopped /
-            # after restart): a placed order may hold real money.
             if self.pending_verify:
+                self._activate_ctx("live")
                 self._process_pending_verify(now_ms)
             self._retry_pending_notifications(now_ms)
             if candles_by_pair is None:
                 self._prefetch_feeds()
             self._past_tick_cache = {}
-            for pair, cfg in self._pair_order(now_ms):
-                if candles_by_pair is None and not self.demo \
-                        and not self.pairs_on.get(pair):
-                    continue  # OFF pairs: no feed/past/API work
+            # Fetch candles/current ONCE, then run each ON mode
+            # in its own context on identical inputs. Live first
+            # (real money), Demo second. A mode that is OFF is
+            # never processed for signals/entries.
+            fetched_candles = {}
+            fetched_current = {}
+            active_pairs = {r["pair"] for r in self._all_active()}
+            for pair, cfg in PAIRS.items():
                 if candles_by_pair is not None:
-                    candles = candles_by_pair.get(pair, [])
+                    fetched_candles[pair] = \
+                        candles_by_pair.get(pair, [])
                 elif self.demo:
-                    candles = []
+                    fetched_candles[pair] = []
+                elif not self.pairs_on.get(pair) \
+                        and pair not in active_pairs:
+                    fetched_candles[pair] = []
                 else:
                     try:
-                        candles = self._candles_for(pair, cfg, now_ms)
+                        fetched_candles[pair] = \
+                            self._candles_for(pair, cfg, now_ms)
                         self._clear_feed_error(pair)
                     except Exception as e:
                         self._set_error(f"feed {pair}: {e}")
-                        continue
+                        fetched_candles[pair] = []
+                candles = fetched_candles[pair]
                 stale = self._feed_is_stale(pair, candles, now_ms) \
                     if candles else False
                 if stale and not self.feed_stale.get(pair):
                     self._log_error_healthz(
                         f"stale feed {pair}: new entries blocked")
                 self.feed_stale[pair] = stale
-                if not pair_market_open(pair, now_ms) \
-                        and pair not in self.active:
-                    # NVDA outside US hours: no new signals or
-                    # advance. Tracker still syncs from history
-                    # (signals consumed, never fired) so the run
-                    # counter stays truthful; the pair toggle is
-                    # NOT flipped. An already-open round skips
-                    # this gate entirely: settlement and step 2
-                    # proceed normally so money tracking is kept.
-                    if candles:
-                        self._sync_pair(pair, candles)
-                        self._needs_sync.discard(pair)
-                        fed = self._fed_candles.setdefault(pair, {})
-                        for candle in candles:
-                            fed[candle["start_ms"]] = candle["colour"]
-                    continue
-                if pair in self._needs_sync and candles \
-                        and pair not in self.active:
+                if current_by_pair is not None:
+                    fetched_current[pair] = \
+                        current_by_pair.get(pair)
+                elif self.demo or candles_by_pair is not None:
+                    fetched_current[pair] = None
+                else:
+                    fetched_current[pair] = \
+                        self._fetch_current(pair, cfg)
+                if fetched_current[pair]:
+                    self._current_candles[pair] = \
+                        dict(fetched_current[pair])
+            modes = [m for m in ("live", "paper")
+                     if m in self.running_modes]
+            if not modes:
+                # Settlement bookkeeping for filled rounds of an
+                # OFF mode; no new signals/entries (ctx not
+                # running). Restored rounds stay frozen.
+                modes = [m for m in ("live", "paper")
+                         if self._contexts[m]["active"]]
+            if not modes:
+                modes = ["paper"]  # sync/health only, no signals
+            for mode in modes:
+                self._activate_ctx(mode)
+                self._process_pairs(now_ms, fetched_candles,
+                                    fetched_current)
+
+    def _process_pairs(self, now_ms, candles_by_pair,
+                       current_by_pair):
+        for pair, cfg in self._pair_order(now_ms):
+            if not self.pairs_on.get(pair) \
+                    and pair not in self.active:
+                continue
+            candles = candles_by_pair.get(pair, [])
+            if not pair_market_open(pair, now_ms) \
+                    and pair not in self.active:
+                if candles:
                     self._sync_pair(pair, candles)
                     self._needs_sync.discard(pair)
-                elif candles and self._past_correction(
-                        pair, candles):
-                    # Late authoritative colour changed a candle
-                    # already fed from spot: re-sync run counting
-                    # from corrected history (no duplicate: a
-                    # signal is created only if the corrected
-                    # latest candle newly completes the run and
-                    # its entry window is still open).
-                    self._resync_after_correction(
-                        pair, candles, now_ms)
-                else:
-                    for candle in candles:
-                        self._on_candle(pair, candle, now_ms)
-                if candles:
                     fed = self._fed_candles.setdefault(pair, {})
                     for candle in candles:
                         fed[candle["start_ms"]] = candle["colour"]
-                    for start in sorted(fed)[:-24]:
-                        fed.pop(start, None)
-                if current_by_pair is not None:
-                    current = current_by_pair.get(pair)
-                elif self.demo or candles_by_pair is not None:
-                    current = None
-                else:
-                    current = self._fetch_current(pair, cfg)
-                if current:
-                    # Open-trade live view: winning/losing is read
-                    # from this candle vs the entry direction.
-                    self._current_candles[pair] = dict(current)
-                self._try_advance(pair, now_ms, current)
-                self._try_step2_advance(pair, now_ms, current)
-                self._try_entry(pair, now_ms)
+                continue
+            if pair in self._needs_sync and candles \
+                    and pair not in self.active:
+                self._sync_pair(pair, candles)
+                self._needs_sync.discard(pair)
+            elif candles and self._past_correction(pair, candles):
+                self._resync_after_correction(
+                    pair, candles, now_ms)
+            else:
+                for candle in candles:
+                    self._on_candle(pair, candle, now_ms)
+            if candles:
+                fed = self._fed_candles.setdefault(pair, {})
+                for candle in candles:
+                    fed[candle["start_ms"]] = candle["colour"]
+                for start in sorted(fed)[:-24]:
+                    fed.pop(start, None)
+            current = current_by_pair.get(pair)
+            self._try_advance(pair, now_ms, current)
+            self._try_step2_advance(pair, now_ms, current)
+            self._try_entry(pair, now_ms)
 
     def _feed_is_stale(self, pair, candles, now_ms):
         """True when the latest closed candle is missing too long.
@@ -2285,7 +2391,7 @@ class AutoTrader:
         placed; its settlement candle still uses the corrected
         colour if it arrives before settlement).
         """
-        if pair in self.active or self.mode == "stopped" \
+        if pair in self.active or not self._ctx_running() \
                 or not self.pairs_on.get(pair):
             return False
         fed = self._fed_candles.get(pair) or {}
@@ -2335,7 +2441,7 @@ class AutoTrader:
                         f"need {need}"))
             return
         entry_start = candle["start_ms"] + cfg["tf_sec"] * 1000
-        rnd_id = f"{pair}-{entry_start}"
+        rnd_id = f"{self._ctx_mode}-{pair}-{entry_start}"
         if entry_start + cfg["retry_sec"] * 1000 < now_ms \
                 or f"{rnd_id}-s1" in self.entered \
                 or rnd_id in self.finished_rounds:
@@ -2348,7 +2454,7 @@ class AutoTrader:
             "run_colour": ev["run_colour"], "step": 1,
             "state": "awaiting_entry",
             "candle_start_ms": entry_start,
-            "mode": self.mode, "pnl": 0.0, "fills": [],
+            "mode": self._ctx_mode, "pnl": 0.0, "fills": [],
             "started_ms": now_ms,
         }
         self._save_state()
@@ -2368,32 +2474,31 @@ class AutoTrader:
                                        None)}
 
     def _fetch_current(self, pair, cfg):
-        """Current candle, only when it can be used (saves feed
-        calls): an advance candidate, or an open filled round for
-        the live winning/losing view. advance_signal re-checks
-        everything before any order."""
-        if self.mode == "stopped" or not self.pairs_on[pair]:
+        """Current candle only when a running mode can use it."""
+        if not self.running_modes or not self.pairs_on[pair]:
             return None
-        rnd = self.active.get(pair)
-        if rnd and rnd["state"] == "awaiting_settle":
-            try:
-                return self.feed.current_candle(
-                    cfg["symbol"], cfg["tf_sec"])
-            except Exception as e:
-                self._set_error(f"feed current {pair}: {e}")
-                return None
-        if not self.advance_enabled_for(pair):
-            return None
-        if not pair_market_open(
-                pair, int(time.time() * 1000)):
-            return None
-        m = self.machines[pair]
-        if pair in self.active or m.in_round \
-                or m.cooldown_colour is not None \
-                or m.run_count != cfg["n"] - 1:
+        needed = False
+        for mode in self.running_modes:
+            ctx = self._contexts[mode]
+            rnd = ctx["active"].get(pair)
+            if rnd and rnd["state"] == "awaiting_settle":
+                needed = True
+                break
+            if not self.advance_enabled_for(pair):
+                continue
+            if not pair_market_open(pair, int(time.time() * 1000)):
+                continue
+            m = ctx["machines"][pair]
+            if pair not in ctx["active"] and not m.in_round \
+                    and m.cooldown_colour is None \
+                    and m.run_count == cfg["n"] - 1:
+                needed = True
+                break
+        if not needed:
             return None
         try:
-            return self.feed.current_candle(cfg["symbol"], cfg["tf_sec"])
+            return self.feed.current_candle(
+                cfg["symbol"], cfg["tf_sec"])
         except Exception as e:
             self._set_error(f"feed current {pair}: {e}")
             return None
@@ -2425,13 +2530,13 @@ class AutoTrader:
         """
         now = time.time()
         if throttle:
-            key = (pair, kind, decision)
+            key = (self._ctx_mode, pair, kind, decision)
             if now - self._decision_throttle.get(key, 0) < 55:
                 return None
             self._decision_throttle[key] = now
         m = self.machines.get(pair)
         entry = {
-            "pair": pair,
+            "pair": pair, "mode": self._ctx_mode,
             "at": datetime.fromtimestamp(now, DHAKA).isoformat(),
             "kind": kind, "step": step, "direction": direction,
             "decision": decision, "reason": str(reason)[:320],
@@ -2468,7 +2573,7 @@ class AutoTrader:
         in entry_decisions is its opposite in both cases.
         """
         entry = {
-            "pair": pair, "step": step,
+            "pair": pair, "mode": self._ctx_mode, "step": step,
             "at": datetime.fromtimestamp(
                 time.time(), DHAKA).isoformat(),
             "same_direction": same_dir,
@@ -2515,7 +2620,7 @@ class AutoTrader:
         the signal candle's close cannot fire the normal trigger.
         """
         cfg = PAIRS[pair]
-        if self.mode == "stopped" or not self.pairs_on[pair]:
+        if not self._ctx_running() or not self.pairs_on[pair]:
             return
         if self.feed_stale.get(pair):
             return  # stale feed: no advance entry
@@ -2534,7 +2639,7 @@ class AutoTrader:
             pair, self.machines[pair],
             self.machines[pair].run_colour, include_current=True)
         if blocked:
-            guard = f"weak-{pair}-{current['start_ms']}"
+            guard = f"weak-{self._ctx_mode}-{pair}-{current['start_ms']}"
             if guard not in self._decision_skip_logged:
                 self._decision_skip_logged.add(guard)
                 self._log_advance(
@@ -2616,11 +2721,11 @@ class AutoTrader:
         next tick (~5s) until the candle starts."""
         same_payout = certainty["payout"]
         entry_start = current["start_ms"] + cfg["tf_sec"] * 1000
-        rnd = {"id": f"{pair}-{entry_start}", "pair": pair,
+        rnd = {"id": f"{self._ctx_mode}-{pair}-{entry_start}", "pair": pair,
                "direction": direction,
                "run_colour": self.machines[pair].run_colour,
                "step": 1, "state": "awaiting_entry",
-               "candle_start_ms": entry_start, "mode": self.mode,
+               "candle_start_ms": entry_start, "mode": self._ctx_mode,
                "pnl": 0.0, "fills": [], "started_ms": now_ms,
                "advance": True, "advance_flip": False,
                "advance_same_payout": same_payout}
@@ -2650,7 +2755,7 @@ class AutoTrader:
             elif rnd["mode"] == "live":
                 self.live_errors += 1
                 if self.live_errors >= 3:
-                    self.stop("Auto-stopped after 3 live API errors.")
+                    self.stop_mode("live", "Auto-stopped after 3 live API errors.")
             return
         if fill is None:
             # Exact reason + payout: _live_entry/_paper_entry set
@@ -2712,7 +2817,7 @@ class AutoTrader:
         honestly in _settle_step.
         """
         cfg = PAIRS[pair]
-        if self.mode == "stopped" or not self.pairs_on[pair]:
+        if not self._ctx_running() or not self.pairs_on[pair]:
             return
         if not pair_market_open(pair, now_ms):
             return  # NVDA outside US hours: no advance
@@ -2871,7 +2976,7 @@ class AutoTrader:
             elif entry_rnd["mode"] == "live":
                 self.live_errors += 1
                 if self.live_errors >= 3:
-                    self.stop("Auto-stopped after 3 live API errors.")
+                    self.stop_mode("live", "Auto-stopped after 3 live API errors.")
             return
         if fill is None:
             self._log_advance(
@@ -2907,7 +3012,7 @@ class AutoTrader:
 
     def _on_candle(self, pair, candle, now_ms):
         rnd = self.active.get(pair)
-        if rnd and rnd.get("restored") and self.mode == "stopped":
+        if rnd and rnd.get("restored") and not self._ctx_running():
             return  # restored round waits for Start (never auto)
         if rnd and rnd["state"] == "awaiting_verify":
             # Placed order not yet verified: pending-verify
@@ -2987,7 +3092,7 @@ class AutoTrader:
             return
         if self.feed_stale.get(pair) and not rnd:
             return  # stale feed: no new signal from old candles
-        if not self.pairs_on[pair] or self.mode == "stopped":
+        if not self.pairs_on[pair] or not self._ctx_running():
             # While stopped/OFF never signal; force a history sync
             # before this pair may signal again (Start / toggle ON).
             self._request_sync([pair])
@@ -3022,12 +3127,12 @@ class AutoTrader:
                     self.machines[pair].round_finished(ev["run_colour"])
                     continue
                 self.active[pair] = {
-                    "id": f"{pair}-{entry_start}",
+                    "id": f"{self._ctx_mode}-{pair}-{entry_start}",
                     "pair": pair, "direction": ev["direction"],
                     "run_colour": ev["run_colour"], "step": 1,
                     "state": "awaiting_entry",
                     "candle_start_ms": entry_start,
-                    "mode": self.mode, "pnl": 0.0, "fills": [],
+                    "mode": self._ctx_mode, "pnl": 0.0, "fills": [],
                     "started_ms": now_ms,
                 }
                 self._save_state()
@@ -3036,7 +3141,7 @@ class AutoTrader:
         rnd = self.active.get(pair)
         if not rnd or rnd["state"] != "awaiting_entry":
             return
-        if self.mode == "stopped" or rnd["mode"] != self.mode:
+        if not self._ctx_running() or rnd["mode"] != self._ctx_mode:
             return
         if rnd.get("restored"):
             return
@@ -3108,7 +3213,7 @@ class AutoTrader:
                 self._entry_liquidity_retry[guard] = False
                 self.live_errors += 1
                 if self.live_errors >= 3:
-                    self.stop("Auto-stopped after 3 live API errors.")
+                    self.stop_mode("live", "Auto-stopped after 3 live API errors.")
             return
         if fill is None:
             # First skip per step only: retries every 2s must
@@ -3698,7 +3803,7 @@ class AutoTrader:
                                    last_colour=candle["colour"],
                                    result="WIN")
                 return
-            if self.mode == "stopped":
+            if rnd["mode"] not in self.running_modes:
                 self._finish_round(pair, rnd, filled=True,
                                    last_colour=candle["colour"],
                                    result="STOPPED")
@@ -3920,6 +4025,7 @@ class AutoTrader:
                 "uptime_sec": int(now - self.started_at),
                 "started_at": iso(self.started_at),
                 "mode": self.mode,
+                "running_modes": sorted(self.running_modes),
                 "pairs_on": sorted(k for k, v in self.pairs_on.items()
                                    if v),
                 "last_tick_at": iso(self.last_tick_at),
@@ -3945,9 +4051,9 @@ class AutoTrader:
                 "ledger_corrections": len(self.ledger_corrections),
                 "active_rounds": [
                     {"pair": r.get("pair"), "step": r.get("step"),
-                     "state": r.get("state"),
+                     "state": r.get("state"), "mode": r.get("mode"),
                      "restored": bool(r.get("restored"))}
-                    for r in self.active.values()],
+                    for r in self._all_active()],
                 "pending_notifications":
                     len(self.pending_notifications),
                 "feed_stale": dict(self.feed_stale),
@@ -3958,14 +4064,16 @@ class AutoTrader:
                     or self.state_file.startswith("/data/"),
             }
 
-    def _run_state(self, pair, now_ms):
+    def _run_state(self, pair, now_ms, mode=None):
         """Live run counter for one pair (Bot tab card).
 
         Honest states only: OFF pairs and stopped/syncing pairs
         never show a stale count as if it were live.
         """
         cfg = PAIRS[pair]
-        m = self.machines[pair]
+        mode = mode or self._ctx_mode
+        ctx = self._contexts[mode]
+        m = ctx["machines"][pair]
         base = {"run_colour": m.run_colour,
                 "run_count": m.run_count, "n": cfg["n"],
                 "cooldown": m.cooldown_colour is not None,
@@ -3973,15 +4081,15 @@ class AutoTrader:
         if not self.pairs_on.get(pair):
             return {**base, "state": "off", "label": "Off"}
         if not pair_market_open(pair, now_ms) \
-                and pair not in self.active:
+                and pair not in ctx["active"]:
             return {**base, "state": "market_closed",
                     "label": "Market closed"}
-        if self.mode == "stopped":
+        if mode not in self.running_modes:
             return {**base, "state": "stopped", "label": "Stopped"}
-        if pair in self._needs_sync:
+        if pair in ctx["needs_sync"]:
             return {**base, "state": "syncing", "label": "Syncing"}
         colour = m.run_colour
-        if pair in self.active or m.in_round:
+        if pair in ctx["active"] or m.in_round:
             label = (f"{m.run_count} {colour} · in trade"
                      if colour else "In trade")
             return {**base, "state": "in_trade", "label": label}
@@ -4009,7 +4117,8 @@ class AutoTrader:
         never mixed into one total.
         """
         out = []
-        for pair, rnd in self.active.items():
+        for rnd in self._all_active():
+            pair = rnd["pair"]
             if rnd["state"] not in ("awaiting_settle",
                                     "awaiting_entry",
                                     "awaiting_verify"):
@@ -4181,9 +4290,11 @@ class AutoTrader:
         with self.lock:
             return {
                 "mode": self.mode,
+                "running_modes": sorted(self.running_modes),
                 "status_label": {"stopped": "Stopped",
                                  "paper": "Demo Running",
-                                 "live": "Live Running"}[self.mode],
+                                 "live": "Live Running",
+                                 "both": "Live + Demo Running"}[self.mode],
                 "live_available": self.live_available(),
                 "pairs_on": dict(self.pairs_on),
                 "pair_stakes": {
@@ -4213,9 +4324,15 @@ class AutoTrader:
                             "mode": r["mode"],
                             "advance": bool(r.get("advance")
                                             or r.get("step2_advance"))}
-                           for r in self.active.values()],
-                "run_state": {k: self._run_state(k, now_ms)
-                              for k in PAIRS},
+                           for r in self._all_active()],
+                "run_state": {k: self._run_state(
+                    k, now_ms,
+                    "live" if "live" in self.running_modes
+                    else "paper") for k in PAIRS},
+                "run_state_live": {k: self._run_state(
+                    k, now_ms, "live") for k in PAIRS},
+                "run_state_paper": {k: self._run_state(
+                    k, now_ms, "paper") for k in PAIRS},
                 "open_trades": self._open_trades(now_ms),
                 "recent_rounds": list(reversed(self.rounds[-10:])),
                 "analytics_paper": self.analytics("paper"),

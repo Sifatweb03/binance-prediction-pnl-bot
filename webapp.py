@@ -676,7 +676,11 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
                     else:
                         status = auto.start_paper()
                 elif url.path == "/api/auto/stop":
-                    status = auto.stop()
+                    stop_mode = body.get("mode")
+                    if stop_mode in ("live", "paper"):
+                        status = auto.stop_mode(stop_mode)
+                    else:
+                        status = auto.stop()
                 elif url.path == "/api/auto/paper-balance":
                     status = auto.set_paper_balance(
                         body.get("amount"))

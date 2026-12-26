@@ -158,7 +158,7 @@ border-radius:999px;font-weight:800;font-size:14px}
 @keyframes pulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.55);opacity:.45}}
 .status-pill.stopped{background:rgba(146,154,165,.18);color:var(--gray)}
 .status-pill.paper{background:rgba(240,185,11,.16);color:var(--gold)}
-.status-pill.live{background:rgba(246,70,93,.16);color:var(--red)}
+.status-pill.live,.status-pill.both{background:rgba(246,70,93,.16);color:var(--red)}
 .bot-btns{display:flex;gap:9px;margin:16px 0 4px}
 .bot-btns button{flex:1;border:0;border-radius:16px;padding:17px 6px;font-size:15.5px;
 font-weight:800;cursor:pointer;transition:transform .16s var(--spring),opacity .25s}
@@ -511,7 +511,7 @@ body.light .pair-card:not(.off){box-shadow:0 4px 14px rgba(0,0,0,.1)}
 <div class="grid" id="botGrid"><div class="stat skl"></div><div class="stat skl"></div></div>
 <div class="bot-btns">
 <button class="btn-paper" id="btnPaper">▶ Start Demo</button>
-<button class="btn-stop" id="btnStop">⏹ Stop</button>
+<button class="btn-stop" id="btnStop">⏹ Stop Both</button>
 <button class="btn-live" id="btnLive">🔴 Live</button>
 </div>
 <button class="ghost-btn" id="btnPaperReset" data-sound="none">🗑 Reset Demo</button>
@@ -1419,8 +1419,13 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
       ["7 days", bp.windows["7d"]], ["30 days", bp.windows["30d"]],
       ["All time", bp.windows.all]].map(([lb, v]) =>
     statCard("Bot PnL · " + lb, money(v), "", v >= 0 ? "green" : "red")).join("");
-  $("btnLive").textContent = st.live_available ? "🔴 Live" : "🔒 Live";
-  const open = st.open_trades || [];
+  const running = st.running_modes || [];
+  $("btnPaper").textContent = running.includes("paper")
+    ? "⏹ Stop Demo" : "▶ Start Demo";
+  $("btnLive").textContent = !st.live_available ? "🔒 Live"
+    : running.includes("live") ? "⏹ Stop Live" : "🔴 Live";
+  const open = (st.open_trades || []).filter(
+    r => live ? r.mode === "live" : r.mode !== "live");
   $("openTrades").innerHTML = open.length ? open.map(r => {
     const dir = r.direction === "UP" ? "Up" : "Down";
     const state = r.display_label
@@ -1461,7 +1466,8 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
         || {step1: 1, step2: 2, max_loss: 3};
       const card = document.createElement("div");
       card.className = "pair-card" + (on ? "" : " off");
-      const run = (st.run_state && st.run_state[k]) || null;
+      const runMap = live ? st.run_state_live : st.run_state_paper;
+      const run = ((runMap || st.run_state) || {})[k] || null;
       const runHtml = run
         ? '<div class="run-line"><span class="'
           + (run.run_colour === "red" ? "red"
@@ -1563,16 +1569,29 @@ async function botAction(path, body, okMsg, soundName) {
     if (okMsg) toast(okMsg, "ok");
   } catch (e) { toast(e.message, "error"); }
 }
-$("btnPaper").onclick = () =>
-  botAction("/api/auto/start", {mode: "paper"},
-    "Demo auto trade started 🧪", "botStart");
+$("btnPaper").onclick = () => {
+  const running = (botState && botState.running_modes) || [];
+  if (running.includes("paper")) {
+    botAction("/api/auto/stop", {mode: "paper"},
+      "Demo stopped ⏹ Live unchanged", "botStop");
+  } else {
+    botAction("/api/auto/start", {mode: "paper"},
+      "Demo started 🧪 Live unchanged", "botStart");
+  }
+};
 $("btnStop").onclick = () =>
-  botAction("/api/auto/stop", {}, "Auto trade stopped ⏹", "botStop");
+  botAction("/api/auto/stop", {}, "Live + Demo stopped ⏹", "botStop");
 $("btnLive").onclick = () => { haptic("heavy");
+  const running = (botState && botState.running_modes) || [];
+  if (running.includes("live")) {
+    botAction("/api/auto/stop", {mode: "live"},
+      "Live stopped ⏹ Demo unchanged", "botStop");
+    return;
+  }
   const msg = "Start LIVE auto trade? Real money. Per-pair stakes "
     + "as set in the Bot tab (default $1/$2).";
   const go = () => botAction("/api/auto/start",
-    {mode: "live", confirm: true}, "LIVE auto trade started 🔴",
+    {mode: "live", confirm: true}, "LIVE started 🔴 Demo unchanged",
     "liveAlert");
   confirmDialog(msg, go);
 };
