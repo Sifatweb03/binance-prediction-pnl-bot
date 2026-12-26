@@ -1230,7 +1230,10 @@ class AutoTrader:
                          # Advance entry: 15m/1H ON, 5m OFF (Sifat
                          # 2026-12-17); toggles in Bot tab.
                          "advance_5m": False, "advance_15m": True,
-                         "advance_1h": True}
+                         "advance_1h": True,
+                         # UI Live/Demo view selection (persisted,
+                         # Sifat Dec26): reopen opens same mode.
+                         "view_mode": "demo"}
         self.daily_report_last_sent = ""  # YYYY-MM-DD reported
         self.monthly_report_last_sent = ""  # YYYY-MM reported
         # Message id of the bot's own pinned daily PnL photo, so
@@ -1913,6 +1916,9 @@ class AutoTrader:
         for k, v in (new or {}).items():
             if k == "sound_style":
                 if v in ("soft", "arcade", "minimal"):
+                    self.settings[k] = v
+            elif k == "view_mode":
+                if v in ("live", "demo"):
                     self.settings[k] = v
             elif k == "ring_color":
                 if v in ("auto", "gold", "green", "blue",

@@ -6286,3 +6286,15 @@ class ParallelLiveDemo20261226Test(unittest.TestCase):
         st = t2.status()
         self.assertEqual(st["running_modes"], [])
         self.assertEqual(len(st["open_trades"]), 2)
+
+class ViewModePersistTest(unittest.TestCase):
+    def test_view_mode_persists_and_rejects_bogus(self):
+        t = make_trader()
+        t.set_settings({"view_mode": "live"})
+        self.assertEqual(t.settings["view_mode"], "live")
+        t.set_settings({"view_mode": "bogus"})
+        self.assertEqual(t.settings["view_mode"], "live")
+        t2 = AutoTrader(state_file=t.state_file,
+                        notify=lambda x: None)
+        self.assertEqual(t2.settings["view_mode"], "live")
+        self.assertEqual(t2.status()["settings"]["view_mode"], "live")

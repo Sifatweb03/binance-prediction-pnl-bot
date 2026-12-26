@@ -776,8 +776,22 @@ document.addEventListener("pointerdown", e => {
 let view = "home", range = "1d", cardRange = "7d";
 let yesterdayData = null;
 let botCardRange = "1d", botCardMode = "live", botCardModeTouched = false;
-let pnlMode = "real", pnlData = null;
-let histRange = "1d", histFilter = "all", histMode = "real", histOffset = 0;
+let viewMode = (()=>{try{return localStorage.getItem("pnlbot-view-mode")==="live"?"live":"demo";}catch(e){return "demo";}})();
+let viewTouched=false, viewServerApplied=false;
+let pnlMode = viewMode==="live"?"real":"demo", pnlData = null;
+let histRange = "1d", histFilter = "all", histMode = pnlMode, histOffset = 0;
+function setViewMode(v,persist=true,refresh=true){
+  if(v!=="live"&&v!=="demo")return;
+  viewMode=v; viewTouched=true;
+  pnlMode=histMode=obsMode=botDataMode=(v==="live"?"real":"demo");
+  botCardMode=(v==="live"?"live":"paper"); botCardModeTouched=true; botDataTouched=true;
+  try{localStorage.setItem("pnlbot-view-mode",v);}catch(e){}
+  if(persist){api("/api/settings",{method:"POST",body:JSON.stringify({settings:{view_mode:v}})}).catch(()=>{});}
+  document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle("active",b.dataset.bmode===botDataMode));
+  document.querySelectorAll("#obsModes button").forEach(b=>b.classList.toggle("active",b.dataset.omode===obsMode));
+  syncSegs(); calSel=null; const cd=$("calDetail"); if(cd)cd.innerHTML="";
+  if(refresh){load(true); loadHistory(true); if(botState)renderBot(botState);}
+}
 let histTotal = 0;
 let data = null, todayData = null, botState = null;
 let shownTotal = 0, shownRoi = 0;
@@ -873,7 +887,8 @@ function syncSegs() {
    ["cardRanges", cardRange, "range"],
    ["botCardRanges", botCardRange, "range"],
    ["botCardModes", botCardMode, "mode"],
-   ["pnlModes", pnlMode, "pmode"], ["histRanges", histRange, "range"],
+   ["pnlModes", pnlMode, "pmode"], ["botDataModes", botDataMode, "bmode"],
+   ["obsModes", obsMode, "omode"], ["histRanges", histRange, "range"],
    ["histFilters", histFilter, "filter"], ["histModes", histMode, "mode"],
    ["soundStyles", soundStyle, "style"],
    ["ringColors", (typeof appSettings!=="undefined"&&appSettings.ring_color)||"auto", "ringcolor"]]
@@ -892,11 +907,11 @@ bindSeg("botCardRanges", () => botCardRange,
 bindSeg("histRanges", () => histRange,
         v => { histRange = v; loadHistory(true); });
 bindSeg("histModes", () => histMode,
-        v => { histMode = v; loadHistory(true); }, "mode");
+        v => { if(v==="all"){histMode="all";loadHistory(true);} else setViewMode(v==="real"?"live":"demo"); }, "mode");
 bindSeg("histFilters", () => histFilter,
         v => { histFilter = v; loadHistory(true); }, "filter");
 bindSeg("botCardModes", () => botCardMode,
-        v => { botCardMode = v; botCardModeTouched = true; hideBotCard(); },
+        v => { setViewMode(v==="live"?"live":"demo"); hideBotCard(); },
         "mode");
 async function api(path, opts) {
   const r = await fetch(path, Object.assign(
@@ -1292,7 +1307,7 @@ async function loadBot() {
   try { renderBot(await botApi("/api/auto/status")); }
   catch (e) { toast(e.message, "error"); }
 }
-let lastRoundId = null; let botDataMode=null,botDataTouched=false;
+let lastRoundId = null; let botDataMode=(viewMode==="live"?"real":"demo"),botDataTouched=true;
 function tickCountdowns() {
   document.querySelectorAll("[data-countdown]").forEach(el => {
     const left = Math.max(0,
@@ -1419,20 +1434,20 @@ function renderBot(st) {
     else { playSound("loss"); flashHero("flash-loss"); }
   }
   if (newest) lastRoundId = newest.id;
-  if (!botCardModeTouched) {
-    // Default Bot Card to LIVE result if any live round exists.
-    botCardMode = st.bot_pnl_live.rounds > 0 ? "live" : "paper";
-    syncSegs();
-  }
+  if(!viewServerApplied && !viewTouched && st.settings && st.settings.view_mode && st.settings.view_mode!==viewMode){
+    viewServerApplied=true; setViewMode(st.settings.view_mode,false,false);
+  } else viewServerApplied=true;
+  const selLive = viewMode==="live";
+  const selRunning = (st.running_modes||[]).includes(selLive?"live":"paper");
+  const selLabel = (selLive?"Live":"Demo") + (selRunning?" Running":" Stopped");
   const pill = $("botStatus");
-  pill.innerHTML = "<i></i>" + st.status_label;
-  pill.className = "status-pill " + st.mode;
-  $("homeBotMini").textContent = "🤖 Bot: " + st.status_label
+  pill.innerHTML = "<i></i>" + selLabel;
+  pill.className = "status-pill " + (selRunning?(selLive?"live":"paper"):"stopped");
+  $("homeBotMini").textContent = "🤖 Bot: " + selLabel
     + " · Bot PnL today " + money(
-      (st.mode === "live" ? st.bot_pnl_live : st.bot_pnl_paper).windows.today)
+      (selLive ? st.bot_pnl_live : st.bot_pnl_paper).windows.today)
     + " ›";
-  if(!botDataTouched) botDataMode = st.mode==="live"?"real":"demo";
-  document.querySelectorAll("#pnlModes button").forEach(b=>b.onclick=()=>{if(b.dataset.pmode===pnlMode)return;haptic("medium");playSound("filter");pnlMode=b.dataset.pmode;syncSegs();calSel=null;$("calDetail").innerHTML="";load(true);});
+  document.querySelectorAll("#pnlModes button").forEach(b=>b.onclick=()=>{if(b.dataset.pmode===pnlMode)return;haptic("medium");playSound("filter");setViewMode(b.dataset.pmode==="real"?"live":"demo");});
 document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle("active",b.dataset.bmode===botDataMode)); syncSegs();
   const live = botDataMode==="real";
   const bp = live ? st.bot_pnl_live : st.bot_pnl_paper;
@@ -1442,8 +1457,9 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
     v => (v > 0 ? "+" : "") + v.toFixed(2) + " <small>USDT</small>", 650);
   $("botMeta").innerHTML = "<b>Bot PnL (" + (live ? "live" : "demo")
     + ")</b> · " + bp.wins + "W/" + bp.losses + "L · " + bp.rounds
-    + " rounds<br>Demo balance <b>$" + st.paper_balance.toFixed(2)
-    + "</b> · separate from Prediction PnL";
+    + " rounds" + (live ? "<br>Live only · separate from Prediction PnL"
+      : "<br>Demo balance <b>$" + st.paper_balance.toFixed(2)
+        + "</b> · separate from Prediction PnL");
   $("botGrid").innerHTML = [["Today", bp.windows.today],
       ["Yesterday", bp.windows.yesterday || 0],
       ["7 days", bp.windows["7d"]], ["30 days", bp.windows["30d"]],
@@ -2093,8 +2109,8 @@ function coinImg(k){const a=String(k).startsWith("NVDA")?"NVDA":String(k).starts
 function confirmDialog(msg,go){$("confirmMsg").textContent=msg;$("confirmBack").classList.add("show");playSound("sheet");$("confirmYes").onclick=()=>{$("confirmBack").classList.remove("show");go();};$("confirmNo").onclick=()=>$("confirmBack").classList.remove("show");}
 function lineGraph(id,vals,color){const el=$(id);if(!el)return;if(!vals.length){el.innerHTML="";return;}const mn=Math.min(...vals),mx=Math.max(...vals),rg=(mx-mn)||1;const pts=vals.map((v,i)=>(i/(vals.length-1||1)*470+5)+","+(84-(v-mn)/rg*74)).join(" ");el.innerHTML=[20,45,70].map(y=>'<line x1="0" x2="480" y1="'+y+'" y2="'+y+'" stroke="rgba(255,255,255,.08)"/>').join('')+'<polyline points="'+pts+'" fill="none" stroke="'+color+'" stroke-width="3" stroke-linejoin="round"/>';}
 
-let obsMode="real";
-document.querySelectorAll("#obsModes button").forEach(b=>b.onclick=()=>{obsMode=b.dataset.omode;document.querySelectorAll("#obsModes button").forEach(x=>x.classList.toggle("active",x===b));syncSegs();if(botState)renderObservation(botState);});
+let obsMode=(viewMode==="live"?"real":"demo");
+document.querySelectorAll("#obsModes button").forEach(b=>b.onclick=()=>{if(b.dataset.omode===obsMode)return;setViewMode(b.dataset.omode==="real"?"live":"demo");});
 function obsRow(a,b,c){return '<div class="round-row"><span>'+a+'</span><span class="ct">'+(b||"")+'</span><span class="amt">'+(c||"")+'</span></div>';}
 function renderObservation(st){
  const o=st.observation; if(!o)return;
@@ -2128,7 +2144,7 @@ let _pullY=null;addEventListener("touchstart",e=>{_pullY=scrollY<=0?e.touches[0]
 addEventListener("touchmove",e=>{if(_pullY!==null&&e.touches[0].clientY-_pullY>70)$("pull").classList.add("show");},{passive:true});
 addEventListener("touchend",e=>{if($("pull").classList.contains("show"))refreshAll();$("pull").classList.remove("show");_pullY=null;},{passive:true});
 
-document.querySelectorAll("#botDataModes button").forEach(b=>b.onclick=()=>{if(b.dataset.bmode===botDataMode)return;haptic("medium");playSound("filter");botDataMode=b.dataset.bmode;botDataTouched=true;const w=$("botDataWrap");w.classList.add("switching");setTimeout(()=>{if(botState)renderBot(botState);w.classList.remove("switching");},280);});
+document.querySelectorAll("#botDataModes button").forEach(b=>b.onclick=()=>{if(b.dataset.bmode===botDataMode)return;haptic("medium");playSound("filter");const w=$("botDataWrap");w.classList.add("switching");setViewMode(b.dataset.bmode==="real"?"live":"demo");setTimeout(()=>w.classList.remove("switching"),280);});
 applyTheme();
 syncSegs();
 load();
