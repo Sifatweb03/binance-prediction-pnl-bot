@@ -687,6 +687,9 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
                 elif url.path == "/api/auto/paper-balance":
                     status = auto.set_paper_balance(
                         body.get("amount"))
+                elif url.path == "/api/auto/live-balance":
+                    status = auto.set_live_balance(
+                        body.get("amount"))
                 elif url.path == "/api/auto/paper-reset":
                     status = auto.reset_paper(
                         confirm=body.get("confirm") is True)

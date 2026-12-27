@@ -536,6 +536,7 @@ body.font-small{font-size:14px}body.font-large{font-size:17px}body.font-large .s
 </div>
 <button class="ghost-btn" id="btnPaperReset" data-sound="none">🗑 Reset Demo</button>
 <button class="ghost-btn" id="btnPaperBalance" data-sound="none">✏️ Edit Demo Balance</button>
+<button class="ghost-btn" id="btnLiveBalance" data-sound="none">✏️ Edit Live Balance</button>
 <div><h2>Bot Trade Card</h2>
 <div class="sub" style="margin-bottom:10px">Result card · bot ledger only · demo/live never mixed</div>
 <nav class="seg" id="botCardModes" style="margin-top:0"><span class="thumb"></span>
@@ -1457,7 +1458,7 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
     v => (v > 0 ? "+" : "") + v.toFixed(2) + " <small>USDT</small>", 650);
   $("botMeta").innerHTML = "<b>Bot PnL (" + (live ? "live" : "demo")
     + ")</b> · " + bp.wins + "W/" + bp.losses + "L · " + bp.rounds
-    + " rounds" + (live ? "<br>Live only · separate from Prediction PnL"
+    + " rounds" + (live ? "<br>Live balance <b>$" + Number(st.live_balance||50).toFixed(2) + "</b> · separate from Prediction PnL"
       : "<br>Demo balance <b>$" + st.paper_balance.toFixed(2)
         + "</b> · separate from Prediction PnL");
   $("botGrid").innerHTML = [["Today", bp.windows.today],
@@ -1545,7 +1546,7 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
         next[k] = !next[k];
         try {
           renderBot(await botApi("/api/auto/pairs", {pairs_on: next}));
-          toast(k + (next[k] ? " ON" : " OFF"), "ok");
+          toast(BOT_PAIRS[k] + (next[k] ? " ON" : " OFF"), "ok");
         } catch (e) { toast(e.message, "error"); }
       };
       card.querySelector("[data-advset]").onclick = () => {
@@ -1568,12 +1569,12 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
       box.appendChild(card);
     });
   });
-  const spark=k=>{const vals=st.recent_rounds.filter(r=>r.pair===k&&(live?r.mode==="live":r.mode!=="live")).reverse();let c=0;const pts=vals.map((r,i)=>{c+=r.pnl||0;return (i/(vals.length-1||1)*82+2)+","+(20-Math.max(-6,Math.min(6,c))*1.4)}).join(" ");return vals.length?'<svg class="spark" viewBox="0 0 86 24"><polyline points="'+pts+'" fill="none" stroke="#F0B90B" stroke-width="2"/></svg>':""};
+  const spark=k=>{const vals=st.recent_rounds.filter(r=>r.pair===k&&(live?r.mode==="live":r.mode!=="live")).slice(-24).reverse();if(vals.length<2)return "";let c=0;const cs=vals.map(r=>c+=r.pnl||0);const mn=Math.min(0,...cs),mx=Math.max(0,...cs),rg=(mx-mn)||1;const X=i=>3+i/(cs.length-1)*80,Y=v=>21-(v-mn)/rg*18;const pts=cs.map((v,i)=>X(i).toFixed(1)+","+Y(v).toFixed(1)).join(" ");const col=cs[cs.length-1]>=0?"#0ECB81":"#F6465D";const gid="sp"+k+(live?"L":"D");return '<svg class="spark" viewBox="0 0 86 24"><defs><linearGradient id="'+gid+'" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="'+col+'" stop-opacity=".28"/><stop offset="1" stop-color="'+col+'" stop-opacity="0"/></linearGradient></defs><line x1="3" x2="83" y1="'+Y(0).toFixed(1)+'" y2="'+Y(0).toFixed(1)+'" stroke="rgba(255,255,255,.14)" stroke-dasharray="2 3"/><polygon points="3,23 '+pts+' 83,23" fill="url(#'+gid+')"/><polyline points="'+pts+'" fill="none" stroke="'+col+'" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/><circle cx="83" cy="'+Y(cs[cs.length-1]).toFixed(1)+'" r="2.2" fill="'+col+'"/></svg>'};
   $("botPairPnl").innerHTML = Object.keys(BOT_PAIRS)
     .filter(k => bp.per_pair[k])
     .map(k => {
       const p = bp.per_pair[k];
-      return '<div class="round-row"><span>' + k + '</span><span class="ct">'
+      return '<div class="round-row"><span>' + coinImg(k) + BOT_PAIRS[k] + '</span><span class="ct">'
         + p.wins + "W/" + p.losses + 'L · ' + p.rounds + ' rounds</span>'
         + '<span class="amt ' + (p.pnl >= 0 ? "green" : "red") + '">= '
         + money(p.pnl) + '</span><span>'+spark(k)+'</span></div>';
@@ -1582,7 +1583,7 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
   $("botRounds").innerHTML = _rr.length
     ? _rr.map(r =>
         '<div class="round-row"><span>' + (r.pnl > 0 ? "🟢" : r.pnl < 0 ? "🔴" : "⚪")
-        + " " + r.pair + " " + r.direction + " " + r.result
+        + " " + (BOT_PAIRS[r.pair]||r.label||r.pair) + " " + r.direction + " " + r.result
         + (r.advance ? ' <span class="ct">⏩ ADVANCE'
            + (r.advance_flip ? " (flipped)" : "") + '</span>' : '')
         + ' <span class="ct">(' + r.mode + ')</span>'
@@ -1647,6 +1648,16 @@ $("btnPaperBalance").onclick = () => {
   }
   botAction("/api/auto/paper-balance", {amount},
     "Demo balance updated ✏️");
+};
+$("btnLiveBalance").onclick = () => {
+  const v = prompt("Live balance (USDT) — display only, does not change your Binance balance:");
+  if (v === null || v.trim() === "") return;
+  const amount = Number(v);
+  if (!isFinite(amount) || amount <= 0) {
+    toast("Enter a valid amount", "error"); return;
+  }
+  botAction("/api/auto/live-balance", {amount},
+    "Live balance updated ✏️");
 };
 setInterval(() => { if ((view === "bot" || view === "observation") && botState && ((botState.open_trades||[]).length || (botState.running_modes||[]).length)) loadBot(); }, 3000);
 

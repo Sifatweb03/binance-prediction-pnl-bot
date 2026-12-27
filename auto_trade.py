@@ -1188,6 +1188,9 @@ class AutoTrader:
         self.notified = set()  # entry/result notification dedupe keys
         self.rounds = []       # bot ledger (paper + live, tagged by mode)
         self.paper_balance = PAPER_START_BALANCE
+        # Display/planner only (Sifat 2026-12-27): never changes
+        # real Binance balance or trading safety checks.
+        self.live_balance = 50.0
         self.live_errors = 0
         self.last_error = ""
         self.started_at = time.time()
@@ -1300,6 +1303,7 @@ class AutoTrader:
                 s = json.load(f)
             self.paper_balance = float(s.get("paper_balance",
                                              PAPER_START_BALANCE))
+            self.live_balance = float(s.get("live_balance", 50.0))
             self.rounds = s.get("rounds", [])
             self.entered = set(s.get("entered", []))
             self.finished_rounds = set(s.get("finished_rounds", []))
@@ -1608,6 +1612,7 @@ class AutoTrader:
             with open(tmp, "w") as f:
                 json.dump({"defaults_version": DEFAULTS_VERSION,
                            "paper_balance": self.paper_balance,
+                           "live_balance": self.live_balance,
                            "rounds": self.rounds[-1000:],
                            "entered": sorted(self.entered)[-2000:],
                            "finished_rounds":
@@ -1829,6 +1834,19 @@ class AutoTrader:
                 raise ValueError(
                     "Paper balance must be above $0.")
             self.paper_balance = round(amount, 2)
+            self._save_state()
+            return self.status()
+
+    def set_live_balance(self, amount):
+        """Edit displayed live balance only; no Binance/trading effect."""
+        with self.lock:
+            try:
+                amount = float(amount)
+            except (TypeError, ValueError):
+                raise ValueError("Live balance must be a number.")
+            if not (0 < amount <= 100000):
+                raise ValueError("Live balance must be above $0.")
+            self.live_balance = round(amount, 2)
             self._save_state()
             return self.status()
 
@@ -4302,6 +4320,7 @@ class AutoTrader:
                     k: self.pair_settings_for(k) for k in PAIRS},
                 "settings": dict(self.settings),
                 "paper_balance": self.paper_balance,
+                "live_balance": self.live_balance,
                 "rounds": list(self.rounds),
                 "entry_decisions": list(self.entry_decisions),
             }
@@ -4441,7 +4460,7 @@ class AutoTrader:
                     r=str(d.get("reason") or "unknown").lower();k=("payout" if "payout" in r else "liquidity" if "liquid" in r or "-9000" in r else "balance" if "balance" in r else "other");rr[k]=rr.get(k,0)+1
             ctx=self._contexts[mode]; cols=[m.run_colour for pair,m in ctx["machines"].items() if self.pairs_on.get(pair) and m.run_colour and m.run_count>=2]
             rec=[r for r in self.rounds if r.get("mode")==mode and r.get("fills")][-30:]
-            dd=self.analytics(mode)["max_dd"]; mbal=bal if mode=="paper" else 50.0
+            dd=self.analytics(mode)["max_dd"]; mbal=bal if mode=="paper" else round(self.live_balance,2)
             buf=round(mbal-dd-open_risk,2)
             by_mode[mode]={"advance":advm,"miss_score":{"payout_misses":len(mm),"reasons":rr,"recent":mm[:10]},
               "miss_report":mm,"planner":plan(mbal),
@@ -4486,6 +4505,7 @@ class AutoTrader:
                         "early_sec": c["early_sec"]}
                     for k, c in PAIRS.items()},
                 "paper_balance": round(self.paper_balance, 2),
+                "live_balance": round(self.live_balance, 2),
                 "bot_pnl_paper": self.bot_pnl("paper"),
                 "bot_pnl_live": self.bot_pnl("live"),
                 "active": [{"pair": r["pair"], "direction": r["direction"],

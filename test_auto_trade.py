@@ -6298,3 +6298,20 @@ class ViewModePersistTest(unittest.TestCase):
                         notify=lambda x: None)
         self.assertEqual(t2.settings["view_mode"], "live")
         self.assertEqual(t2.status()["settings"]["view_mode"], "live")
+
+class LiveBalanceEditTest(unittest.TestCase):
+    def test_edit_live_balance_display_only_persists(self):
+        t = make_trader()
+        t.set_live_balance(87.654)
+        self.assertEqual(t.live_balance, 87.65)
+        self.assertEqual(t.status()["live_balance"], 87.65)
+        t2 = AutoTrader(state_file=t.state_file, notify=lambda x: None)
+        self.assertEqual(t2.live_balance, 87.65)
+        for bad in (0, -5, "x", None):
+            with self.assertRaises(ValueError):
+                t.set_live_balance(bad)
+        html = open("webapp.html", encoding="utf-8").read()
+        self.assertIn("Edit Live Balance", html)
+        self.assertIn("/api/auto/live-balance", html)
+        self.assertIn("coinImg(k) + BOT_PAIRS[k]", html)
+        self.assertNotIn("'<span>' + k + '</span>'", html)
