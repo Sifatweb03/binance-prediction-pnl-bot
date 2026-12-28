@@ -3986,9 +3986,9 @@ class AutoTrader:
             cal[d]=round(cal.get(d,0)+r["pnl"],2)
             for f in r.get("fills",[]):
                 if f.get("payout"): payout.append({"t":r.get("finished_ms"),"pair":r["pair"],"payout":round(float(f["payout"]),4)})
-        return {"payout":payout[-80:],"equity":equity[-160:],
+        return {"payout":payout[-1200:],"equity":equity[-2000:],
                 "max_dd":max([e["dd"] for e in equity],default=0),
-                "calendar":[{"date":k,"pnl":v} for k,v in sorted(cal.items())[-35:]]}
+                "calendar":[{"date":k,"pnl":v} for k,v in sorted(cal.items())[-366:]]}
     def bot_card_summary(self, range_key="1d", mode=None, now_ms=None):
         """Bot Trade result-card summary from the bot ledger ONLY.
 
@@ -4466,6 +4466,80 @@ class AutoTrader:
               "miss_report":mm,"planner":plan(mbal),
               "survival":{"balance":mbal,"demo_balance":bal,"max_dd":dd,"open_risk":open_risk,"buffer":buf,"status":("Safe" if buf>mbal*0.4 else "Watch" if buf>0 else "Danger"),"pairs_on":sum(1 for v in self.pairs_on.values() if v)},
               "regime":{"label":("Trending" if max(cols.count("green"),cols.count("red"))>=4 and abs(cols.count("green")-cols.count("red"))>=3 else "Sideways" if cols else "Calm"),"green_runs":cols.count("green"),"red_runs":cols.count("red"),"recent_rounds":len(rec),"recent_stops":sum(1 for r in rec if r.get("pnl",0)<=-2.99)}}
+        # Dec28 notes: heatmap / advance saved / insight (suggestion
+        # only, recomputed from ledger+decisions on every status call,
+        # never changes pairs/stakes/settings)
+        for mode in ("live","paper"):
+            rows=[r for r in self.rounds if r.get("mode")==mode]
+            heat=[{"hour":h,"pnl":0.0,"rounds":0,"wins":0} for h in range(24)]
+            for r in rows:
+                if not r.get("finished_ms"): continue
+                h=datetime.fromtimestamp(r["finished_ms"]/1000,DHAKA).hour
+                heat[h]["pnl"]=round(heat[h]["pnl"]+float(r.get("pnl",0)),2)
+                heat[h]["rounds"]+=1
+                if r.get("pnl",0)>0: heat[h]["wins"]+=1
+            adv_rounds=[r for r in rows if r.get("advance") or r.get("step2_advance")
+                        or any(f.get("advance") for f in r.get("fills",[]))]
+            s2=[r for r in rows if any(f.get("step")==2 and f.get("advance")
+                                       for f in r.get("fills",[]))]
+            # vs step-2 lock (-step1 stake) counterfactual, labelled est.
+            saved=round(sum(float(r.get("pnl",0))+
+                            float((r.get("fills") or [{}])[0].get("stake",1))
+                            for r in s2),2)
+            dec=[d for d in self.entry_decisions if d.get("mode")==mode]
+            liq={}
+            for d in dec:
+                if d.get("fill_result")!="unfilled": continue
+                rs=str(d.get("reason") or "").lower()
+                if "liquid" in rs or "-9000" in rs:
+                    liq[d.get("pair")]=liq.get(d.get("pair"),0)+1
+            q=quality[mode]; fr=q["fill_rate"]
+            grade=("—" if fr is None else "A" if fr>=92 else "B" if fr>=85
+                   else "C" if fr>=75 else "D")
+            mbal=bal if mode=="paper" else round(self.live_balance,2)
+            stake_sug=[]
+            for k in PAIRS:
+                pr=[r for r in rows if r.get("pair")==k]
+                if not pr and not self.pairs_on.get(k): continue
+                pnl=round(sum(float(r.get("pnl",0)) for r in pr),2)
+                wr=round(100*sum(1 for r in pr if r.get("pnl",0)>0)/len(pr),1) if pr else None
+                cur=self.pair_stakes[k]
+                if len(pr)<8: act,why="Keep","too few rounds"
+                elif pnl<0 or (wr is not None and wr<72): act,why="Reduce / OFF?","negative or low win rate"
+                elif pnl>5 and wr>=82 and mbal>=80: act,why="Can raise slowly","profitable, balance supports"
+                else: act,why="Keep","stable"
+                stake_sug.append({"pair":k,"label":pair_label(k),
+                    "current":[cur[1],cur[2]],"pnl":pnl,"rounds":len(pr),
+                    "win_rate":wr,"action":act,"why":why,
+                    "on":bool(self.pairs_on.get(k))})
+            scored=[x for x in heat if x["rounds"]>=3]
+            best=max(scored,key=lambda x:x["pnl"],default=None)
+            worst=min(scored,key=lambda x:x["pnl"],default=None)
+            # ledger backtest: actual vs flat 1.91x on filled legs
+            flat=0.0; actual=0.0
+            for r in rows:
+                actual+=float(r.get("pnl",0))
+                legs=r.get("fills",[])
+                if r.get("pnl",0)>0 and legs:
+                    win_leg=legs[-1]
+                    flat+=round(float(win_leg.get("stake",1))*0.91
+                                -sum(float(f.get("stake",0)) for f in legs[:-1]),2)
+                else:
+                    flat+=float(r.get("pnl",0))
+            by_mode[mode].update({
+              "hour_heatmap":heat,
+              "advance_saved":{"advance_rounds":len(adv_rounds),
+                "step2_advance_rounds":len(s2),
+                "est_saved_vs_lock":saved,
+                "advance_pnl":round(sum(float(r.get("pnl",0)) for r in adv_rounds),2)},
+              "insight":{"fill_grade":grade,"fill_rate":fr,
+                "liquidity":[{"pair":k,"label":pair_label(k),"misses":v}
+                             for k,v in sorted(liq.items(),key=lambda x:-x[1])],
+                "stake_suggestions":stake_sug,
+                "best_hour":best,"worst_hour":worst,
+                "backtest":{"actual_pnl":round(actual,2),
+                            "flat_191_pnl":round(flat,2),
+                            "rounds":len(rows)}}})
         schedule=[{"pair":k,"label":pair_label(k),"on":bool(self.pairs_on.get(k)),
                    "window":("17:00–03:00 Dhaka · US days" if k.startswith("NVDA") else "All day · suggestion only")} for k in PAIRS if self.pairs_on.get(k)]
         return {"compare":comp,"quality":quality,"advance":advance,"by_mode":by_mode,"schedule":schedule,

@@ -6315,3 +6315,27 @@ class LiveBalanceEditTest(unittest.TestCase):
         self.assertIn("/api/auto/live-balance", html)
         self.assertIn("coinImg(k) + BOT_PAIRS[k]", html)
         self.assertNotIn("'<span>' + k + '</span>'", html)
+
+class ObservationDec28Test(unittest.TestCase):
+    def test_insight_heatmap_advance_saved_and_ui(self):
+        t=make_trader()
+        import time as _t
+        now=int(_t.time()*1000)
+        t.rounds=[{"pair":"ETH","mode":"paper","pnl":0.6,"finished_ms":now,
+                   "advance":True,"fills":[{"step":1,"stake":1,"payout":1.9},
+                    {"step":2,"stake":2,"payout":1.8,"advance":True}]}]
+        t.entry_decisions=[{"mode":"paper","pair":"ETH","fill_result":"unfilled",
+                            "reason":"liquidity -9000"}]
+        m=t.status()["observation"]["by_mode"]["paper"]
+        self.assertEqual(len(m["hour_heatmap"]),24)
+        self.assertEqual(m["advance_saved"]["step2_advance_rounds"],1)
+        self.assertEqual(m["advance_saved"]["est_saved_vs_lock"],1.6)
+        self.assertEqual(m["insight"]["liquidity"][0]["misses"],1)
+        self.assertTrue(m["insight"]["stake_suggestions"])
+        self.assertIn("backtest",m["insight"])
+        html=open("webapp.html",encoding="utf-8").read()
+        for txt in ("obsRanges","1Y","All time","obsHeat","INSIGHT",
+                    "Stake suggestion by pair","Run ledger backtest",
+                    "Advance saved","drawLine"):
+            self.assertIn(txt,html)
+        self.assertNotIn("spark(k)",html)
