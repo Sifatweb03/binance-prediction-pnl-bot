@@ -694,7 +694,8 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
                     status = auto.reset_paper(
                         confirm=body.get("confirm") is True)
                 elif url.path == "/api/auto/pairs":
-                    status = auto.set_pairs(body.get("pairs_on") or {})
+                    status = auto.set_pairs(body.get("pairs_on") or {},
+                                            body.get("mode"))
                 elif url.path == "/api/auto/pair-settings":
                     status = auto.set_pair_settings(
                         body.get("pair"), body.get("settings") or {},

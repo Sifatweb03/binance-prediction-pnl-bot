@@ -6375,3 +6375,32 @@ class Dec28EveningNotesTest(unittest.TestCase):
         for txt in ("setLiveNotify","setBlurN","pairNameHtml",
                     "n-blur","Miss signal PnL","miss_pnl"):
             self.assertIn(txt,html)
+
+class SeparatePairToggle20261229Test(unittest.TestCase):
+    def test_live_demo_pair_on_off_independent_persist(self):
+        t=make_trader()
+        # migration/current: both start from same defaults
+        self.assertEqual(t.pairs_on_by_mode["live"],
+                         t.pairs_on_by_mode["paper"])
+        t.set_pairs({"ETH":False},"live")
+        self.assertFalse(t.pair_on("ETH","live"))
+        self.assertTrue(t.pair_on("ETH","paper"))
+        t.set_pairs({"BTC15":True},"paper")
+        self.assertTrue(t.pair_on("BTC15","paper"))
+        self.assertFalse(t.pair_on("BTC15","live"))
+        # custom settings/stakes remain shared
+        t.set_stakes("ETH",2,4)
+        t.set_pair_settings("ETH",{"band_max":3.0})
+        st=t.status()
+        self.assertFalse(st["pairs_on_by_mode"]["live"]["ETH"])
+        self.assertTrue(st["pairs_on_by_mode"]["paper"]["ETH"])
+        self.assertEqual(st["pair_stakes"]["ETH"]["step1"],2)
+        self.assertEqual(st["pair_settings"]["ETH"]["band_max"],3.0)
+        t2=AutoTrader(state_file=t.state_file,notify=lambda m:None)
+        self.assertFalse(t2.pair_on("ETH","live"))
+        self.assertTrue(t2.pair_on("ETH","paper"))
+        self.assertTrue(t2.pair_on("BTC15","paper"))
+        self.assertFalse(t2.pair_on("BTC15","live"))
+        html=open("webapp.html",encoding="utf-8").read()
+        self.assertIn("pairs_on_by_mode",html)
+        self.assertIn('mode: modeKey',html)

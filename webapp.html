@@ -1542,9 +1542,10 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
     head.className = "pair-group";
     head.textContent = groupLabel;
     box.appendChild(head);
+    const pairOnMap = ((st.pairs_on_by_mode || {})[live ? "live" : "paper"]) || st.pairs_on;
     keys.forEach(k => {
-      if (!(k in st.pairs_on)) return;
-      const on = !!st.pairs_on[k];
+      if (!(k in pairOnMap)) return;
+      const on = !!pairOnMap[k];
       const stakes = (st.pair_stakes && st.pair_stakes[k])
         || {step1: 1, step2: 2, max_loss: 3};
       const card = document.createElement("div");
@@ -1578,11 +1579,13 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
       let _lp;card.addEventListener("pointerdown",()=>{_lp=setTimeout(()=>{haptic("medium");openPairSettings(k);},550)});card.addEventListener("pointerup",()=>clearTimeout(_lp));card.addEventListener("pointerleave",()=>clearTimeout(_lp));
       card.querySelector(".top").onclick = async () => {
         haptic("light");
-        const next = Object.assign({}, botState.pairs_on);
+        const modeKey = live ? "live" : "paper";
+        const current = ((botState.pairs_on_by_mode || {})[modeKey]) || botState.pairs_on;
+        const next = Object.assign({}, current);
         next[k] = !next[k];
         try {
-          renderBot(await botApi("/api/auto/pairs", {pairs_on: next}));
-          toast(pairNameText(BOT_PAIRS[k]) + (next[k] ? " ON" : " OFF"), "ok");
+          renderBot(await botApi("/api/auto/pairs", {pairs_on: next, mode: modeKey}));
+          toast((live ? "Live " : "Demo ") + pairNameText(BOT_PAIRS[k]) + (next[k] ? " ON" : " OFF"), "ok");
         } catch (e) { toast(e.message, "error"); }
       };
       card.querySelector("[data-advset]").onclick = () => {

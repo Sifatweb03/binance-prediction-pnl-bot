@@ -1103,7 +1103,29 @@ class AutoTrader:
     """Engine: Live and Demo are independent toggles (Sifat
     2026-12-26). Either runs alone; both run only when he turns
     both ON separately. Separate machines/active rounds per mode,
-    shared pairs/settings/stakes, one tick thread, Live first."""
+    separate pair ON/OFF per mode, shared custom settings/stakes,
+one tick thread, Live first."""
+
+    @property
+    def pairs_on(self):
+        # Legacy view = Demo map. Live/Demo maps are separate
+        # (Sifat 2026-12-29); use pair_on()/pairs_on_by_mode.
+        return self._pairs_on_by_mode["paper"]
+
+    @pairs_on.setter
+    def pairs_on(self, value):
+        self._pairs_on_by_mode = {
+            mode: {k: bool((value or {}).get(k, False))
+                   for k in PAIRS}
+            for mode in ("live", "paper")}
+
+    def pair_on(self, pair, mode=None):
+        return bool(self._pairs_on_by_mode[mode or self._ctx_mode]
+                    .get(pair))
+
+    @property
+    def pairs_on_by_mode(self):
+        return self._pairs_on_by_mode
 
     @property
     def mode(self):
@@ -1163,8 +1185,10 @@ class AutoTrader:
         # Baked defaults first (Sifat 2026-12-17 23:53 screenshots);
         # saved state overlays in _load_state, except a one-time
         # defaults-version migration replaces toggles/stakes/advance.
-        self.pairs_on = {k: bool(cfg["default_on"])
-                         for k, cfg in PAIRS.items()}
+        _defaults = {k: bool(cfg["default_on"])
+                     for k, cfg in PAIRS.items()}
+        self._pairs_on_by_mode = {"live": dict(_defaults),
+                                  "paper": dict(_defaults)}
         # Per-pair editable stakes (baked default per pair); saved
         # state overlays in _load_state after the one-time migration.
         self.pair_stakes = {k: dict(cfg.get("default_stakes",
@@ -1316,9 +1340,20 @@ class AutoTrader:
             self.finished_rounds.update(
                 r["id"] for r in self.rounds if r.get("id"))
             self.notified = set(s.get("notified", []))
+            # Preserve current set in BOTH modes on migration:
+            # old shared pairs_on copies to Live and Demo, then
+            # saved per-mode maps overlay independently.
             for k, v in (s.get("pairs_on") or {}).items():
-                if k in self.pairs_on:
-                    self.pairs_on[k] = bool(v)
+                if k in PAIRS:
+                    for mode in ("live", "paper"):
+                        self._pairs_on_by_mode[mode][k] = bool(v)
+            for mode, saved in (s.get("pairs_on_by_mode")
+                                or {}).items():
+                if mode in self._pairs_on_by_mode \
+                        and isinstance(saved, dict):
+                    for k, v in saved.items():
+                        if k in PAIRS:
+                            self._pairs_on_by_mode[mode][k] = bool(v)
             for k, v in (s.get("pair_stakes") or {}).items():
                 if k in self.pair_stakes and isinstance(v, dict):
                     try:
@@ -1371,8 +1406,10 @@ class AutoTrader:
                 # One-time reset to Sifat's baked defaults (23:53
                 # screenshots): toggles, stakes, advance switches.
                 # Rounds, balance, other settings are preserved.
-                self.pairs_on = {k: bool(cfg["default_on"])
-                                 for k, cfg in PAIRS.items()}
+                _d = {k: bool(cfg["default_on"])
+                      for k, cfg in PAIRS.items()}
+                self._pairs_on_by_mode = {"live": dict(_d),
+                                          "paper": dict(_d)}
                 self.pair_stakes = {
                     k: dict(cfg.get("default_stakes", DEFAULT_STAKES))
                     for k, cfg in PAIRS.items()}
@@ -1624,7 +1661,10 @@ class AutoTrader:
                            "finished_rounds":
                                sorted(self.finished_rounds)[-2000:],
                            "notified": sorted(self.notified)[-2000:],
-                           "pairs_on": self.pairs_on,
+                           "pairs_on": dict(self.pairs_on),
+                           "pairs_on_by_mode": {
+                               m: dict(v) for m, v in
+                               self._pairs_on_by_mode.items()},
                            "pair_stakes": {
                                k: {"1": v[1], "2": v[2]}
                                for k, v in self.pair_stakes.items()},
@@ -1856,15 +1896,23 @@ class AutoTrader:
             self._save_state()
             return self.status()
 
-    def set_pairs(self, pairs_on):
+    def set_pairs(self, pairs_on, mode=None):
+        """Toggle pairs for ONE mode only (Sifat 2026-12-29).
+        Custom settings/stakes stay shared. Legacy callers with
+        no mode update both (old tests/tools only); the app
+        always sends its selected Live/Demo mode."""
         with self.lock:
-            for k, v in (pairs_on or {}).items():
-                if k in self.pairs_on:
-                    if bool(v) and not self.pairs_on[k]:
-                        for ctx in self._contexts.values():
+            modes = [mode] if mode in ("live", "paper") \
+                else ["live", "paper"]
+            for m in modes:
+                target = self._pairs_on_by_mode[m]
+                for k, v in (pairs_on or {}).items():
+                    if k in target:
+                        if bool(v) and not target[k]:
+                            ctx = self._contexts[m]
                             if k not in ctx["active"]:
                                 ctx["needs_sync"].add(k)
-                    self.pairs_on[k] = bool(v)
+                        target[k] = bool(v)
             self._save_state()
             return self.status()
 
@@ -2225,12 +2273,13 @@ class AutoTrader:
             return
         keys = {(cfg["symbol"], cfg["tf_sec"])
                 for pair, cfg in PAIRS.items()
-                if self.pairs_on.get(pair)}
+                if any(self.pair_on(pair, m)
+                       for m in ("live", "paper"))}
         current_keys = set()
         for pair, cfg in PAIRS.items():
-            if not self.pairs_on.get(pair):
-                continue
             for mode in self.running_modes:
+                if not self.pair_on(pair, mode):
+                    continue
                 ctx = self._contexts[mode]
                 rnd = ctx["active"].get(pair)
                 m = ctx["machines"][pair]
@@ -2281,7 +2330,8 @@ class AutoTrader:
                         candles_by_pair.get(pair, [])
                 elif self.demo:
                     fetched_candles[pair] = []
-                elif not self.pairs_on.get(pair) \
+                elif not any(self.pair_on(pair, m) for m in
+                             ("live", "paper")) \
                         and pair not in active_pairs:
                     fetched_candles[pair] = []
                 else:
@@ -2328,7 +2378,7 @@ class AutoTrader:
     def _process_pairs(self, now_ms, candles_by_pair,
                        current_by_pair):
         for pair, cfg in self._pair_order(now_ms):
-            if not self.pairs_on.get(pair) \
+            if not self.pair_on(pair) \
                     and pair not in self.active:
                 continue
             candles = candles_by_pair.get(pair, [])
@@ -2438,7 +2488,7 @@ class AutoTrader:
         colour if it arrives before settlement).
         """
         if pair in self.active or not self._ctx_running() \
-                or not self.pairs_on.get(pair):
+                or not self.pair_on(pair):
             return False
         fed = self._fed_candles.get(pair) or {}
         return any(c.get("source") == "binance-past"
@@ -2521,10 +2571,13 @@ class AutoTrader:
 
     def _fetch_current(self, pair, cfg):
         """Current candle only when a running mode can use it."""
-        if not self.running_modes or not self.pairs_on[pair]:
+        if not self.running_modes or not any(
+                self.pair_on(pair, m) for m in self.running_modes):
             return None
         needed = False
         for mode in self.running_modes:
+            if not self.pair_on(pair, mode):
+                continue
             ctx = self._contexts[mode]
             rnd = ctx["active"].get(pair)
             if rnd and rnd["state"] == "awaiting_settle":
@@ -2666,7 +2719,7 @@ class AutoTrader:
         the signal candle's close cannot fire the normal trigger.
         """
         cfg = PAIRS[pair]
-        if not self._ctx_running() or not self.pairs_on[pair]:
+        if not self._ctx_running() or not self.pair_on(pair):
             return
         if self.feed_stale.get(pair):
             return  # stale feed: no advance entry
@@ -2863,7 +2916,7 @@ class AutoTrader:
         honestly in _settle_step.
         """
         cfg = PAIRS[pair]
-        if not self._ctx_running() or not self.pairs_on[pair]:
+        if not self._ctx_running() or not self.pair_on(pair):
             return
         if not pair_market_open(pair, now_ms):
             return  # NVDA outside US hours: no advance
@@ -3139,7 +3192,7 @@ class AutoTrader:
             return
         if self.feed_stale.get(pair) and not rnd:
             return  # stale feed: no new signal from old candles
-        if not self.pairs_on[pair] or not self._ctx_running():
+        if not self.pair_on(pair) or not self._ctx_running():
             # While stopped/OFF never signal; force a history sync
             # before this pair may signal again (Start / toggle ON).
             self._request_sync([pair])
@@ -4089,8 +4142,12 @@ class AutoTrader:
                 "started_at": iso(self.started_at),
                 "mode": self.mode,
                 "running_modes": sorted(self.running_modes),
-                "pairs_on": sorted(k for k, v in self.pairs_on.items()
-                                   if v),
+                "pairs_on": sorted(k for k in PAIRS if any(
+                    self.pair_on(k, m) for m in ("live", "paper"))),
+                "pairs_on_by_mode": {
+                    m: sorted(k for k, v in
+                              self._pairs_on_by_mode[m].items() if v)
+                    for m in ("live", "paper")},
                 "last_tick_at": iso(self.last_tick_at),
                 "last_tick_age_sec": (
                     None if self.last_tick_at is None
@@ -4141,7 +4198,7 @@ class AutoTrader:
                 "run_count": m.run_count, "n": cfg["n"],
                 "cooldown": m.cooldown_colour is not None,
                 "next_direction": None}
-        if not self.pairs_on.get(pair):
+        if not self.pair_on(pair, mode):
             return {**base, "state": "off", "label": "Off"}
         if not pair_market_open(pair, now_ms) \
                 and pair not in ctx["active"]:
@@ -4340,6 +4397,9 @@ class AutoTrader:
             return {
                 "exported_at": datetime.now(DHAKA).isoformat(),
                 "pairs_on": dict(self.pairs_on),
+                "pairs_on_by_mode": {
+                    m: dict(v) for m, v in
+                    self._pairs_on_by_mode.items()},
                 "pair_stakes": {
                     k: {"step1": v[1], "step2": v[2]}
                     for k, v in self.pair_stakes.items()},
@@ -4452,13 +4512,13 @@ class AutoTrader:
                   "buffer":buffer,
                   "status":("Safe" if buffer>bal*0.4 else
                             "Watch" if buffer>0 else "Danger"),
-                  "pairs_on":sum(1 for v in self.pairs_on.values() if v)}
+                  "pairs_on":sum(1 for v in self._pairs_on_by_mode["paper"].values() if v)}
         # regime: aligned run colours + recent STOP rate
         colours=[]
         for mode in ("paper","live"):
             ctx=self._contexts[mode]
             for pair,m in ctx["machines"].items():
-                if self.pairs_on.get(pair) and m.run_colour and m.run_count>=2:
+                if self.pair_on(pair, mode) and m.run_colour and m.run_count>=2:
                     colours.append(m.run_colour)
         green=colours.count("green"); red=colours.count("red")
         recent=[r for r in self.rounds[-30:] if r.get("fills")]
@@ -4473,14 +4533,14 @@ class AutoTrader:
                      for k,v in self.feed_source.items()
                      if v!="binance-past" or self.feed_stale.get(k)]
         # capital planner: suggestion only, by balance tiers
-        def plan(balance):
+        def plan(balance, mode="paper"):
             ranked=sorted(PAIRS,key=lambda k:self._PLAN_DD.get(k,60))
             chosen=[]; used=0.0
             for k in ranked:
                 dd=self._PLAN_DD.get(k,60)
                 if used+dd*0.55 <= balance*0.85 and len(chosen)<6:
                     chosen.append({"pair":k,"label":pair_label(k),
-                                   "est_dd":dd,"on":bool(self.pairs_on.get(k))})
+                                   "est_dd":dd,"on":bool(self.pair_on(k, mode))})
                     used+=dd*0.55
             return {"balance":balance,"suggested":chosen,
                     "est_combined_dd":round(used,2)}
@@ -4498,13 +4558,13 @@ class AutoTrader:
             for d in self.entry_decisions:
                 if d.get("mode")==mode and d.get("fill_result")=="unfilled":
                     r=str(d.get("reason") or "unknown").lower();k=("payout" if "payout" in r else "liquidity" if "liquid" in r or "-9000" in r else "balance" if "balance" in r else "other");rr[k]=rr.get(k,0)+1
-            ctx=self._contexts[mode]; cols=[m.run_colour for pair,m in ctx["machines"].items() if self.pairs_on.get(pair) and m.run_colour and m.run_count>=2]
+            ctx=self._contexts[mode]; cols=[m.run_colour for pair,m in ctx["machines"].items() if self.pair_on(pair, mode) and m.run_colour and m.run_count>=2]
             rec=[r for r in self.rounds if r.get("mode")==mode and r.get("fills")][-30:]
             dd=self.analytics(mode)["max_dd"]; mbal=bal if mode=="paper" else round(self.live_balance,2)
             buf=round(mbal-dd-open_risk,2)
             by_mode[mode]={"advance":advm,"miss_score":{"payout_misses":len(mm),"reasons":rr,"recent":mm[:10],**miss_pnl_summary([r for r in self.rounds if r.get("mode")==mode and r.get("result") in ("UNFILLED","STEP2_UNFILLED")])},
-              "miss_report":mm,"planner":plan(mbal),
-              "survival":{"balance":mbal,"demo_balance":bal,"max_dd":dd,"open_risk":open_risk,"buffer":buf,"status":("Safe" if buf>mbal*0.4 else "Watch" if buf>0 else "Danger"),"pairs_on":sum(1 for v in self.pairs_on.values() if v)},
+              "miss_report":mm,"planner":plan(mbal, mode),
+              "survival":{"balance":mbal,"demo_balance":bal,"max_dd":dd,"open_risk":open_risk,"buffer":buf,"status":("Safe" if buf>mbal*0.4 else "Watch" if buf>0 else "Danger"),"pairs_on":sum(1 for v in self._pairs_on_by_mode[mode].values() if v)},
               "regime":{"label":("Trending" if max(cols.count("green"),cols.count("red"))>=4 and abs(cols.count("green")-cols.count("red"))>=3 else "Sideways" if cols else "Calm"),"green_runs":cols.count("green"),"red_runs":cols.count("red"),"recent_rounds":len(rec),"recent_stops":sum(1 for r in rec if r.get("pnl",0)<=-2.99)}}
         # Dec28 notes: heatmap / advance saved / insight (suggestion
         # only, recomputed from ledger+decisions on every status call,
@@ -4540,7 +4600,7 @@ class AutoTrader:
             stake_sug=[]
             for k in PAIRS:
                 pr=[r for r in rows if r.get("pair")==k]
-                if not pr and not self.pairs_on.get(k): continue
+                if not pr and not self.pair_on(k, mode): continue
                 pnl=round(sum(float(r.get("pnl",0)) for r in pr),2)
                 wr=round(100*sum(1 for r in pr if r.get("pnl",0)>0)/len(pr),1) if pr else None
                 cur=self.pair_stakes[k]
@@ -4551,7 +4611,7 @@ class AutoTrader:
                 stake_sug.append({"pair":k,"label":pair_label(k),
                     "current":[cur[1],cur[2]],"pnl":pnl,"rounds":len(pr),
                     "win_rate":wr,"action":act,"why":why,
-                    "on":bool(self.pairs_on.get(k))})
+                    "on":bool(self.pair_on(k, mode))})
             scored=[x for x in heat if x["rounds"]>=3]
             best=max(scored,key=lambda x:x["pnl"],default=None)
             worst=min(scored,key=lambda x:x["pnl"],default=None)
@@ -4580,8 +4640,11 @@ class AutoTrader:
                 "backtest":{"actual_pnl":round(actual,2),
                             "flat_191_pnl":round(flat,2),
                             "rounds":len(rows)}}})
-        schedule=[{"pair":k,"label":pair_label(k),"on":bool(self.pairs_on.get(k)),
-                   "window":("17:00–03:00 Dhaka · US days" if k.startswith("NVDA") else "All day · suggestion only")} for k in PAIRS if self.pairs_on.get(k)]
+        schedule=[{"pair":k,"label":pair_label(k),
+                   "on":any(self.pair_on(k,m) for m in ("live","paper")),
+                   "live_on":self.pair_on(k,"live"),
+                   "demo_on":self.pair_on(k,"paper"),
+                   "window":("17:00–03:00 Dhaka · US days" if k.startswith("NVDA") else "All day · suggestion only")} for k in PAIRS if any(self.pair_on(k,m) for m in ("live","paper"))]
         return {"compare":comp,"quality":quality,"advance":advance,"by_mode":by_mode,"schedule":schedule,
                 "miss_score":miss_score,"survival":survival,
                 "regime":regime,"feed_alerts":feed_alerts,
@@ -4599,6 +4662,9 @@ class AutoTrader:
                                  "both": "Live + Demo Running"}[self.mode],
                 "live_available": self.live_available(),
                 "pairs_on": dict(self.pairs_on),
+                "pairs_on_by_mode": {
+                    m: dict(v) for m, v in
+                    self._pairs_on_by_mode.items()},
                 "pair_stakes": {
                     k: {"step1": v[1], "step2": v[2],
                         "max_loss": round(v[1] + v[2], 2)}
