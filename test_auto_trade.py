@@ -6313,7 +6313,7 @@ class LiveBalanceEditTest(unittest.TestCase):
         html = open("webapp.html", encoding="utf-8").read()
         self.assertIn("Edit Live Balance", html)
         self.assertIn("/api/auto/live-balance", html)
-        self.assertIn("coinImg(k) + BOT_PAIRS[k]", html)
+        self.assertIn("coinImg(k) + pairNameHtml(BOT_PAIRS[k])", html)
         self.assertNotIn("'<span>' + k + '</span>'", html)
 
 class ObservationDec28Test(unittest.TestCase):
@@ -6339,3 +6339,39 @@ class ObservationDec28Test(unittest.TestCase):
                     "Advance saved","drawLine"):
             self.assertIn(txt,html)
         self.assertNotIn("spark(k)",html)
+
+class Dec28EveningNotesTest(unittest.TestCase):
+    def test_live_notify_blur_and_miss_pnl(self):
+        sent=[]
+        t=make_trader(notify=lambda m: sent.append(m) or True)
+        self.assertTrue(t.settings["live_notifications"])
+        self.assertFalse(t.settings["blur_n"])
+        t.set_settings({"live_notifications":False,"blur_n":True})
+        self.assertTrue(t._notify_safe("live trade",mode="live"))
+        self.assertEqual(sent,[])
+        t.set_settings({"live_notifications":True})
+        t._notify_safe("live trade",mode="live")
+        self.assertEqual(sent,["live trade"])
+        t2=AutoTrader(state_file=t.state_file,notify=lambda m:None)
+        self.assertTrue(t2.settings["blur_n"])
+        # miss pnl: would-win profit + would-lose loss, tracked only
+        for i,(direction,colour,payout) in enumerate(
+                (("UP","green",2.0),("UP","red",2.0))):
+            rnd={"id":f"miss-{i}","pair":"ETH","direction":direction,
+                 "run_colour":"red","step":1,"state":"awaiting_entry",
+                 "candle_start_ms":1700000000000+i*900000,
+                 "mode":"paper","pnl":0.0,"fills":[],
+                 "started_ms":1700000000000,"last_payout":payout,
+                 "unfilled_reason":"payout band"}
+            t.active["ETH"]=rnd
+            t._finish_round("ETH",rnd,filled=False,
+                            last_colour=colour,miss_colour=colour)
+        ms=t.status()["observation"]["by_mode"]["paper"]["miss_score"]
+        self.assertEqual(ms["miss_profit_total"],1.0)
+        self.assertEqual(ms["miss_loss_total"],-1.0)
+        self.assertEqual(ms["miss_pnl_total"],0.0)
+        self.assertEqual(ms["miss_scored"],2)
+        html=open("webapp.html",encoding="utf-8").read()
+        for txt in ("setLiveNotify","setBlurN","pairNameHtml",
+                    "n-blur","Miss signal PnL","miss_pnl"):
+            self.assertIn(txt,html)

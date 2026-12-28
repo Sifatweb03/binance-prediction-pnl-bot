@@ -1228,6 +1228,12 @@ class AutoTrader:
         # notifications always ON.
         self.settings = {"daily_report": True,
                          "paper_notifications": False,
+                         # Live trade notifications On/Off (Sifat
+                         # Dec28 note; default ON, as before).
+                         "live_notifications": True,
+                         # Blur only the N=.. part of pair names
+                         # in the app (Sifat Dec28; default OFF).
+                         "blur_n": False,
                          "sound": True, "sound_style": "soft",
                          "ring_color": "auto",
                          # Advance entry: 15m/1H ON, 5m OFF (Sifat
@@ -1980,6 +1986,9 @@ class AutoTrader:
         """
         if mode == "paper" and not self.settings.get(
                 "paper_notifications"):
+            return True
+        if mode == "live" and not self.settings.get(
+                "live_notifications", True):
             return True
         try:
             return self.notify(text) is not False
@@ -3125,7 +3134,8 @@ class AutoTrader:
                 and candle["start_ms"] >= rnd["candle_start_ms"]:
             # Entry window candle already closed without a fill.
             self._finish_round(pair, rnd, filled=False,
-                               last_colour=candle["colour"])
+                               last_colour=candle["colour"],
+                               miss_colour=candle["colour"])
             return
         if self.feed_stale.get(pair) and not rnd:
             return  # stale feed: no new signal from old candles
@@ -3866,7 +3876,8 @@ class AutoTrader:
                                last_colour=candle["colour"],
                                result=result)
 
-    def _finish_round(self, pair, rnd, filled, last_colour, result=None):
+    def _finish_round(self, pair, rnd, filled, last_colour, result=None,
+                      miss_colour=None):
         if rnd["id"] in self.finished_rounds:
             # Idempotent: duplicate close calls (retry tick, candle
             # replay, state reload) must not add a second ledger row
@@ -3883,8 +3894,23 @@ class AutoTrader:
         if result in ("UNFILLED", "STEP2_UNFILLED"):
             reason = (rnd.get("unfilled_reason")
                       or "entry window passed without fill")
+        # Miss-signal PnL (Sifat Dec28): hypothetical amount if
+        # the missed step had filled, scored only when the real
+        # entry-candle colour is known (miss_colour). Profit
+        # amount on a would-win, loss amount on a would-lose.
+        # Never booked into PnL/balance; tracked for Observation.
+        miss_pnl = None
+        if result in ("UNFILLED", "STEP2_UNFILLED") \
+                and miss_colour in ("green", "red"):
+            stake = self.pair_stakes[pair][rnd["step"]]
+            payout = rnd.get("last_payout") or 1.91
+            won = (rnd["direction"] == "UP") == \
+                (miss_colour == "green")
+            miss_pnl = round(stake * (payout - 1) if won
+                             else -stake, 4)
         record = {
             "id": rnd["id"], "pair": pair, "direction": rnd["direction"],
+            "miss_pnl": miss_pnl,
             "mode": rnd["mode"], "result": result,
             "reason": reason,
             "advance": bool(rnd.get("advance")
@@ -4285,6 +4311,7 @@ class AutoTrader:
                     "reason": r.get("reason")
                     or "entry window passed without fill",
                     "payout": r.get("last_payout"),
+                    "miss_pnl": r.get("miss_pnl"),
                 })
         for d in self.entry_decisions:
             if mode and d.get("mode")!=mode: continue
@@ -4399,8 +4426,21 @@ class AutoTrader:
                      "liquidity" if "liquid" in r or "-9000" in r else
                      "balance" if "balance" in r else "other")
                 reasons[key]=reasons.get(key,0)+1
+        def miss_pnl_summary(rows):
+            scored=[r["miss_pnl"] for r in rows
+                    if r.get("miss_pnl") is not None]
+            return {"miss_pnl_total":round(sum(scored),2),
+                    "miss_profit_total":round(
+                        sum(x for x in scored if x>0),2),
+                    "miss_loss_total":round(
+                        sum(x for x in scored if x<0),2),
+                    "miss_scored":len(scored),
+                    "miss_unscored":len(rows)-len(scored)}
         miss_score={"payout_misses":len(misses),"reasons":reasons,
-                    "recent":misses[:10]}
+                    "recent":misses[:10],
+                    **miss_pnl_summary(
+                        [r for r in self.rounds if r.get("result")
+                         in ("UNFILLED","STEP2_UNFILLED")])}
         # survival: demo balance vs observed DD + open risk
         open_risk=round(sum(self.pair_stakes[r["pair"]][1]+self.pair_stakes[r["pair"]][2]
                             for r in self._all_active() if r.get("pair") in self.pair_stakes),2)
@@ -4462,7 +4502,7 @@ class AutoTrader:
             rec=[r for r in self.rounds if r.get("mode")==mode and r.get("fills")][-30:]
             dd=self.analytics(mode)["max_dd"]; mbal=bal if mode=="paper" else round(self.live_balance,2)
             buf=round(mbal-dd-open_risk,2)
-            by_mode[mode]={"advance":advm,"miss_score":{"payout_misses":len(mm),"reasons":rr,"recent":mm[:10]},
+            by_mode[mode]={"advance":advm,"miss_score":{"payout_misses":len(mm),"reasons":rr,"recent":mm[:10],**miss_pnl_summary([r for r in self.rounds if r.get("mode")==mode and r.get("result") in ("UNFILLED","STEP2_UNFILLED")])},
               "miss_report":mm,"planner":plan(mbal),
               "survival":{"balance":mbal,"demo_balance":bal,"max_dd":dd,"open_risk":open_risk,"buffer":buf,"status":("Safe" if buf>mbal*0.4 else "Watch" if buf>0 else "Danger"),"pairs_on":sum(1 for v in self.pairs_on.values() if v)},
               "regime":{"label":("Trending" if max(cols.count("green"),cols.count("red"))>=4 and abs(cols.count("green")-cols.count("red"))>=3 else "Sideways" if cols else "Calm"),"green_runs":cols.count("green"),"red_runs":cols.count("red"),"recent_rounds":len(rec),"recent_stops":sum(1 for r in rec if r.get("pnl",0)<=-2.99)}}
