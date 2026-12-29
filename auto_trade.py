@@ -4626,6 +4626,93 @@ one tick thread, Live first."""
                                 -sum(float(f.get("stake",0)) for f in legs[:-1]),2)
                 else:
                     flat+=float(r.get("pnl",0))
+            # Dec30 notes: Advance on/off per timeframe, advance
+            # floor and weak-filter suggestions. All maths stays
+            # internal (ledger + decisions); UI shows only the
+            # suggestion. Nothing here changes any setting.
+            adv_sug=[]; floor_sug=[]
+            for tf,tf_label in ((300,"5m"),(900,"15m"),(3600,"1H")):
+                pairs_tf=[k for k,c in PAIRS.items()
+                          if c["tf_sec"]==tf]
+                trows=[r for r in rows if r.get("pair") in pairs_tf]
+                tadv=[r for r in trows if r.get("advance")
+                      or r.get("step2_advance")
+                      or any(f.get("advance")
+                             for f in r.get("fills",[]))]
+                ts2=[r for r in trows
+                     if any(f.get("step")==2 and f.get("advance")
+                            for f in r.get("fills",[]))]
+                tsaved=sum(float(r.get("pnl",0))+
+                           float((r.get("fills") or [{}])[0]
+                                 .get("stake",1)) for r in ts2)
+                adv_pay=[float(f["payout"]) for r in trows
+                         for f in r.get("fills",[])
+                         if f.get("advance") and f.get("payout")]
+                nor_pay=[float(f["payout"]) for r in trows
+                         for f in r.get("fills",[])
+                         if not f.get("advance") and f.get("payout")]
+                # payout drag: advance wins paid less than normal avg
+                drag=0.0
+                if adv_pay and nor_pay:
+                    gap=max(0.0,avg(nor_pay)-avg(adv_pay))
+                    drag=sum(float(f.get("stake",1))*gap
+                             for r in tadv if r.get("pnl",0)>0
+                             for f in r.get("fills",[])
+                             if f.get("advance"))
+                net=tsaved-drag
+                adv_pnl=sum(float(r.get("pnl",0)) for r in tadv)
+                locks=[r for r in trows
+                       if r.get("result")=="STEP2_UNFILLED"]
+                cur_on=bool(self.settings.get(
+                    ADVANCE_SETTING_KEYS[tf]))
+                if cur_on:
+                    sug=("Consider turning OFF"
+                         if len(tadv)>=12 and net<-5 and adv_pnl<0
+                         else "Keep ON")
+                else:
+                    sug=("Consider turning ON"
+                         if len(locks)>=3 else "Keep OFF")
+                adv_sug.append({"tf":tf_label,"on":cur_on,
+                                "suggestion":sug})
+                tdec=[d for d in dec if d.get("pair") in pairs_tf
+                      and d.get("kind")=="advance"]
+                near2=[d for d in tdec if d.get("step")==2
+                       and d.get("next_payout")
+                       and 1.75<=float(d["next_payout"])
+                       <self.pair_settings_for(
+                           d["pair"])["advance_step2_min"]]
+                near1=[float(d["next_payout"]) for d in tdec
+                       if d.get("step")==1 and d.get("next_payout")
+                       and 0<self.pair_settings_for(
+                           d["pair"])["advance_step1_min"]
+                       -float(d["next_payout"])<=0.10]
+                would_win=sum(1 for r in trows
+                              if r.get("result") in
+                              ("UNFILLED","STEP2_UNFILLED")
+                              and (r.get("miss_pnl") or 0)>0)
+                if near2 and locks:
+                    fsug="Lower step 2 floor to 1.75x"
+                elif len(near1)>=8 and would_win>=4:
+                    med=sorted(near1)[len(near1)//2]
+                    fsug=(f"Consider step 1 floor "
+                          f"{max(1.75,round(med,2)):.2f}x")
+                elif (len(tadv)>=12 and adv_pay
+                      and avg(adv_pay)<1.80 and adv_pnl<-5):
+                    fsug="Consider raising floor"
+                else:
+                    fsug="Keep floors"
+                floor_sug.append({"tf":tf_label,"suggestion":fsug})
+            filter_sug=[]
+            for k in WEAK_SIGNAL_FILTER:
+                cur=bool(self.pair_settings_for(k)
+                         ["weak_filter_enabled"])
+                # No counterfactual outcome is stored for skipped
+                # signals, so never suggest OFF on guesswork: the
+                # filter is backtest-proven; only flag it if off.
+                filter_sug.append({
+                    "pair":k,"label":pair_label(k),"on":cur,
+                    "suggestion":("Keep ON" if cur
+                                  else "Consider turning ON")})
             by_mode[mode].update({
               "hour_heatmap":heat,
               "advance_saved":{"advance_rounds":len(adv_rounds),
@@ -4636,6 +4723,9 @@ one tick thread, Live first."""
                 "liquidity":[{"pair":k,"label":pair_label(k),"misses":v}
                              for k,v in sorted(liq.items(),key=lambda x:-x[1])],
                 "stake_suggestions":stake_sug,
+                "advance_suggestions":adv_sug,
+                "advance_floor_suggestions":floor_sug,
+                "filter_suggestions":filter_sug,
                 "best_hour":best,"worst_hour":worst,
                 "backtest":{"actual_pnl":round(actual,2),
                             "flat_191_pnl":round(flat,2),

@@ -6404,3 +6404,43 @@ class SeparatePairToggle20261229Test(unittest.TestCase):
         html=open("webapp.html",encoding="utf-8").read()
         self.assertIn("pairs_on_by_mode",html)
         self.assertIn('mode: modeKey',html)
+
+class AdvanceFilterSuggestion20261230Test(unittest.TestCase):
+    def test_suggestions_only_no_setting_change(self):
+        t=make_trader()
+        before=dict(t.settings)
+        # step2 lock + near-floor quote -> lower step2 floor (15m)
+        t.rounds=[{"pair":"ETH","mode":"paper","pnl":-1.0,
+                   "result":"STEP2_UNFILLED","finished_ms":1700000000000,
+                   "fills":[{"step":1,"stake":1,"payout":2.0}]}]
+        t.set_pair_settings("ETH",{"advance_step2_min":1.82})
+        t.entry_decisions=[{"mode":"paper","pair":"ETH","kind":"advance",
+                            "step":2,"next_payout":1.80,
+                            "decision":"entry_skipped"}]
+        ins=t.status()["observation"]["by_mode"]["paper"]["insight"]
+        self.assertEqual([x["tf"] for x in ins["advance_suggestions"]],
+                         ["5m","15m","1H"])
+        floor={x["tf"]:x["suggestion"]
+               for x in ins["advance_floor_suggestions"]}
+        self.assertEqual(floor["15m"],"Lower step 2 floor to 1.75x")
+        self.assertEqual(floor["5m"],"Keep floors")
+        filt={x["pair"]:x["suggestion"]
+              for x in ins["filter_suggestions"]}
+        self.assertEqual(filt,{"ETH":"Keep ON","BTC15":"Keep ON"})
+        # suggestion only: nothing auto-changed
+        self.assertEqual(t.settings,before)
+        self.assertEqual(
+            t.pair_settings_for("ETH")["advance_step2_min"],1.82)
+        # filter off -> suggest on, still no auto change
+        t.set_pair_settings("BTC15",{"weak_filter_enabled":False})
+        ins=t.status()["observation"]["by_mode"]["paper"]["insight"]
+        filt={x["pair"]:x["suggestion"]
+              for x in ins["filter_suggestions"]}
+        self.assertEqual(filt["BTC15"],"Consider turning ON")
+        self.assertFalse(
+            t.pair_settings_for("BTC15")["weak_filter_enabled"])
+        html=open("webapp.html",encoding="utf-8").read()
+        for txt in ("Advance suggestion","Advance floor suggestion",
+                    "Filter suggestion","obsAdvSug","obsFloorSug",
+                    "obsFilterSug"):
+            self.assertIn(txt,html)

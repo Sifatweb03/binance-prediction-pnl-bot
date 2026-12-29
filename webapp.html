@@ -596,6 +596,9 @@ body.font-small{font-size:14px}body.font-large{font-size:17px}body.font-large .s
 <div><h2>Capital planner</h2><div id="obsPlanner"></div></div>
 <div><h2>Stake suggestion by pair</h2><div id="obsStake"></div></div>
 <div><h2>Time suggestion</h2><div id="obsTime"></div></div>
+<div><h2>Advance suggestion</h2><div id="obsAdvSug"></div></div>
+<div><h2>Advance floor suggestion</h2><div id="obsFloorSug"></div></div>
+<div><h2>Filter suggestion</h2><div id="obsFilterSug"></div></div>
 <div><h2>Backtest</h2><button class="big-btn" id="obsBacktestBtn" data-sound="none">Run ledger backtest</button><div id="obsBacktest"></div></div>
 <div class="obs-sec">QUALITY</div>
 <div><h2>Advance report</h2><div id="obsAdvance"></div></div>
@@ -2206,6 +2209,9 @@ function renderObservation(st){
  $("obsLiquidity").innerHTML=(ins.liquidity&&ins.liquidity.length)?ins.liquidity.map(x=>obsRow(coinImg(x.pair)+pairNameHtml(x.label),"liquidity misses",x.misses)).join(""):'<div class="empty"><span class="eic">✅</span>No liquidity misses</div>';
  $("obsStake").innerHTML=(ins.stake_suggestions||[]).map(x=>obsRow(coinImg(x.pair)+pairNameHtml(x.label),"$"+x.current[0]+"/$"+x.current[1]+" · "+x.rounds+"r · "+money(x.pnl),x.action)).join("")||'<div class="empty">No data yet</div>';
  $("obsTime").innerHTML=ins.best_hour?obsRow("Best hour",ins.best_hour.rounds+" rounds",String(ins.best_hour.hour).padStart(2,"0")+":00 · "+money(ins.best_hour.pnl))+obsRow("Worst hour",ins.worst_hour.rounds+" rounds",String(ins.worst_hour.hour).padStart(2,"0")+":00 · "+money(ins.worst_hour.pnl)):'<div class="empty">More rounds needed</div>';
+ $("obsAdvSug").innerHTML=(ins.advance_suggestions||[]).map(x=>obsRow("Advance "+x.tf,"",x.suggestion)).join("")||'<div class="empty">No data yet</div>';
+ $("obsFloorSug").innerHTML=(ins.advance_floor_suggestions||[]).map(x=>obsRow("Advance "+x.tf,"",x.suggestion)).join("")||'<div class="empty">No data yet</div>';
+ $("obsFilterSug").innerHTML=(ins.filter_suggestions||[]).map(x=>obsRow(coinImg(x.pair)+pairNameHtml(x.label),"",x.suggestion)).join("")||'<div class="empty">No data yet</div>';
  const bt=ins.backtest||{};$("obsBacktestBtn").onclick=()=>{$("obsBacktest").innerHTML=obsRow("Actual ledger PnL",bt.rounds+" rounds",money(bt.actual_pnl||0))+obsRow("Flat 1.91x backtest","same rounds · paper",money(bt.flat_191_pnl||0));};
  const pl=(m.planner)||o.planner.demo;
  $("obsPlanner").innerHTML=obsRow("For $"+Number(pl.balance).toFixed(0)+" balance","est. Drawdown $"+pl.est_combined_dd,"")+pl.suggested.map(x=>obsRow(coinImg(x.pair)+pairNameHtml(x.label),"est. DD $"+x.est_dd,x.on?"ON":"OFF")).join("");
