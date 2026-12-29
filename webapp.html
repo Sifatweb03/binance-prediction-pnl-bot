@@ -211,6 +211,9 @@ position:relative;transition:background .32s;flex:none}
 border-radius:50%;background:#fff;transition:left .34s var(--spring);
 box-shadow:0 2px 8px rgba(0,0,0,.35)}
 .switch.on{background:var(--gold)}.switch.on::after{left:25px}
+.pair-card .switch{background:linear-gradient(180deg,rgba(120,120,128,.42),rgba(120,120,128,.30));box-shadow:inset 0 1px 3px rgba(0,0,0,.35),inset 0 -1px 0 rgba(255,255,255,.08)}
+.pair-card .switch::after{background:linear-gradient(180deg,#ffffff,#e8e8ec);box-shadow:0 3px 8px rgba(0,0,0,.35),0 1px 2px rgba(0,0,0,.25),inset 0 1px 0 #fff}
+.pair-card .switch.on{background:linear-gradient(180deg,#3ddc74,#22b84f 55%,#159947);box-shadow:inset 0 1px 3px rgba(0,0,0,.28),inset 0 -1px 0 rgba(255,255,255,.22)}
 .round-row{display:flex;gap:9px;align-items:center;background:var(--panel);
 border:1px solid var(--border);border-radius:15px;padding:13px 16px;margin-bottom:8px;font-size:14.5px}
 .round-row .amt{margin-left:auto;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap;flex:0 0 auto}
@@ -441,6 +444,22 @@ body.font-small{font-size:14px}body.font-large{font-size:17px}body.font-large .s
 .graph polyline.draw{stroke-dasharray:1200;stroke-dashoffset:1200;animation:drawLine .7s ease forwards}
 @keyframes drawLine{to{stroke-dashoffset:0}}
 .n-blur{filter:blur(5px);display:inline-block}
+/* Dec30 Observation new-gen premium: scoped, cheap paint,
+   transform/opacity only, no glow, no extra blur */
+#view-observation h1{letter-spacing:-.02em}
+#view-observation .obs-sec{display:flex;align-items:center;gap:10px;margin:26px 0 2px}
+#view-observation .obs-sec::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,rgba(240,185,11,.45),transparent)}
+#view-observation h2{display:flex;align-items:center;gap:8px;font-size:15px;letter-spacing:.01em}
+#view-observation h2::before{content:"";width:3px;height:15px;border-radius:99px;background:linear-gradient(180deg,var(--gold),rgba(240,185,11,.25))}
+#view-observation .stat,#view-observation .round-row{border-radius:18px;border:1px solid rgba(255,255,255,.07);background:linear-gradient(155deg,rgba(255,255,255,.055),rgba(255,255,255,.018) 55%,rgba(240,185,11,.03));box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 6px 18px rgba(0,0,0,.20)}
+#view-observation .round-row{padding:12px 14px;margin-bottom:7px;transition:transform .18s var(--ease)}
+#view-observation .round-row:active{transform:scale(.985)}
+#view-observation .amt{font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+#view-observation .heat div{border-radius:12px;border:1px solid rgba(255,255,255,.05)}
+#view-observation .seg{border-radius:16px}
+#view-observation .meter{height:8px}
+body.light #view-observation .stat,body.light #view-observation .round-row{background:linear-gradient(155deg,#fff,#f6f7f9);border-color:rgba(0,0,0,.06);box-shadow:0 4px 14px rgba(0,0,0,.07)}
+@media (prefers-reduced-motion:reduce){#view-observation .round-row{transition:none}}
 </style>
 </head>
 <body>
@@ -1563,7 +1582,7 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
         : "";
       card.innerHTML = '<div class="top"><span>' + coinImg(k) + pairNameHtml(BOT_PAIRS[k])
         + ' <span class="ct" style="color:var(--gray);font-size:12px">'
-        + (on ? "ON" : "OFF") + '</span></span><span class="switch'
+        + (on ? "ON" : "OFF") + '</span></span><span class="switch pair-switch'
         + (on ? " on" : "") + '"></span></div>' + runHtml
         + '<div class="stake-row"><label>Step 1 $</label>'
         + '<input type="number" inputmode="decimal" min="0.5" max="5" '
@@ -2209,9 +2228,10 @@ function renderObservation(st){
  $("obsLiquidity").innerHTML=(ins.liquidity&&ins.liquidity.length)?ins.liquidity.map(x=>obsRow(coinImg(x.pair)+pairNameHtml(x.label),"liquidity misses",x.misses)).join(""):'<div class="empty"><span class="eic">✅</span>No liquidity misses</div>';
  $("obsStake").innerHTML=(ins.stake_suggestions||[]).map(x=>obsRow(coinImg(x.pair)+pairNameHtml(x.label),"$"+x.current[0]+"/$"+x.current[1]+" · "+x.rounds+"r · "+money(x.pnl),x.action)).join("")||'<div class="empty">No data yet</div>';
  $("obsTime").innerHTML=ins.best_hour?obsRow("Best hour",ins.best_hour.rounds+" rounds",String(ins.best_hour.hour).padStart(2,"0")+":00 · "+money(ins.best_hour.pnl))+obsRow("Worst hour",ins.worst_hour.rounds+" rounds",String(ins.worst_hour.hour).padStart(2,"0")+":00 · "+money(ins.worst_hour.pnl)):'<div class="empty">More rounds needed</div>';
- $("obsAdvSug").innerHTML=(ins.advance_suggestions||[]).map(x=>obsRow("Advance "+x.tf,"",x.suggestion)).join("")||'<div class="empty">No data yet</div>';
- $("obsFloorSug").innerHTML=(ins.advance_floor_suggestions||[]).map(x=>obsRow("Advance "+x.tf,"",x.suggestion)).join("")||'<div class="empty">No data yet</div>';
- $("obsFilterSug").innerHTML=(ins.filter_suggestions||[]).map(x=>obsRow(coinImg(x.pair)+pairNameHtml(x.label),"",x.suggestion)).join("")||'<div class="empty">No data yet</div>';
+ const sugIcon=s=>/OFF/.test(s)&&!/Keep ON/.test(s)?"🛑 "+s:(/Keep/.test(s)?"✅ "+s:s);
+ $("obsAdvSug").innerHTML=(ins.advance_suggestions||[]).map(x=>obsRow("Advance "+x.tf,"",sugIcon(x.suggestion))).join("")||'<div class="empty">No data yet</div>';
+ $("obsFloorSug").innerHTML=(ins.advance_floor_suggestions||[]).map(x=>obsRow("Advance "+x.tf,"",sugIcon(x.suggestion))).join("")||'<div class="empty">No data yet</div>';
+ $("obsFilterSug").innerHTML=(ins.filter_suggestions||[]).map(x=>obsRow(coinImg(x.pair)+pairNameHtml(x.label),"",sugIcon(x.suggestion))).join("")||'<div class="empty">No data yet</div>';
  const bt=ins.backtest||{};$("obsBacktestBtn").onclick=()=>{$("obsBacktest").innerHTML=obsRow("Actual ledger PnL",bt.rounds+" rounds",money(bt.actual_pnl||0))+obsRow("Flat 1.91x backtest","same rounds · paper",money(bt.flat_191_pnl||0));};
  const pl=(m.planner)||o.planner.demo;
  $("obsPlanner").innerHTML=obsRow("For $"+Number(pl.balance).toFixed(0)+" balance","est. Drawdown $"+pl.est_combined_dd,"")+pl.suggested.map(x=>obsRow(coinImg(x.pair)+pairNameHtml(x.label),"est. DD $"+x.est_dd,x.on?"ON":"OFF")).join("");

@@ -4666,13 +4666,20 @@ one tick thread, Live first."""
                 cur_on=bool(self.settings.get(
                     ADVANCE_SETTING_KEYS[tf]))
                 if cur_on:
-                    sug=("Consider turning OFF"
-                         if len(tadv)>=12 and net<-5 and adv_pnl<0
-                         else "Keep ON")
+                    # Sifat Dec30: never suggest OFF on a small
+                    # sample; need 100+ advance rounds first.
+                    if len(tadv)<100:
+                        sug=(f"Collecting data — Keep ON "
+                             f"({len(tadv)}/100)")
+                    elif net<-5 and adv_pnl<0:
+                        sug="Consider turning OFF"
+                    else:
+                        sug="Keep ON"
                 else:
-                    sug=("Consider turning ON"
+                    sug=(f"Consider turning ON ({len(locks)} locks)"
                          if len(locks)>=3 else "Keep OFF")
                 adv_sug.append({"tf":tf_label,"on":cur_on,
+                                "advance_rounds":len(tadv),
                                 "suggestion":sug})
                 tdec=[d for d in dec if d.get("pair") in pairs_tf
                       and d.get("kind")=="advance"]
@@ -4690,15 +4697,23 @@ one tick thread, Live first."""
                               if r.get("result") in
                               ("UNFILLED","STEP2_UNFILLED")
                               and (r.get("miss_pnl") or 0)>0)
-                if near2 and locks:
+                # Thresholds sized per suggestion type (Dec30):
+                # floor moves need less data than Advance OFF
+                # (100) because the quote/lock mechanism is
+                # direct, but never act on a single event.
+                if len(near2)>=3 and len(locks)>=2:
                     fsug="Lower step 2 floor to 1.75x"
                 elif len(near1)>=8 and would_win>=4:
                     med=sorted(near1)[len(near1)//2]
                     fsug=(f"Consider step 1 floor "
                           f"{max(1.75,round(med,2)):.2f}x")
-                elif (len(tadv)>=12 and adv_pay
+                elif (len(tadv)>=30 and adv_pay
                       and avg(adv_pay)<1.80 and adv_pnl<-5):
                     fsug="Consider raising floor"
+                elif near2 or locks:
+                    fsug=(f"Collecting data — Keep floors "
+                          f"({len(near2)}/3 quotes, "
+                          f"{len(locks)}/2 locks)")
                 else:
                     fsug="Keep floors"
                 floor_sug.append({"tf":tf_label,"suggestion":fsug})

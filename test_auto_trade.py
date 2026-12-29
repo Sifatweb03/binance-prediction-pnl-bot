@@ -6422,6 +6422,21 @@ class AdvanceFilterSuggestion20261230Test(unittest.TestCase):
                          ["5m","15m","1H"])
         floor={x["tf"]:x["suggestion"]
                for x in ins["advance_floor_suggestions"]}
+        self.assertTrue(floor["15m"].startswith(
+            "Collecting data — Keep floors"))
+        # 3 near-floor quotes + 2 locks -> floor suggestion
+        t.rounds+= [{"pair":"ETH","mode":"paper","pnl":-1.0,
+                     "result":"STEP2_UNFILLED",
+                     "finished_ms":1700000001000,
+                     "fills":[{"step":1,"stake":1,"payout":2.0}]}]
+        t.entry_decisions+= [
+            {"mode":"paper","pair":"ETH","kind":"advance","step":2,
+             "next_payout":1.79,"decision":"entry_skipped"},
+            {"mode":"paper","pair":"ETH","kind":"advance","step":2,
+             "next_payout":1.78,"decision":"entry_skipped"}]
+        ins=t.status()["observation"]["by_mode"]["paper"]["insight"]
+        floor={x["tf"]:x["suggestion"]
+               for x in ins["advance_floor_suggestions"]}
         self.assertEqual(floor["15m"],"Lower step 2 floor to 1.75x")
         self.assertEqual(floor["5m"],"Keep floors")
         filt={x["pair"]:x["suggestion"]
@@ -6442,5 +6457,28 @@ class AdvanceFilterSuggestion20261230Test(unittest.TestCase):
         html=open("webapp.html",encoding="utf-8").read()
         for txt in ("Advance suggestion","Advance floor suggestion",
                     "Filter suggestion","obsAdvSug","obsFloorSug",
-                    "obsFilterSug"):
+                    "obsFilterSug","sugIcon","pair-switch",
+                    "#22b84f","Dec30 Observation new-gen"):
             self.assertIn(txt,html)
+
+    def test_advance_off_needs_100_rounds(self):
+        t=make_trader()
+        def adv_rounds(n):
+            return [{"pair":"ETH","mode":"paper","pnl":-3.0,
+                     "result":"STOP","finished_ms":1700000000000+i,
+                     "advance":True,"step2_advance":True,
+                     "fills":[{"step":1,"stake":1,"payout":2.0},
+                              {"step":2,"stake":2,"payout":1.8,
+                               "advance":True}]}
+                    for i in range(n)]
+        t.rounds=adv_rounds(99)
+        ins=t.status()["observation"]["by_mode"]["paper"]["insight"]
+        sug={x["tf"]:x["suggestion"]
+             for x in ins["advance_suggestions"]}
+        self.assertEqual(sug["15m"],
+                         "Collecting data — Keep ON (99/100)")
+        t.rounds=adv_rounds(100)
+        ins=t.status()["observation"]["by_mode"]["paper"]["insight"]
+        sug={x["tf"]:x["suggestion"]
+             for x in ins["advance_suggestions"]}
+        self.assertEqual(sug["15m"],"Consider turning OFF")
