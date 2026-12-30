@@ -6546,5 +6546,6 @@ class AdvanceFilterSuggestion20261230Test(unittest.TestCase):
         html=open("webapp.html",encoding="utf-8").read()
         for txt in ("obsTabs","obs-overview","obs-charts","obs-insight",
                     "obs-quality","obs-pairs","obs-card","obsCollapsed",
-                    "position:sticky"):
+                    "position:sticky","anim-ic","ic-pulse","ic-bars",
+                    "navBlink","sug-keep","live-pulse","adv-tag"):
             self.assertIn(txt,html)

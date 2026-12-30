@@ -472,6 +472,59 @@ body.light #view-observation .stat,body.light #view-observation .round-row{backg
 #view-observation .obs-card.collapsed h2::after{transform:rotate(0deg)}
 #view-observation .obs-card.collapsed>*:not(h2){display:none!important}
 @media (prefers-reduced-motion:reduce){.obs-tabs button,#view-observation h2::after{transition:none}}
+/* Dec30 animated symbols */
+.anim-ic{display:inline-flex;flex:none;width:19px;height:19px;color:var(--gold);vertical-align:-4px}
+.anim-ic svg{width:100%;height:100%;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;overflow:visible}
+.obs-tabs button{display:inline-flex;align-items:center;gap:6px}
+.obs-tabs .anim-ic{width:15px;height:15px;color:inherit}
+#view-observation.show .anim-ic.ic-pulse svg,.obs-tabs button.active .anim-ic.ic-pulse svg{animation:icPulse 2.2s ease-in-out infinite}
+#view-observation.show .anim-ic.ic-float svg,.obs-tabs button.active .anim-ic.ic-float svg{animation:icFloat 2.8s ease-in-out infinite}
+#view-observation.show .anim-ic.ic-bob svg{animation:icBob 2.4s ease-in-out infinite}
+#view-observation.show .anim-ic.ic-swing svg,.obs-tabs button.active .anim-ic.ic-swing svg{animation:icSwing 3s ease-in-out infinite;transform-origin:50% 15%}
+#view-observation.show .anim-ic.ic-spark svg,.obs-tabs button.active .anim-ic.ic-spark svg{animation:icSpark 2.6s ease-in-out infinite}
+#view-observation.show .anim-ic.ic-advance svg{animation:icAdvance 1.8s ease-in-out infinite}
+#view-observation.show .anim-ic.ic-wave svg{animation:icWave 2.6s ease-in-out infinite}
+#view-observation.show .anim-ic.ic-flip svg{animation:icFlip 3.4s ease-in-out infinite}
+#view-observation.show .anim-ic.ic-clock svg{animation:icClock 5s ease-in-out infinite;transform-origin:center}
+#view-observation.show .anim-ic.ic-check .ic-tick{stroke-dasharray:12;stroke-dashoffset:12;animation:icTick 2.8s ease-in-out infinite}
+#view-observation.show .anim-ic.ic-draw .ic-line{stroke-dasharray:26;stroke-dashoffset:26;animation:icTick 3.2s ease-in-out infinite}
+.anim-ic.ic-bars .b1,.anim-ic.ic-bars .b2,.anim-ic.ic-bars .b3{transform-box:fill-box;transform-origin:50% 100%}
+#view-observation.show .anim-ic.ic-bars .b1,.obs-tabs button.active .anim-ic.ic-bars .b1{animation:icBar 2.2s ease-in-out infinite}
+#view-observation.show .anim-ic.ic-bars .b2,.obs-tabs button.active .anim-ic.ic-bars .b2{animation:icBar 2.2s ease-in-out .25s infinite}
+#view-observation.show .anim-ic.ic-bars .b3,.obs-tabs button.active .anim-ic.ic-bars .b3{animation:icBar 2.2s ease-in-out .5s infinite}
+@keyframes icPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.14)}}
+@keyframes icFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-2.5px)}}
+@keyframes icBob{0%,100%{transform:translateY(0) rotate(-2deg)}50%{transform:translateY(-2px) rotate(2deg)}}
+@keyframes icSwing{0%,100%{transform:rotate(-5deg)}50%{transform:rotate(5deg)}}
+@keyframes icSpark{0%,100%{transform:scale(1) rotate(0)}50%{transform:scale(1.16) rotate(10deg)}}
+@keyframes icAdvance{0%,100%{transform:translateX(-1.5px);opacity:.75}50%{transform:translateX(1.5px);opacity:1}}
+@keyframes icWave{0%,100%{transform:translateX(-1px)}50%{transform:translateX(1px)}}
+@keyframes icFlip{0%,72%,100%{transform:scaleX(1)}86%{transform:scaleX(-1)}}
+@keyframes icClock{0%,100%{transform:rotate(-4deg)}50%{transform:rotate(4deg)}}
+@keyframes icTick{0%{stroke-dashoffset:26}45%,100%{stroke-dashoffset:0}}
+@keyframes icBar{0%,100%{transform:scaleY(.72)}50%{transform:scaleY(1)}}
+.sug-keep,.sug-stop{display:inline-block;animation:icPulse 2.2s ease-in-out infinite}
+.sug-stop{animation-duration:1.6s}
+.adv-tag{display:inline-block;animation:icAdvance 1.8s ease-in-out infinite}
+.live-pulse{display:inline-block;animation:icPulse 1.5s ease-in-out infinite}
+.demo-bob{display:inline-block;animation:icBob 2.6s ease-in-out infinite}
+#themeBtn{animation:icFloat 3.4s ease-in-out infinite}
+.empty .eic{animation:floaty 2.8s ease-in-out infinite!important}
+.coin{transition:transform .35s var(--spring)}
+.round-row:active .coin,.pair:active .coin{transform:rotate(-14deg) scale(1.12)}
+nav.bottom button.active:nth-child(1) svg{animation:navBob 2.4s ease-in-out infinite}
+nav.bottom button.active:nth-child(2) svg{animation:navBars 2.2s ease-in-out infinite;transform-origin:50% 90%}
+nav.bottom button.active:nth-child(3) svg{animation:navSlide 2.6s ease-in-out infinite}
+nav.bottom button.active:nth-child(4) svg{animation:navBob 1.9s ease-in-out infinite}
+nav.bottom button.active:nth-child(5) svg{animation:navBlink 3.6s ease-in-out infinite;transform-origin:center}
+nav.bottom button.active:nth-child(6) svg{animation:navGear 7s linear infinite}
+@keyframes navBob{0%,100%{transform:translateY(-3px) scale(1.14)}50%{transform:translateY(-5px) scale(1.14)}}
+@keyframes navBars{0%,100%{transform:translateY(-3px) scale(1.14,1.05)}50%{transform:translateY(-3px) scale(1.14,1.22)}}
+@keyframes navSlide{0%,100%{transform:translate(-4px,-3px) scale(1.14)}50%{transform:translate(-2px,-3px) scale(1.14)}}
+@keyframes navBlink{0%,88%,100%{transform:translateY(-3px) scale(1.14,1.14)}93%{transform:translateY(-3px) scale(1.14,.18)}}
+@keyframes navGear{from{transform:translateY(-3px) scale(1.14) rotate(0)}to{transform:translateY(-3px) scale(1.14) rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.anim-ic svg,.anim-ic .b1,.anim-ic .b2,.anim-ic .b3,.sug-keep,.sug-stop,.adv-tag,.live-pulse,.demo-bob,#themeBtn,nav.bottom button.active svg{animation:none!important}}
+
 
 </style>
 </head>
@@ -1561,7 +1614,7 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
     return '<div class="round-row open-row"><svg class="ring" viewBox="0 0 44 44"><circle class="bgc" cx="22" cy="22" r="18"/><circle class="fgc" data-ring="'+r.settle_at_ms+'" data-ring-start="'+(r.candle_start_ms||0)+'" data-ring-tf="'+(r.tf_sec||0)+'" cx="22" cy="22" r="18" stroke-dasharray="113" stroke-dashoffset="0"/><text x="22" y="23"></text></svg><span>'
       + (r.mode === "live" ? "🔴" : "🧪") + " "
       + pairNameHtml(r.label || r.pair) + " " + dir
-      + (r.advance ? ' <span class="ct">⏩ ADVANCE</span>' : '')
+      + (r.advance ? ' <span class="ct adv-tag">⏩ ADVANCE</span>' : '')
       + '<br><span class="ct">' + detail + " · " + (r.mode === "live" ? "live" : "demo")
       + (r.candle_start_ms?' · '+tradeTime(r.candle_start_ms):'')+'</span></span><span class="amt">' + state
       + (r.live_payout
@@ -1659,7 +1712,7 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
     ? _rr.map(r =>
         '<div class="round-row"><span>' + (r.pnl > 0 ? "🟢" : r.pnl < 0 ? "🔴" : "⚪")
         + " " + pairNameHtml(BOT_PAIRS[r.pair]||r.label||r.pair) + " " + r.direction + " " + r.result
-        + (r.advance ? ' <span class="ct">⏩ ADVANCE'
+        + (r.advance ? ' <span class="ct adv-tag">⏩ ADVANCE'
            + (r.advance_flip ? " (flipped)" : "") + '</span>' : '')
         + ' <span class="ct">(' + r.mode + ')</span>'
         + (r.finished_ms||r.started_ms ? '<br><span class="ct">'+tradeTime(r.finished_ms||r.started_ms)+'</span>' : '') + (r.reason ? '<br><span class="ct">' + r.reason + '</span>' : '')
@@ -2227,6 +2280,67 @@ let obsMode=(viewMode==="live"?"real":"demo");
   h.onclick=()=>{card.classList.toggle("collapsed");saved[key]=card.classList.contains("collapsed");try{localStorage.setItem("obsCollapsed",JSON.stringify(saved));}catch(e){}};
  });
 })();
+
+/* Dec30 animated symbols */
+(function(){
+const P={
+ overview:['ic-pulse','<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.6"/>'],
+ charts:['ic-bars','<path class="b1" d="M5 20v-7"/><path class="b2" d="M11 20V5"/><path class="b3" d="M17 20v-10"/><path d="M3 20h18"/>'],
+ insight:['ic-spark','<path d="M12 3l1.9 5.4L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.6z"/><path d="M19 16v4M17 18h4"/>'],
+ quality:['ic-check','<path d="M12 3l7 2.6V12c0 4.2-3 7.2-7 9-4-1.8-7-4.8-7-9V5.6z"/><path class="ic-tick" d="m9 12 2.2 2.2L15.5 10"/>'],
+ pairs:['ic-swing','<circle cx="9" cy="12" r="5.5"/><circle cx="16" cy="12" r="5.5"/>'],
+ swap:['ic-wave','<path d="M4 8h13M13 4l4 4-4 4M20 16H7M11 12l-4 4 4 4"/>'],
+ heart:['ic-pulse','<path d="M12 20s-7-4.3-9-9c-1.2-3 .8-6.5 4-6.5 2 0 3.6 1.1 5 3 1.4-1.9 3-3 5-3 3.2 0 5.2 3.5 4 6.5-2 4.7-9 9-9 9z"/>'],
+ curve:['ic-draw','<path class="ic-line" d="M3 18 8 12l4 3 7-9"/><path d="M15 6h4v4"/>'],
+ coin:['ic-flip','<circle cx="12" cy="12" r="8.5"/><path d="M12 7v10M15 9.3c-.7-.9-5-.9-5 1.1 0 2.4 5 1.3 5 3.7 0 2-4.3 2-5 1"/>'],
+ down:['ic-float','<path d="M3 6l6 6 4-4 7 8"/><path d="M20 12v4h-4"/>'],
+ clock:['ic-clock','<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/>'],
+ fill:['ic-check','<circle cx="12" cy="12" r="8.5"/><path class="ic-tick" d="m8.5 12.5 2.5 2.5 4.5-5"/>'],
+ drop:['ic-float','<path d="M12 3.5s6 6.6 6 11a6 6 0 1 1-12 0c0-4.4 6-11 6-11z"/>'],
+ wave:['ic-wave','<path d="M2 12c3-6 6-6 9 0s6 6 9 0"/><path d="M2 18c3-6 6-6 9 0s6 6 9 0" opacity=".45"/>'],
+ target:['ic-pulse','<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r=".8"/>'],
+ advance:['ic-advance','<path d="m5 5 7 7-7 7M12 5l7 7-7 7"/>'],
+ layers:['ic-float','<path d="m12 4 9 4.5-9 4.5L3 8.5z"/><path d="m3 13.5 9 4.5 9-4.5"/>'],
+ filter:['ic-swing','<path d="M4 5h16l-6.2 7.2V19l-3.6-2v-4.8z"/>'],
+ flask:['ic-swing','<path d="M10 3h4M11 3v6l-5.2 9A2 2 0 0 0 7.5 21h9a2 2 0 0 0 1.7-3L13 9V3"/><path d="M8 15h8"/>'],
+ miss:['ic-pulse','<circle cx="12" cy="12" r="8.5"/><path d="m9.5 9.5 5 5M14.5 9.5l-5 5"/>'],
+ feed:['ic-wave','<circle cx="12" cy="12" r="1.6"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M6 6a8.5 8.5 0 0 0 0 12M18 6a8.5 8.5 0 0 1 0 12"/>'],
+ trophy:['ic-bob','<path d="M8 4h8v5a4 4 0 0 1-8 0z"/><path d="M8 5H5a3 3 0 0 0 3.4 3M16 5h3a3 3 0 0 1-3.4 3M12 13v4M8.5 20h7M12 17v3"/>'],
+ cal:['ic-float','<rect x="4" y="6" width="16" height="14" rx="2.5"/><path d="M4 10.5h16M8.5 3.5V7M15.5 3.5V7"/>']
+};
+const ic=k=>{const d=P[k]||P.insight;return '<span class="anim-ic '+d[0]+'" aria-hidden="true"><svg viewBox="0 0 24 24">'+d[1]+'</svg></span>';};
+const tabIc={"obs-overview":"overview","obs-charts":"charts","obs-insight":"insight","obs-quality":"quality","obs-pairs":"pairs"};
+document.querySelectorAll("#obsTabs button").forEach(b=>{
+ if(!b.querySelector(".anim-ic"))b.insertAdjacentHTML("afterbegin",ic(tabIc[b.dataset.obsjump]));
+});
+const headIc=[["Drawdown by pair","down"],["Advance floor","layers"],
+ ["Advance saved","quality"],["Advance report","advance"],
+ ["Advance suggestion","advance"],["Live vs Demo","swap"],
+ ["Survival","heart"],["Balance curve","curve"],["Payout","coin"],
+ ["Drawdown","down"],["Best / worst","clock"],["Fill quality","fill"],
+ ["Liquidity","drop"],["Regime","wave"],["Capital planner","target"],
+ ["Stake suggestion","coin"],["Time suggestion","clock"],
+ ["Filter suggestion","filter"],["Backtest","flask"],
+ ["Miss score","miss"],["Feed disagreement","feed"],
+ ["Win rate","trophy"],["Pair schedule","cal"],["Calendar","cal"]];
+document.querySelectorAll("#view-observation h2").forEach(h=>{
+ if(h.querySelector(".anim-ic"))return;
+ const t=h.textContent.trim(),m=headIc.find(x=>t.startsWith(x[0]));
+ h.insertAdjacentHTML("afterbegin",ic(m?m[1]:"insight"));
+});
+document.querySelectorAll(".seg button,.switch-row>span:first-child").forEach(el=>{
+ const n=el.firstChild;
+ if(!n||n.nodeType!==3)return;
+ const m=n.textContent.match(/^(🔴|🧪|⏩)\s?/);
+ if(!m)return;
+ const sp=document.createElement("span");
+ sp.className=m[1]==="🔴"?"live-pulse":m[1]==="🧪"?"demo-bob":"adv-tag";
+ sp.textContent=m[1];
+ n.textContent=n.textContent.slice(m[0].length);
+ el.insertBefore(document.createTextNode(" "),n);
+ el.insertBefore(sp,el.firstChild);
+});
+})();
 document.querySelectorAll("#obsModes button").forEach(b=>b.onclick=()=>{if(b.dataset.omode===obsMode)return;setViewMode(b.dataset.omode==="real"?"live":"demo");});
 let obsRange="1d",_obsAnimKey="";
 document.querySelectorAll("#obsRanges button").forEach(b=>b.onclick=()=>{obsRange=b.dataset.obsrange;document.querySelectorAll("#obsRanges button").forEach(x=>x.classList.toggle("active",x===b));syncSegs();if(botState)renderObservation(botState);});
@@ -2262,7 +2376,7 @@ function renderObservation(st){
  $("obsLiquidity").innerHTML=(ins.liquidity&&ins.liquidity.length)?ins.liquidity.map(x=>obsRow(coinImg(x.pair)+pairNameHtml(x.label),"liquidity misses",x.misses)).join(""):'<div class="empty"><span class="eic">✅</span>No liquidity misses</div>';
  $("obsStake").innerHTML=(ins.stake_suggestions||[]).map(x=>obsRow(coinImg(x.pair)+pairNameHtml(x.label),"$"+x.current[0]+"/$"+x.current[1]+" · "+x.rounds+"r · "+money(x.pnl),x.action)).join("")||'<div class="empty">No data yet</div>';
  $("obsTime").innerHTML=ins.best_hour?obsRow("Best hour",ins.best_hour.rounds+" rounds",String(ins.best_hour.hour).padStart(2,"0")+":00 · "+money(ins.best_hour.pnl))+obsRow("Worst hour",ins.worst_hour.rounds+" rounds",String(ins.worst_hour.hour).padStart(2,"0")+":00 · "+money(ins.worst_hour.pnl)):'<div class="empty">More rounds needed</div>';
- const sugIcon=s=>/OFF/.test(s)&&!/Keep ON/.test(s)?"🛑 "+s:(/Keep/.test(s)?"✅ "+s:s);
+ const sugIcon=s=>/OFF/.test(s)&&!/Keep ON/.test(s)?'<span class="sug-stop">🛑</span> '+s:(/Keep/.test(s)?'<span class="sug-keep">✅</span> '+s:s);
  $("obsAdvSug").innerHTML=(ins.advance_suggestions||[]).map(x=>obsRow("Advance "+x.tf,"",sugIcon(x.suggestion))).join("")||'<div class="empty">No data yet</div>';
  $("obsFloorSug").innerHTML=(ins.advance_floor_suggestions||[]).map(x=>obsRow("Advance "+x.tf,"",sugIcon(x.suggestion))).join("")||'<div class="empty">No data yet</div>';
  $("obsFilterSug").innerHTML=(ins.filter_suggestions||[]).map(x=>obsRow(coinImg(x.pair)+pairNameHtml(x.label),"",sugIcon(x.suggestion))).join("")||'<div class="empty">No data yet</div>';
