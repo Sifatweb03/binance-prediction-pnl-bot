@@ -460,6 +460,19 @@ body.font-small{font-size:14px}body.font-large{font-size:17px}body.font-large .s
 #view-observation .meter{height:8px}
 body.light #view-observation .stat,body.light #view-observation .round-row{background:linear-gradient(155deg,#fff,#f6f7f9);border-color:rgba(0,0,0,.06);box-shadow:0 4px 14px rgba(0,0,0,.07)}
 @media (prefers-reduced-motion:reduce){#view-observation .round-row{transition:none}}
+/* Dec30 Observe sticky tabs + collapsible cards */
+.obs-tabs{position:sticky;top:calc(60px + env(safe-area-inset-top));z-index:20;display:flex;gap:8px;overflow-x:auto;padding:8px 2px;margin:2px -2px 0;scrollbar-width:none;background:linear-gradient(var(--bg) 78%,transparent)}
+.obs-tabs::-webkit-scrollbar{display:none}
+.obs-tabs button{flex:0 0 auto;border:1px solid var(--border);background:var(--panel);color:var(--gray);border-radius:999px;padding:8px 15px;font-size:13px;font-weight:750;cursor:pointer;transition:transform .18s var(--ease),background .2s,color .2s}
+.obs-tabs button:active{transform:scale(.94)}
+.obs-tabs button.active{background:var(--gold);border-color:var(--gold);color:#111}
+#view-observation .obs-sec{scroll-margin-top:calc(122px + env(safe-area-inset-top))}
+#view-observation h2{cursor:pointer;-webkit-user-select:none;user-select:none}
+#view-observation h2::after{content:"›";margin-left:auto;font-size:19px;line-height:1;color:var(--gray);transform:rotate(90deg);transition:transform .25s var(--ease)}
+#view-observation .obs-card.collapsed h2::after{transform:rotate(0deg)}
+#view-observation .obs-card.collapsed>*:not(h2){display:none!important}
+@media (prefers-reduced-motion:reduce){.obs-tabs button,#view-observation h2::after{transition:none}}
+
 </style>
 </head>
 <body>
@@ -598,16 +611,17 @@ body.light #view-observation .stat,body.light #view-observation .round-row{backg
 <section class="view" id="view-observation"><div class="stagger">
 <div><h1>Observation</h1><div class="sub">Live vs Demo · risk · quality</div></div>
 <nav class="seg" id="obsModes" style="margin-top:0"><span class="thumb"></span><button data-omode="real" class="active">🔴 Live</button><button data-omode="demo">🧪 Demo</button></nav>
-<div class="obs-sec">OVERVIEW</div>
+<nav class="obs-tabs" id="obsTabs"><button data-obsjump="obs-overview" class="active">Overview</button><button data-obsjump="obs-charts">Charts</button><button data-obsjump="obs-insight">Insight</button><button data-obsjump="obs-quality">Quality</button><button data-obsjump="obs-pairs">Pairs</button></nav>
+<div class="obs-sec" id="obs-overview">OVERVIEW</div>
 <div><h2>Live vs Demo</h2><div class="obs-grid" id="obsCompare"></div></div>
 <div><h2>Survival meter</h2><div class="stat" id="obsSurvival"></div></div>
-<div class="obs-sec">CHARTS</div>
+<div class="obs-sec" id="obs-charts">CHARTS</div>
 <nav class="seg" id="obsRanges" style="margin-top:0"><span class="thumb"></span><button data-obsrange="1d" class="active">1D</button><button data-obsrange="yday">Yday</button><button data-obsrange="7d">7D</button><button data-obsrange="30d">30D</button><button data-obsrange="1y">1Y</button><button data-obsrange="all">All time</button></nav>
 <div><h2>Balance curve</h2><div class="stat"><svg class="graph" id="balanceGraph" viewBox="0 0 480 92" preserveAspectRatio="none"></svg><div class="meta" id="balanceMeta"></div></div></div>
 <div><h2>Payout quality</h2><div class="stat"><svg class="graph" id="payoutGraph" viewBox="0 0 480 92" preserveAspectRatio="none"></svg><div class="meta" id="payoutMeta"></div><div id="obsPayout"></div></div></div>
 <div><h2>Drawdown</h2><div class="stat"><svg class="graph" id="botDdGraph" viewBox="0 0 480 92" preserveAspectRatio="none"></svg><div class="meta" id="botDdMeta"></div></div></div>
 <div><h2>Best / worst hours</h2><div class="heat" id="obsHeat"></div><div class="meta" id="obsHeatMeta"></div></div>
-<div class="obs-sec">INSIGHT · SUGGESTION ONLY</div>
+<div class="obs-sec" id="obs-insight">INSIGHT · SUGGESTION ONLY</div>
 <div class="obs-note">Updates with new trades · nothing changes without you</div>
 <div><h2>Fill quality</h2><div id="obsFill"></div></div>
 <div><h2>Liquidity</h2><div id="obsLiquidity"></div></div>
@@ -619,12 +633,12 @@ body.light #view-observation .stat,body.light #view-observation .round-row{backg
 <div><h2>Advance floor suggestion</h2><div id="obsFloorSug"></div></div>
 <div><h2>Filter suggestion</h2><div id="obsFilterSug"></div></div>
 <div><h2>Backtest</h2><button class="big-btn" id="obsBacktestBtn" data-sound="none">Run ledger backtest</button><div id="obsBacktest"></div></div>
-<div class="obs-sec">QUALITY</div>
+<div class="obs-sec" id="obs-quality">QUALITY</div>
 <div><h2>Advance report</h2><div id="obsAdvance"></div></div>
 <div><h2>Advance saved</h2><div id="obsAdvSaved"></div></div>
 <div><h2>Miss score · Miss report</h2><div id="obsMiss"></div><div id="missReport"></div></div>
 <div><h2>Feed disagreement</h2><div id="obsFeed"></div></div>
-<div class="obs-sec">PAIRS</div>
+<div class="obs-sec" id="obs-pairs">PAIRS</div>
 <div><h2>Drawdown by pair</h2><div id="obsPairDd"></div></div>
 <div><h2>Win rate by pair</h2><div id="winRates"></div></div>
 <div><h2>Pair schedule</h2><div id="obsSchedule"></div></div>
@@ -2194,6 +2208,25 @@ function confirmDialog(msg,go){$("confirmMsg").textContent=msg;$("confirmBack").
 function lineGraph(id,vals,color,animate){const el=$(id);if(!el)return;if(!vals.length){el.innerHTML="";return;}const mn=Math.min(...vals),mx=Math.max(...vals),rg=(mx-mn)||1;const pts=vals.map((v,i)=>(i/(vals.length-1||1)*470+5)+","+(84-(v-mn)/rg*74)).join(" ");el.innerHTML=[20,45,70].map(y=>'<line x1="0" x2="480" y1="'+y+'" y2="'+y+'" stroke="rgba(255,255,255,.08)"/>').join('')+'<polyline class="'+(animate?"draw":"")+'" points="'+pts+'" fill="none" stroke="'+color+'" stroke-width="3" stroke-linejoin="round"/>';}
 
 let obsMode=(viewMode==="live"?"real":"demo");
+
+// Observe sticky tabs + collapsible cards (Dec30)
+(function(){
+ const tabs=[...document.querySelectorAll("#obsTabs button")];
+ function setActive(id){tabs.forEach(b=>b.classList.toggle("active",b.dataset.obsjump===id));}
+ tabs.forEach(b=>b.onclick=()=>{setActive(b.dataset.obsjump);const el=document.getElementById(b.dataset.obsjump);if(el)el.scrollIntoView({behavior:"smooth",block:"start"});});
+ if("IntersectionObserver" in window){
+  const io=new IntersectionObserver(es=>{es.forEach(e=>{if(e.isIntersecting)setActive(e.target.id);});},{rootMargin:"-120px 0px -65% 0px"});
+  tabs.forEach(b=>{const el=document.getElementById(b.dataset.obsjump);if(el)io.observe(el);});
+ }
+ let saved={}; try{saved=JSON.parse(localStorage.getItem("obsCollapsed")||"{}");}catch(e){}
+ document.querySelectorAll("#view-observation h2").forEach(h=>{
+  const card=h.parentElement; if(!card)return; card.classList.add("obs-card");
+  const key=h.textContent.trim();
+  if(saved[key])card.classList.add("collapsed");
+  h.title="Tap to expand / collapse";
+  h.onclick=()=>{card.classList.toggle("collapsed");saved[key]=card.classList.contains("collapsed");try{localStorage.setItem("obsCollapsed",JSON.stringify(saved));}catch(e){}};
+ });
+})();
 document.querySelectorAll("#obsModes button").forEach(b=>b.onclick=()=>{if(b.dataset.omode===obsMode)return;setViewMode(b.dataset.omode==="real"?"live":"demo");});
 let obsRange="1d",_obsAnimKey="";
 document.querySelectorAll("#obsRanges button").forEach(b=>b.onclick=()=>{obsRange=b.dataset.obsrange;document.querySelectorAll("#obsRanges button").forEach(x=>x.classList.toggle("active",x===b));syncSegs();if(botState)renderObservation(botState);});

@@ -6541,3 +6541,10 @@ class AdvanceFilterSuggestion20261230Test(unittest.TestCase):
         sug={x["tf"]:x["suggestion"]
              for x in ins["advance_suggestions"]}
         self.assertEqual(sug["15m"],"Consider turning OFF")
+
+    def test_observe_sticky_tabs_collapsible(self):
+        html=open("webapp.html",encoding="utf-8").read()
+        for txt in ("obsTabs","obs-overview","obs-charts","obs-insight",
+                    "obs-quality","obs-pairs","obs-card","obsCollapsed",
+                    "position:sticky"):
+            self.assertIn(txt,html)
