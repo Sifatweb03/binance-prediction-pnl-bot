@@ -6549,3 +6549,101 @@ class AdvanceFilterSuggestion20261230Test(unittest.TestCase):
                     "position:sticky","anim-ic","ic-pulse","ic-bars",
                     "navBlink","sug-keep","live-pulse","adv-tag"):
             self.assertIn(txt,html)
+
+
+class CrossModeSettlementTest(unittest.TestCase):
+    """2026-12-30: Live step-2 round stuck at 0s while only Demo
+    ran; OFF mode with an active round must still settle."""
+
+    BASE = 1_700_000_100_000
+
+    def _live_round(self, t, step=2, restored=False):
+        rnd = {"id": f"live-ETH-{self.BASE}", "pair": "ETH",
+               "direction": "UP", "run_colour": "red", "step": step,
+               "state": "awaiting_settle",
+               "candle_start_ms": self.BASE, "mode": "live",
+               "pnl": -1.0 if step == 2 else 0.0,
+               "fills": [{"step": 1, "stake": 1.0, "payout": 2.0}]
+               + ([{"step": 2, "stake": 2.0, "payout": 1.76}]
+                  if step == 2 else []),
+               "started_ms": self.BASE}
+        if restored:
+            rnd["restored"] = True
+        t._activate_ctx("live")
+        t.active["ETH"] = rnd
+        t.machines["ETH"].in_round = True
+        t.machines["ETH"].cooldown_colour = "red"
+        t._activate_ctx("paper")
+        return rnd
+
+    def test_live_round_settles_while_only_demo_runs(self):
+        t = make_trader()
+        self.addCleanup(t.stop)
+        self._live_round(t)
+        t.running_modes = {"paper"}
+        t.tick(self.BASE + TF,
+               {"ETH": [candle(self.BASE, "green")]}, {})
+        self.assertNotIn("ETH", t._contexts["live"]["active"])
+        rec = t.rounds[-1]
+        self.assertEqual(rec["mode"], "live")
+        self.assertEqual(rec["result"], "WIN")
+        self.assertAlmostEqual(rec["pnl"], 0.52)
+
+    def test_restored_live_round_settles_without_start(self):
+        t = make_trader()
+        self.addCleanup(t.stop)
+        self._live_round(t, restored=True)
+        t.running_modes = {"paper"}
+        t.tick(self.BASE + TF,
+               {"ETH": [candle(self.BASE, "green")]}, {})
+        self.assertNotIn("ETH", t._contexts["live"]["active"])
+        self.assertEqual(t.rounds[-1]["result"], "WIN")
+
+    def test_off_mode_step1_loss_finishes_no_step2(self):
+        t = make_trader()
+        self.addCleanup(t.stop)
+        rnd = self._live_round(t, step=1)
+        rnd["direction"] = "DOWN"
+        rnd["run_colour"] = "green"
+        t.running_modes = {"paper"}
+        t.tick(self.BASE + TF,
+               {"ETH": [candle(self.BASE, "green")]}, {})
+        self.assertNotIn("ETH", t._contexts["live"]["active"])
+        self.assertEqual(t.rounds[-1]["result"], "STOPPED")
+        self.assertAlmostEqual(t.rounds[-1]["pnl"], -1.0)
+
+    def test_old_active_round_widens_candle_fetch(self):
+        from auto_trade import PAIRS
+        seen = {}
+
+        class FakeFeed:
+            def closed_candles(self, symbol, tf_sec,
+                               limit_buckets=12):
+                seen["limit"] = limit_buckets
+                return [candle(CrossModeSettlementTest.BASE,
+                               "green")]
+
+        t = make_trader(feed=FakeFeed())
+        self.addCleanup(t.stop)
+        self._live_round(t)
+        out = t._candles_for("ETH", PAIRS["ETH"],
+                             self.BASE + 30 * TF)
+        self.assertGreater(seen["limit"], 12)
+        self.assertEqual(out[0]["start_ms"], self.BASE)
+
+    def test_restored_step1_waits_then_old_settles_stopped(self):
+        t = make_trader()
+        self.addCleanup(t.stop)
+        rnd = self._live_round(t, step=1, restored=True)
+        rnd["direction"] = "DOWN"
+        rnd["run_colour"] = "green"
+        t.running_modes = {"paper"}
+        # Just closed: still waits for Start (step 2 can resume).
+        t.tick(self.BASE + TF,
+               {"ETH": [candle(self.BASE, "green")]}, {})
+        self.assertIn("ETH", t._contexts["live"]["active"])
+        # Step-2 candle also closed: bookkeeping closes it.
+        t.tick(self.BASE + 2 * TF,
+               {"ETH": [candle(self.BASE, "green")]}, {})
+        self.assertNotIn("ETH", t._contexts["live"]["active"])
+        self.assertEqual(t.rounds[-1]["result"], "STOPPED")

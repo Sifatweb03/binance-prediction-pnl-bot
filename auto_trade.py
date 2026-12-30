@@ -1029,7 +1029,7 @@ class BinanceFeed:
             bucket -= bucket % (tf_sec * 1000)
             return candles[-1]["start_ms"] >= bucket - tf_sec * 1000
         return self._cached_or_fetch(
-            (symbol, tf_sec), fresh_sec=15,
+            (symbol, tf_sec, limit_buckets), fresh_sec=15,
             stale_sec=STALE_CLOSED_SEC, fetch=fetch,
             valid_fn=has_latest_closed)
 
@@ -1437,7 +1437,9 @@ one tick thread, Live first."""
         # longer forgets a filled/awaiting round. Restored rounds
         # stay frozen until Sifat presses Start (mode stays
         # stopped; never auto-resume LIVE), then settlement /
-        # step 2 / entry resume from the saved state.
+        # step 2 / entry resume from the saved state. Exception
+        # (2026-12-30): settlement bookkeeping of an already-
+        # filled restored round runs without Start; no new order.
         for key, rnd in (getattr(self, "_saved_active_rounds", {})
                          or {}).items():
             pair = key.split(":", 1)[-1]
@@ -2218,7 +2220,30 @@ one tick thread, Live first."""
         replace spot colour for the same window and fill gaps;
         otherwise spot/Yahoo is the labelled fallback.
         """
-        candles = self.feed.closed_candles(cfg["symbol"], cfg["tf_sec"])
+        # A filled round stuck awaiting settlement (e.g. its mode
+        # was OFF while the other mode ran, 2026-12-30 ETH5M4
+        # Live step 2) can outlive the normal 12-candle window;
+        # fetch back far enough to include its settlement candle
+        # so bookkeeping can still close it. Cap keeps one fetch
+        # bounded (Binance klines limit is 1000).
+        tf_ms = cfg["tf_sec"] * 1000
+        oldest_active = min(
+            (r["candle_start_ms"] for r in self._all_active()
+             if r.get("pair") == pair
+             and r.get("state") in ("awaiting_settle",
+                                    "awaiting_verify")),
+            default=None)
+        limit_buckets = 12
+        if oldest_active is not None:
+            needed = int((now_ms - oldest_active) // tf_ms) + 2
+            limit_buckets = max(12, min(needed, 500))
+        if limit_buckets > 12:
+            candles = self.feed.closed_candles(
+                cfg["symbol"], cfg["tf_sec"],
+                limit_buckets=limit_buckets)
+        else:
+            candles = self.feed.closed_candles(
+                cfg["symbol"], cfg["tf_sec"])
         for c in candles:
             c.setdefault("source", "spot-fallback")
         self.feed_source[pair] = "spot-fallback"
@@ -2246,7 +2271,10 @@ one tick thread, Live first."""
             else:
                 by_start[p["start_ms"]] = dict(p)
         self.feed_source[pair] = "binance-past"
-        return [by_start[k] for k in sorted(by_start)][-16:]
+        # Keep the widened window when an old active round needs
+        # its settlement candle; normal ticks keep the last 16.
+        keep = max(16, limit_buckets)
+        return [by_start[k] for k in sorted(by_start)][-keep:]
 
     # ---------- core tick ----------
     def tick(self, now_ms, candles_by_pair=None, current_by_pair=None):
@@ -2360,14 +2388,17 @@ one tick thread, Live first."""
                 if fetched_current[pair]:
                     self._current_candles[pair] = \
                         dict(fetched_current[pair])
+            # Process every running mode PLUS any OFF mode that
+            # still holds an active round, so its settlement
+            # bookkeeping closes even while the other mode runs
+            # (2026-12-30: Live ETH5M4 step 2 stuck at 0s while
+            # only Demo ran). An OFF ctx cannot signal/enter:
+            # _on_candle, _try_entry and both advance paths all
+            # gate on _ctx_running(), and a step-1 loss in an OFF
+            # mode finishes STOPPED instead of taking step 2.
             modes = [m for m in ("live", "paper")
-                     if m in self.running_modes]
-            if not modes:
-                # Settlement bookkeeping for filled rounds of an
-                # OFF mode; no new signals/entries (ctx not
-                # running). Restored rounds stay frozen.
-                modes = [m for m in ("live", "paper")
-                         if self._contexts[m]["active"]]
+                     if m in self.running_modes
+                     or self._contexts[m]["active"]]
             if not modes:
                 modes = ["paper"]  # sync/health only, no signals
             for mode in modes:
@@ -3112,7 +3143,25 @@ one tick thread, Live first."""
     def _on_candle(self, pair, candle, now_ms):
         rnd = self.active.get(pair)
         if rnd and rnd.get("restored") and not self._ctx_running():
-            return  # restored round waits for Start (never auto)
+            # Restored round waits for Start (never auto) EXCEPT
+            # settlement bookkeeping of an already-filled round
+            # that can no longer take a step 2: step 2 itself, a
+            # step-2 advance already placed, or a step-1 candle
+            # whose step-2 candle has also closed. That places no
+            # new order, and without it a deploy would re-freeze
+            # the very stuck round this fix closes. A just-closed
+            # step 1 still waits for Start so step 2 can resume.
+            tf_ms = PAIRS[pair]["tf_sec"] * 1000
+            bookkeeping_only = (
+                rnd["state"] == "awaiting_settle"
+                and candle["start_ms"] == rnd["candle_start_ms"]
+                and (rnd["step"] == 2
+                     or rnd.get("step2_advance_fill")
+                     or rnd.get("step2_advance_pending_guard")
+                     or now_ms >= rnd["candle_start_ms"]
+                     + 2 * tf_ms))
+            if not bookkeeping_only:
+                return
         if rnd and rnd["state"] == "awaiting_verify":
             # Placed order not yet verified: pending-verify
             # processor final-checks at candle end and either
