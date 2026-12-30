@@ -15,6 +15,32 @@ RANGE_LABELS = {"1d": "Today", "yesterday": "Yesterday",
                 "all": "All time"}
 
 
+def custom_range_bounds(range_key):
+    """Parse custom:YYYY-MM-DD:YYYY-MM-DD (Dhaka calendar days,
+    both ends included) -> (start_ms, end_exclusive_ms, label).
+    Returns None when the key is not a valid custom range."""
+    parts = str(range_key or "").split(":")
+    if len(parts) != 3 or parts[0] != "custom":
+        return None
+    try:
+        d1 = datetime.strptime(parts[1], "%Y-%m-%d").date()
+        d2 = datetime.strptime(parts[2], "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    if d2 < d1:
+        d1, d2 = d2, d1
+    start = datetime(d1.year, d1.month, d1.day, tzinfo=DHAKA)
+    end = datetime(d2.year, d2.month, d2.day, tzinfo=DHAKA) \
+        + timedelta(days=1)
+    label = (start.strftime("%b ") + str(d1.day) + " – "
+             + end.strftime("%b ")
+             + str((end - timedelta(days=1)).day)
+             + ("" if d1.year == d2.year
+                else f" {d2.year}"))
+    return (int(start.timestamp() * 1000),
+            int(end.timestamp() * 1000), label)
+
+
 def range_bounds_ms(range_key, now_ms):
     """(start_ms, end_ms_exclusive or None) for a Dhaka calendar range.
 
@@ -285,10 +311,17 @@ def aggregate(positions, range_key, now_ms=None, pair=None):
     equals `pair` (e.g. "BTC 15m") are counted.
     """
     now_ms = now_ms or int(time.time() * 1000)
-    days = RANGES[range_key]
-    cutoff, end_excl = range_bounds_ms(range_key, now_ms)
-    # Yesterday is a finished day: chart/period end at 23:59:59.999.
-    period_end = end_excl - 1 if end_excl else now_ms
+    custom = custom_range_bounds(range_key)
+    if custom:
+        cutoff, end_excl, range_label = custom
+        days = 0  # not all-time: period starts at the cutoff
+    else:
+        days = RANGES[range_key]
+        cutoff, end_excl = range_bounds_ms(range_key, now_ms)
+        range_label = RANGE_LABELS[range_key]
+    # Yesterday/custom past days are finished: chart/period end
+    # at the last included instant, never in the future.
+    period_end = min(end_excl - 1, now_ms) if end_excl else now_ms
     pairs = defaultdict(lambda: {"pnl": Decimal(0), "cost": Decimal(0),
                                   "claim": Decimal(0),
                                   "wins": 0, "losses": 0, "count": 0})
@@ -329,7 +362,7 @@ def aggregate(positions, range_key, now_ms=None, pair=None):
         series.append((p["settled_ms"] or period_end, running))
     if series[-1][0] < period_end:
         series.append((period_end, running))
-    return {"range": range_key, "label": RANGE_LABELS[range_key],
+    return {"range": range_key, "label": range_label,
             "pair": pair,
             "total": total, "cost": cost, "claim": claim,
             "wins": wins, "losses": losses,

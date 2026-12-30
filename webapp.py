@@ -16,13 +16,15 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlparse, parse_qs
 
 from pnl import (RANGE_LABELS, aggregate, available_pairs,
-                 calendar_month, compute_stats, day_summary,
+                 calendar_month, compute_stats,
+                 custom_range_bounds, day_summary,
                  history_rows)
 from pnl_card import render_bot_card, render_card
 
@@ -33,17 +35,30 @@ _compressed_cache = {}
 
 
 def _minified_page():
-    """webapp.html with per-line leading/trailing whitespace stripped
-    (no <pre>/<textarea> in the page, JS has no template literals),
-    cached by mtime. ~90KB -> ~85KB raw, ~24.5KB -> ~23.8KB gzip;
-    brotli takes it to ~21KB on slow mobile net (2026-12-23)."""
+    """webapp.html minified for slow mobile net, cached by mtime:
+    per-line whitespace stripped (no <pre>/<textarea>, JS has no
+    template literals), CSS/JS block comments and whole-line JS
+    comments removed, CSS whitespace collapsed (calc() +/-
+    spacing untouched). Source file stays readable."""
     path = os.path.join(HERE, "webapp.html")
     mtime = os.path.getmtime(path)
     if _page_cache["mtime"] != mtime:
         with open(path, encoding="utf-8") as f:
             text = f.read()
-        body = "\n".join(line.strip() for line in text.splitlines()
-                         if line.strip()).encode()
+        text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+
+        def _css(m):
+            css = re.sub(r"\s+", " ", m.group(1))
+            css = re.sub(r"\s*([{}:;,>])\s*", r"\1", css)
+            return "<style>" + css.replace(";}", "}") + "</style>"
+
+        text = re.sub(r"<style>(.*?)</style>", _css, text,
+                      flags=re.S)
+        text = re.sub(r" {2,}", " ", text)
+        body = "\n".join(
+            line.strip() for line in text.splitlines()
+            if line.strip()
+            and not line.strip().startswith("//")).encode()
         _page_cache.update(mtime=mtime, body=body)
     return _page_cache["body"]
 
@@ -308,7 +323,8 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
 
         def _selection(self, qs):
             rng = (qs.get("range") or ["7d"])[0]
-            if rng not in RANGE_LABELS:
+            if rng not in RANGE_LABELS \
+                    and not custom_range_bounds(rng):
                 rng = "7d"
             pair = (qs.get("pair") or [""])[0] or None
             mode = (qs.get("mode") or ["real"])[0]
@@ -441,7 +457,8 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
                                    "application/json")
                         return
                     rng = (qs.get("range") or ["all"])[0]
-                    if rng not in RANGE_LABELS:
+                    if rng not in RANGE_LABELS \
+                            and not custom_range_bounds(rng):
                         rng = "all"
                     st = compute_stats(get_positions(), rng)
                     self._send(200, json.dumps(_stats_json(st)).encode(),

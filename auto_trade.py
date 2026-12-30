@@ -1264,6 +1264,11 @@ one tick thread, Live first."""
                          # 2026-12-17); toggles in Bot tab.
                          "advance_5m": False, "advance_15m": True,
                          "advance_1h": True,
+                         # Step-1 entry miss -> $1 step-2 try
+                         # (Sifat Dec30 note; default ON, Bot tab
+                         # On/Off). Only when the missed step-1
+                         # candle would have lost.
+                         "miss_step2_try": True,
                          # UI Live/Demo view selection (persisted,
                          # Sifat Dec26): reopen opens same mode.
                          "view_mode": "demo"}
@@ -1971,7 +1976,11 @@ one tick thread, Live first."""
 
     def _entry_stake(self, pair, rnd):
         """Intended stake, reduced after liquidity failures."""
-        base = self.stake_for(pair, rnd["step"])
+        # Miss step-2 try is always $1 (Sifat Dec30), whatever
+        # the pair's normal step-2 stake is.
+        base = (1.0 if rnd.get("miss_step2")
+                and rnd["step"] == 2
+                else self.stake_for(pair, rnd["step"]))
         guard = f"{rnd['id']}-s{rnd['step']}"
         scale = self._liquidity_stake_scale.get(guard, 1.0)
         if scale >= 1.0:
@@ -3235,6 +3244,35 @@ one tick thread, Live first."""
         if rnd and rnd["state"] == "awaiting_entry" \
                 and candle["start_ms"] >= rnd["candle_start_ms"]:
             # Entry window candle already closed without a fill.
+            # Miss step-2 try (Sifat Dec30, On/Off, default ON):
+            # a clean step-1 miss whose candle would have LOST
+            # goes to step 2 on the next candle at $1, same
+            # direction, normal band. A would-win miss ends the
+            # round as before (no step 2 owed). Never for an
+            # unverified placed order (that path never reaches
+            # awaiting_entry at close) and never while stopped.
+            would_lose = (rnd["direction"] == "UP") != \
+                (candle["colour"] == "green")
+            if (rnd["step"] == 1 and not rnd["fills"]
+                    and candle["start_ms"]
+                    == rnd["candle_start_ms"]
+                    and would_lose
+                    and self.settings.get("miss_step2_try", True)
+                    and rnd["mode"] in self.running_modes
+                    and rnd["mode"] == self._ctx_mode):
+                rnd["step"] = 2
+                rnd["miss_step2"] = True
+                rnd["step1_miss"] = True
+                rnd["candle_start_ms"] += \
+                    PAIRS[pair]["tf_sec"] * 1000
+                rnd.pop("unfilled_reason", None)
+                self._log_decision(
+                    pair, "normal", "miss_step2_try", step=2,
+                    direction=rnd["direction"],
+                    reason=("step 1 missed and would have lost; "
+                            "$1 step 2 try"))
+                self._save_state()
+                return
             self._finish_round(pair, rnd, filled=False,
                                last_colour=candle["colour"],
                                miss_colour=candle["colour"])
@@ -4004,7 +4042,8 @@ one tick thread, Live first."""
         miss_pnl = None
         if result in ("UNFILLED", "STEP2_UNFILLED") \
                 and miss_colour in ("green", "red"):
-            stake = self.pair_stakes[pair][rnd["step"]]
+            stake = (1.0 if rnd.get("miss_step2")
+                     else self.pair_stakes[pair][rnd["step"]])
             payout = rnd.get("last_payout") or 1.91
             won = (rnd["direction"] == "UP") == \
                 (miss_colour == "green")
@@ -4019,6 +4058,8 @@ one tick thread, Live first."""
                             or rnd.get("step2_advance")),
             "advance_flip": bool(rnd.get("advance_flip")),
             "advance_step2": bool(rnd.get("step2_advance")),
+            "miss_step2": bool(rnd.get("miss_step2")),
+            "step1_miss": bool(rnd.get("step1_miss")),
             "step2_advance_flip": bool(
                 rnd.get("step2_advance_flip")),
             "last_payout": rnd.get("last_payout"),
@@ -4793,6 +4834,28 @@ one tick thread, Live first."""
                     "pair":k,"label":pair_label(k),"on":cur,
                     "suggestion":("Keep ON" if cur
                                   else "Consider turning ON")})
+            # Miss step-2 $1 try suggestion (Sifat Dec30):
+            # judged only on filled miss-step2 rounds in this
+            # mode's ledger; 20 filled rounds before an OFF
+            # suggestion (per-type threshold, not one big rule).
+            ms_rows=[r for r in rows if r.get("miss_step2")
+                     and any(f.get("step")==2
+                             for f in r.get("fills",[]))]
+            ms_pnl=round(sum(float(r.get("pnl",0))
+                             for r in ms_rows),2)
+            ms_on=bool(self.settings.get("miss_step2_try",True))
+            if len(ms_rows)<20:
+                ms_sug=(f"Collecting data — Keep "
+                        f"{'ON' if ms_on else 'OFF'} "
+                        f"({len(ms_rows)}/20)")
+            elif ms_pnl<0:
+                ms_sug=("Consider turning OFF" if ms_on
+                        else "Keep OFF")
+            else:
+                ms_sug=("Keep ON" if ms_on
+                        else "Consider turning ON")
+            miss_step2_sug={"on":ms_on,"rounds":len(ms_rows),
+                            "pnl":ms_pnl,"suggestion":ms_sug}
             # Per-pair Drawdown from this mode's own trade
             # history (ledger rounds only, chronological;
             # Sifat Dec30: not backtest/paper estimates).
@@ -4825,6 +4888,7 @@ one tick thread, Live first."""
                 "advance_suggestions":adv_sug,
                 "advance_floor_suggestions":floor_sug,
                 "filter_suggestions":filter_sug,
+                "miss_step2_suggestion":miss_step2_sug,
                 "best_hour":best,"worst_hour":worst,
                 "backtest":{"actual_pnl":round(actual,2),
                             "flat_191_pnl":round(flat,2),

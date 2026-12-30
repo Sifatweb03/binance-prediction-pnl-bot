@@ -6647,3 +6647,138 @@ class CrossModeSettlementTest(unittest.TestCase):
                {"ETH": [candle(self.BASE, "green")]}, {})
         self.assertNotIn("ETH", t._contexts["live"]["active"])
         self.assertEqual(t.rounds[-1]["result"], "STOPPED")
+
+
+class NoteBatch20261230Test(unittest.TestCase):
+    """Dec30 notes: Bot button order, edit collapse, Glass Neon
+    icons, date-to-date filter, miss step-2 $1 try + suggestion,
+    Settings top-right + professional groups."""
+
+    BASE = 1_700_000_100_000
+
+    def _miss_round(self, t):
+        t.running_modes = {"paper"}
+        t._activate_ctx("paper")
+        rnd = {"id": f"paper-ETH-{self.BASE}", "pair": "ETH",
+               "direction": "UP", "run_colour": "red", "step": 1,
+               "state": "awaiting_entry",
+               "candle_start_ms": self.BASE, "mode": "paper",
+               "pnl": 0.0, "fills": [], "started_ms": self.BASE}
+        t.active["ETH"] = rnd
+        return rnd
+
+    def test_miss_step2_try_only_would_lose(self):
+        t = make_trader()
+        self.addCleanup(t.stop)
+        self.assertTrue(t.settings["miss_step2_try"])
+        rnd = self._miss_round(t)
+        t.pair_stakes["ETH"] = {1: 2.0, 2: 4.0}
+        # Missed step-1 candle stayed red: UP would have lost.
+        t._on_candle("ETH", candle(self.BASE, "red"),
+                     self.BASE + TF)
+        self.assertEqual(rnd["step"], 2)
+        self.assertTrue(rnd["miss_step2"])
+        self.assertEqual(rnd["candle_start_ms"], self.BASE + TF)
+        self.assertEqual(t._entry_stake("ETH", rnd), 1.0)
+        self.assertEqual(t.rounds, [])
+        # Would-win miss: round ends, no step 2.
+        t2 = make_trader()
+        self.addCleanup(t2.stop)
+        self._miss_round(t2)
+        t2._on_candle("ETH", candle(self.BASE, "green"),
+                      self.BASE + TF)
+        self.assertNotIn("ETH", t2.active)
+        self.assertEqual(t2.rounds[-1]["result"], "UNFILLED")
+        # Toggle OFF: would-lose miss also ends the round.
+        t3 = make_trader()
+        self.addCleanup(t3.stop)
+        t3.set_settings({"miss_step2_try": False})
+        self._miss_round(t3)
+        t3._on_candle("ETH", candle(self.BASE, "red"),
+                      self.BASE + TF)
+        self.assertNotIn("ETH", t3.active)
+        self.assertEqual(t3.rounds[-1]["result"], "UNFILLED")
+
+    def test_miss_step2_suggestion_threshold(self):
+        t = make_trader()
+        self.addCleanup(t.stop)
+        def rows(n, pnl):
+            return [{"pair": "ETH", "mode": "paper", "pnl": pnl,
+                     "result": "STOP", "miss_step2": True,
+                     "finished_ms": 1700000000000 + i,
+                     "fills": [{"step": 2, "stake": 1,
+                                "payout": 2.0}]}
+                    for i in range(n)]
+        t.rounds = rows(19, -1.0)
+        ins = t.status()["observation"]["by_mode"]["paper"]["insight"]
+        self.assertEqual(
+            ins["miss_step2_suggestion"]["suggestion"],
+            "Collecting data — Keep ON (19/20)")
+        t.rounds = rows(20, -1.0)
+        ins = t.status()["observation"]["by_mode"]["paper"]["insight"]
+        self.assertEqual(
+            ins["miss_step2_suggestion"]["suggestion"],
+            "Consider turning OFF")
+        # Suggestion only: setting untouched.
+        self.assertTrue(t.settings["miss_step2_try"])
+
+    def test_custom_date_range_aggregate(self):
+        from decimal import Decimal
+        from pnl import aggregate, custom_range_bounds
+        self.assertIsNone(custom_range_bounds("custom:bad:2026-01-01"))
+        def pos(day_ms, pnl):
+            return {"title": "Ethereum Up or Down",
+                    "market_title": "", "pair_label": "ETH 15m",
+                    "settled_ms": day_ms, "pnl": Decimal(pnl),
+                    "cost": Decimal(1), "claim": Decimal(0)}
+        # 2026-12-10 and 2026-12-20 Dhaka midday, plus outside.
+        inside1 = 1796882400000   # 2026-12-10 12:00 Dhaka
+        inside2 = 1797746400000   # 2026-12-20 12:00 Dhaka
+        outside = 1798610400000   # 2026-12-30 12:00 Dhaka
+        out = aggregate([pos(inside1, "2"), pos(inside2, "-1"),
+                         pos(outside, "5")],
+                        "custom:2026-12-10:2026-12-20",
+                        now_ms=outside)
+        self.assertEqual(out["count"], 2)
+        self.assertEqual(out["total"], Decimal(1))
+        self.assertIn("Dec 10", out["label"])
+        self.assertIn("Dec 20", out["label"])
+
+    def test_note_batch_ui(self):
+        html = open("webapp.html", encoding="utf-8").read()
+        # Bot order Live, Demo, Both Off
+        i_live = html.index('id="btnLive"')
+        i_demo = html.index('id="btnPaper"')
+        i_off = html.index('id="btnStop"')
+        self.assertLess(i_live, i_demo)
+        self.assertLess(i_demo, i_off)
+        self.assertIn("Both Off", html)
+        # Edit options hidden until tap
+        for txt in ("editBtn", "editWrap", "edit-body",
+                    "aria-expanded"):
+            self.assertIn(txt, html)
+        # Glass Neon icons, old emoji gone
+        for txt in ("gnIcon", "gn-check", "gn-cross", "gn-edit",
+                    "gnDraw"):
+            self.assertIn(txt, html)
+        for emoji in ("✅", "❌", "✏️", "🛑"):
+            self.assertNotIn(emoji, html)
+        # Date filter last in Home + PnL ranges, panels + apply
+        self.assertEqual(html.count('data-range="custom"'), 2)
+        for txt in ("homeDP", "pnlDP",
+                    "homeDA", "pnlDA", "cal-ic",
+                    "custom:"):
+            self.assertIn(txt, html)
+        # Settings top-right, not in bottom nav; grouped layout
+        self.assertIn('id="settingsBtn"', html)
+        nav = html.split('id="bottomNav"')[1].split("</nav>")[0]
+        self.assertNotIn('data-view="settings"', nav)
+        self.assertGreaterEqual(html.count('class="set-group"'), 4)
+        for txt in ("Appearance", "Notifications", "Data",
+                    "set-sub"):
+            self.assertIn(txt, html)
+        # Miss step-2 toggle + suggestion UI
+        for txt in ("missStep2", "miss_step2_try", "obsMissSug",
+                    "Miss step 2",
+                    "Step 1 miss → Step 2 $1 try"):
+            self.assertIn(txt, html)
