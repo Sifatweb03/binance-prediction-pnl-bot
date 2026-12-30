@@ -1298,6 +1298,65 @@ class ObservationTest(unittest.TestCase):
         self.assertEqual(html.count('id="payoutGraph"'),1)
         self.assertEqual(html.count('id="missReport"'),1)
 
+    def test_fill_quality_counts_final_steps_not_attempts(self):
+        # Sifat Dec30: Fill Quality showed 47.1% because every
+        # 2s retry attempt counted as unfilled. It must count
+        # each round/step once by its final ledger outcome.
+        t=make_trader()
+        t.rounds=[
+            {"id":"a","pair":"ETH","mode":"paper","result":"WIN",
+             "pnl":0.92,"finished_ms":1700000000000,
+             "fills":[{"step":1,"stake":1.0,"payout":1.92}]},
+            {"id":"b","pair":"ETH","mode":"paper","result":"STOP",
+             "pnl":-3.0,"finished_ms":1700000000000,
+             "fills":[{"step":1,"stake":1.0,"payout":1.92},
+                      {"step":2,"stake":2.0,"payout":1.92}]},
+            {"id":"c","pair":"ETH","mode":"paper",
+             "result":"UNFILLED","pnl":0.0,
+             "finished_ms":1700000000000,"fills":[]},
+            {"id":"d","pair":"ETH","mode":"paper",
+             "result":"STEP2_UNFILLED","pnl":-1.0,
+             "finished_ms":1700000000000,
+             "fills":[{"step":1,"stake":1.0,"payout":1.92}]},
+        ]
+        # Retry attempts must not move the final-step rate.
+        t.entry_decisions=(
+            [{"mode":"paper","pair":"ETH","kind":"normal",
+              "fill_result":"unfilled"}]*100
+            +[{"mode":"paper","pair":"ETH","kind":"normal",
+               "fill_result":"filled"}]*3)
+        q=t.observation()["quality"]["paper"]
+        self.assertEqual(q["filled_steps"],4)
+        self.assertEqual(q["unfilled_steps"],2)
+        self.assertEqual(q["final_steps"],6)
+        self.assertEqual(q["fill_rate"],66.7)
+        html=open("webapp.html").read()
+        self.assertIn("Final filled / unfilled steps",html)
+
+    def test_pair_drawdown_from_trade_history_by_mode(self):
+        t=make_trader()
+        def r(pair,mode,pnl,ms):
+            return {"pair":pair,"mode":mode,"pnl":pnl,
+                    "result":"WIN" if pnl>0 else "STOP",
+                    "finished_ms":ms,
+                    "fills":[{"step":1,"stake":1,"payout":2.0}]}
+        t.rounds=[r("ETH","paper",5,1),r("ETH","paper",-3,2),
+                  r("ETH","paper",-4,3),r("ETH","paper",1,4),
+                  r("BTC15","paper",-2,5),
+                  r("ETH","live",10,1),r("ETH","live",-1,2)]
+        o=t.observation()["by_mode"]
+        demo={x["pair"]:x for x in o["paper"]["pair_drawdown"]}
+        live={x["pair"]:x for x in o["live"]["pair_drawdown"]}
+        self.assertEqual(demo["ETH"]["max_drawdown"],7.0)
+        self.assertEqual(demo["ETH"]["current_drawdown"],6.0)
+        self.assertEqual(demo["ETH"]["pnl"],-1.0)
+        self.assertEqual(demo["BTC15"]["max_drawdown"],2.0)
+        self.assertEqual(live["ETH"]["max_drawdown"],1.0)
+        self.assertEqual(o["paper"]["pair_drawdown"][0]["pair"],"ETH")
+        html=open("webapp.html",encoding="utf-8").read()
+        for txt in ("Drawdown by pair","obsPairDd","pair_drawdown"):
+            self.assertIn(txt,html)
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -4441,13 +4441,27 @@ one tick thread, Live first."""
                         "rounds":bp["rounds"],"wins":bp["wins"],
                         "losses":bp["losses"],"fills":len(fl),
                         "avg_payout":avg([float(f["payout"]) for _,f in fl])}
-        # payout / fill quality from decisions + fills (both modes split)
+        # Payout quality from fills; fill quality from each
+        # round/step's FINAL outcome in the ledger (both modes
+        # split). Entry-decision retries are attempts, not final
+        # misses: a step that misses the band/liquidity several
+        # times and then fills is one filled step, and only a
+        # settled UNFILLED / STEP2_UNFILLED round is one final
+        # unfilled step (Sifat Dec30 — attempt counting showed
+        # 47.1% while most steps eventually filled).
         quality={}
         for mode in ("live","paper"):
             fl=fills(mode)
-            dec=[d for d in self.entry_decisions if d.get("mode")==mode]
-            filled=sum(1 for d in dec if d.get("fill_result")=="filled")
-            unfilled=sum(1 for d in dec if d.get("fill_result")=="unfilled")
+            mode_rounds=[r for r in self.rounds
+                         if r.get("mode")==mode]
+            filled=sum(
+                len({f.get("step") for f in r.get("fills",[])
+                     if f.get("step") in (1,2)})
+                or (1 if r.get("fills") else 0)
+                for r in mode_rounds)
+            unfilled=sum(1 for r in mode_rounds
+                         if r.get("result") in
+                         ("UNFILLED","STEP2_UNFILLED"))
             adv=[float(f["payout"]) for r,f in fl if r.get("advance") or f.get("advance")]
             nor=[float(f["payout"]) for r,f in fl if not (r.get("advance") or f.get("advance"))]
             s1=[float(f["payout"]) for _,f in fl if f.get("step")==1]
@@ -4458,6 +4472,8 @@ one tick thread, Live first."""
               "normal_avg":avg(nor),"normal_fills":len(nor),
               "step1_avg":avg(s1),"step2_avg":avg(s2),
               "filled":filled,"unfilled":unfilled,
+              "filled_steps":filled,"unfilled_steps":unfilled,
+              "final_steps":filled+unfilled,
               "fill_rate":round(100*filled/(filled+unfilled),1) if filled+unfilled else None}
         # advance report
         adv_dec=[d for d in self.entry_decisions if d.get("kind")=="advance"]
@@ -4728,7 +4744,26 @@ one tick thread, Live first."""
                     "pair":k,"label":pair_label(k),"on":cur,
                     "suggestion":("Keep ON" if cur
                                   else "Consider turning ON")})
+            # Per-pair Drawdown from this mode's own trade
+            # history (ledger rounds only, chronological;
+            # Sifat Dec30: not backtest/paper estimates).
+            pair_dd=[]
+            for k in PAIRS:
+                pr=sorted([r for r in rows if r.get("pair")==k],
+                          key=lambda r:r.get("finished_ms") or 0)
+                if not pr and not self.pair_on(k,mode): continue
+                cum=peak=mdd=0.0
+                for r in pr:
+                    cum=round(cum+float(r.get("pnl",0)),2)
+                    peak=max(peak,cum); mdd=max(mdd,peak-cum)
+                pair_dd.append({"pair":k,"label":pair_label(k),
+                    "rounds":len(pr),"pnl":round(cum,2),
+                    "max_drawdown":round(mdd,2),
+                    "current_drawdown":round(peak-cum,2),
+                    "on":bool(self.pair_on(k,mode))})
+            pair_dd.sort(key=lambda x:-x["max_drawdown"])
             by_mode[mode].update({
+              "pair_drawdown":pair_dd,
               "hour_heatmap":heat,
               "advance_saved":{"advance_rounds":len(adv_rounds),
                 "step2_advance_rounds":len(s2),

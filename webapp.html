@@ -625,6 +625,7 @@ body.light #view-observation .stat,body.light #view-observation .round-row{backg
 <div><h2>Miss score · Miss report</h2><div id="obsMiss"></div><div id="missReport"></div></div>
 <div><h2>Feed disagreement</h2><div id="obsFeed"></div></div>
 <div class="obs-sec">PAIRS</div>
+<div><h2>Drawdown by pair</h2><div id="obsPairDd"></div></div>
 <div><h2>Win rate by pair</h2><div id="winRates"></div></div>
 <div><h2>Pair schedule</h2><div id="obsSchedule"></div></div>
 <div><h2>Calendar PnL</h2><div class="cal-mini" id="botCalendar"></div></div>
@@ -2212,7 +2213,7 @@ function renderObservation(st){
  renderAnalytics(st,live);
  const q=o.quality[mode];
  $("obsPayout").innerHTML=obsRow("Advance",q.advance_fills+" fills",q.advance_avg?q.advance_avg.toFixed(3)+"x":"—")+obsRow("Normal",q.normal_fills+" fills",q.normal_avg?q.normal_avg.toFixed(3)+"x":"—")+obsRow("Step 1 / Step 2","",((q.step1_avg?q.step1_avg.toFixed(3):"—")+"x / "+(q.step2_avg?q.step2_avg.toFixed(3):"—")+"x"));
- $("obsFill").innerHTML=obsRow("Fill rate",(live?"Live":"Demo")+" · grade "+((m.insight||{}).fill_grade||"—"),q.fill_rate==null?"—":q.fill_rate+"%")+obsRow("Filled / unfilled","",q.filled+" / "+q.unfilled);
+ $("obsFill").innerHTML=obsRow("Fill rate",(live?"Live":"Demo")+" · grade "+((m.insight||{}).fill_grade||"—"),q.fill_rate==null?"—":q.fill_rate+"%")+obsRow("Final filled / unfilled steps","",q.filled+" / "+q.unfilled);
  const adv=m.advance||o.advance;
  $("obsAdvance").innerHTML=obsRow("Advance decisions","fired "+adv.fired+" · skipped "+adv.skipped,adv.avg_quote?adv.avg_quote.toFixed(3)+"x":"—")+Object.keys(adv.by_pair).map(k=>{const v=adv.by_pair[k];return obsRow(coinImg(k)+pairNameHtml(BOT_PAIRS[k]||k),"fired "+v.fired+"/"+v.decisions+" · floor "+v.floor_step1+"x/"+v.floor_step2+"x",v.avg_quote?v.avg_quote.toFixed(3)+"x":"—");}).join("");
  const ms=m.miss_score||o.miss_score;
@@ -2233,6 +2234,7 @@ function renderObservation(st){
  $("obsFloorSug").innerHTML=(ins.advance_floor_suggestions||[]).map(x=>obsRow("Advance "+x.tf,"",sugIcon(x.suggestion))).join("")||'<div class="empty">No data yet</div>';
  $("obsFilterSug").innerHTML=(ins.filter_suggestions||[]).map(x=>obsRow(coinImg(x.pair)+pairNameHtml(x.label),"",sugIcon(x.suggestion))).join("")||'<div class="empty">No data yet</div>';
  const bt=ins.backtest||{};$("obsBacktestBtn").onclick=()=>{$("obsBacktest").innerHTML=obsRow("Actual ledger PnL",bt.rounds+" rounds",money(bt.actual_pnl||0))+obsRow("Flat 1.91x backtest","same rounds · paper",money(bt.flat_191_pnl||0));};
+ $("obsPairDd").innerHTML=(m.pair_drawdown||[]).map(x=>obsRow(coinImg(x.pair)+pairNameHtml(x.label),x.rounds+"r · PnL "+money(x.pnl)+" · current DD $"+Number(x.current_drawdown).toFixed(2),"-$"+Number(x.max_drawdown).toFixed(2))).join("")||'<div class="empty">No trade history yet</div>';
  const pl=(m.planner)||o.planner.demo;
  $("obsPlanner").innerHTML=obsRow("For $"+Number(pl.balance).toFixed(0)+" balance","est. Drawdown $"+pl.est_combined_dd,"")+pl.suggested.map(x=>obsRow(coinImg(x.pair)+pairNameHtml(x.label),"est. DD $"+x.est_dd,x.on?"ON":"OFF")).join("");
  $("obsSchedule").innerHTML=(o.schedule||[]).map(x=>obsRow(pairNameHtml(x.label),escapeHtml(x.window),x.on?"ON":"OFF")).join("");
