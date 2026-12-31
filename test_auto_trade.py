@@ -3299,7 +3299,7 @@ class GzipResponsiveSanityRetryTest(unittest.TestCase):
                                  "gzip")
             html = gz.decompress(body).decode()
             # 40200: password gate + Dec31 note batch
-            self.assertLess(len(body), 40200)
+            self.assertLess(len(body), 40250)  # +focus polish Jan 1
             for needle in ("overflow-x:hidden", "max-width:400px",
                            "overflow-wrap:anywhere",
                            "text-size-adjust:100%"):
@@ -6877,7 +6877,8 @@ class TradeVaultSyncTest(unittest.TestCase):
             status_code = 200
 
             def json(self):
-                return {"ok": True, "status": "updated"}
+                return {"ok": True, "status": "updated",
+                        "notify": "sent"}
 
         def fake_post(url, json=None, headers=None, timeout=None):
             calls.append((url, json, headers))
@@ -6922,13 +6923,14 @@ class TradeVaultSyncTest(unittest.TestCase):
             self.assertEqual(calls[0][1]["pnl"], -7.93)
             self.assertEqual(calls[0][1]["rounds"], 2)
             self.assertEqual(calls[0][2]["X-Sync-Key"], "test-key")
-            self.assertEqual(len(msgs), 1)
-            self.assertIn("p.autofun: -$7.93", msgs[0])
-            self.assertIn("Prediction total", msgs[0])
-            # Repeat sync: row updates, message NOT resent.
+            # Message is Trade Vault bot's job: this bot sends
+            # none, it only asks via notify=true once.
+            self.assertEqual(msgs, [])
+            self.assertTrue(calls[0][1]["notify"])
             botmod.sync_trade_vault_once(
                 _dt(2027, 1, 1, 0, 15, tzinfo=_DH))
-            self.assertEqual(len(msgs), 1)
+            self.assertEqual(msgs, [])
+            self.assertFalse(calls[1][1]["notify"])
         finally:
             (botmod.requests.post, botmod.positions,
              botmod._notify, botmod.SYNC_KEY, botmod.DEMO,

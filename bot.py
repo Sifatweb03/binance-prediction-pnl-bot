@@ -237,11 +237,13 @@ def sync_trade_vault_once(now=None):
     (deterministic id), so repeat syncs update in place, never
     duplicate; a manual p.autofun row for a date makes it skip.
     Timing (Sifat 2027-01-01): the day's total is written at
-    00:10 Dhaka the next night, then a Telegram message confirms
-    it. Before 00:10 nothing syncs, so no incomplete row shows
+    00:10 Dhaka the next night, then the TRADE VAULT bot sends
+    the confirmation message (Sifat 2027-01-01: not this bot).
+    Before 00:10 nothing syncs, so no incomplete row shows
     during the day. The last 7 finished days re-sync (5 min
     cadence) catching late settlements/deploy gaps; only
-    yesterday's write is messaged, once (persisted marker).
+    yesterday's write asks Trade Vault to message, once
+    (persisted marker here + notified marker there).
     Returns [(date, status), ...]. Errors go to healthz only.
     """
     global _sync_last_run
@@ -268,36 +270,33 @@ def sync_trade_vault_once(now=None):
         if not summary["count"]:
             continue
         pnl = float(summary["total"])
+        # Trade Vault bot messages Sifat, never this bot. Ask it
+        # to notify only for yesterday, once (marker persists).
+        want_notify = (day == yesterday and
+                       AUTO.trade_vault_sync_notified
+                       < day.isoformat())
+        notify_status = ""
         try:
             r = requests.post(
                 f"{TRADE_VAULT_URL}/api/sync/binance-live",
                 json={"date": day.isoformat(), "pnl": pnl,
                       "rounds": summary["count"],
                       "wins": summary["wins"],
-                      "losses": summary["losses"]},
+                      "losses": summary["losses"],
+                      "notify": want_notify},
                 headers={"X-Sync-Key": SYNC_KEY}, timeout=15)
-            status = (r.json().get("status", "?")
-                      if r.ok else f"http{r.status_code}")
+            body = r.json() if r.ok else {}
+            status = body.get("status", "?") if r.ok \
+                else f"http{r.status_code}"
+            notify_status = body.get("notify", "")
         except Exception as e:
             status = f"error:{type(e).__name__}"
             _error_alert(f"trade vault sync: {type(e).__name__}: {e}")
         out.append((day.isoformat(), status))
-        print(f"trade vault sync {day.isoformat()}: {status}",
-              flush=True)
-        # Message Sifat once, right after yesterday's total is
-        # written (created/updated, or unchanged on a retry after
-        # a failed message). Marker persists across restarts.
-        if (day == yesterday
-                and status in ("created", "updated", "unchanged")
-                and AUTO.trade_vault_sync_notified
-                < day.isoformat()):
-            text = (f"✅ Trade Vault updated — "
-                    f"{day.strftime('%B')} {day.day}, {day.year}\n"
-                    f"p.autofun: {money(summary['total'])} "
-                    f"(Prediction total · "
-                    f"{summary['count']} settled)")
-            if _notify(text):
-                AUTO.mark_trade_vault_sync_notified(day.isoformat())
+        print(f"trade vault sync {day.isoformat()}: {status} "
+              f"notify={notify_status or '-'}", flush=True)
+        if want_notify and notify_status in ("sent", "already"):
+            AUTO.mark_trade_vault_sync_notified(day.isoformat())
     return out
 
 
