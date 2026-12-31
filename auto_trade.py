@@ -760,6 +760,45 @@ class PairMachine:
             self.run_count = max(self.run_count, self.n)
 
 
+def _yahoo_buckets(payload, tf_sec):
+    """Yahoo bars grouped by timeframe bucket, time-ordered.
+
+    Yahoo appends an extra bar stamped at the latest trade time
+    (unaligned, open == close == latest price) after the real
+    still-open bar. It must never replace the real candle: the
+    bucket open comes from the first (real) bar and only the
+    close is refreshed from the latest bar. A bucket holding
+    only that extra bar is not a real candle. (2026-12-31:
+    NVDA Down trade showed Losing because the extra bar made
+    the current candle always green.)
+    """
+    try:
+        result = payload["chart"]["result"][0]
+        stamps = result["timestamp"]
+        quote = result["indicators"]["quote"][0]
+        opens, closes = quote["open"], quote["close"]
+    except (KeyError, IndexError, TypeError):
+        return {}
+    tf_ms = tf_sec * 1000
+    buckets = {}
+    for t, o, c in zip(stamps, opens, closes):
+        if o is None or c is None:
+            continue
+        t_ms = int(t) * 1000
+        start_ms = t_ms - t_ms % tf_ms
+        buckets.setdefault(start_ms, []).append(
+            (t_ms, float(o), float(c)))
+    out = {}
+    for start_ms, bars in buckets.items():
+        bars.sort()
+        if all(t_ms % tf_ms for t_ms, _, _ in bars):
+            continue  # only Yahoo's extra latest-price bar
+        out[start_ms] = {"start_ms": start_ms,
+                         "open_px": bars[0][1],
+                         "close_px": bars[-1][2]}
+    return out
+
+
 def parse_yahoo_candles(payload, tf_sec=900, now_ms=None):
     """Closed candles from a Yahoo Finance chart payload (NVDA).
 
@@ -767,49 +806,22 @@ def parse_yahoo_candles(payload, tf_sec=900, now_ms=None):
     missing open/close or still-open bars are dropped, never guessed.
     """
     now_ms = now_ms or int(time.time() * 1000)
-    try:
-        result = payload["chart"]["result"][0]
-        stamps = result["timestamp"]
-        quote = result["indicators"]["quote"][0]
-        opens, closes = quote["open"], quote["close"]
-    except (KeyError, IndexError, TypeError):
-        return []
     out = []
-    for t, o, c in zip(stamps, opens, closes):
-        if o is None or c is None:
-            continue
-        start_ms = int(t) * 1000
-        start_ms -= start_ms % (tf_sec * 1000)
+    for start_ms, candle in sorted(
+            _yahoo_buckets(payload, tf_sec).items()):
         if start_ms + tf_sec * 1000 > now_ms:
             continue  # still open
-        out.append({"start_ms": start_ms, "open_px": float(o),
-                    "close_px": float(c),
-                    "colour": candle_colour(float(o), float(c))})
-    # De-duplicate by bucket, keep the last bar seen for it.
-    dedup = {c["start_ms"]: c for c in out}
-    return [dedup[k] for k in sorted(dedup)]
+        out.append({**candle,
+                    "colour": candle_colour(candle["open_px"],
+                                            candle["close_px"])})
+    return out
 
 
 def parse_yahoo_current(payload, tf_sec=900, now_ms=None):
     """Still-open candle from a Yahoo payload, or None (NVDA advance)."""
     now_ms = now_ms or int(time.time() * 1000)
-    try:
-        result = payload["chart"]["result"][0]
-        stamps = result["timestamp"]
-        quote = result["indicators"]["quote"][0]
-        opens, closes = quote["open"], quote["close"]
-    except (KeyError, IndexError, TypeError):
-        return None
-    current = None
-    for t, o, c in zip(stamps, opens, closes):
-        if o is None or c is None:
-            continue
-        start_ms = int(t) * 1000
-        start_ms -= start_ms % (tf_sec * 1000)
-        if start_ms <= now_ms < start_ms + tf_sec * 1000:
-            current = {"start_ms": start_ms, "open_px": float(o),
-                       "close_px": float(c)}
-    return current
+    bucket = now_ms - now_ms % (tf_sec * 1000)
+    return _yahoo_buckets(payload, tf_sec).get(bucket)
 
 
 def parse_klines_candles(rows, tf_sec, now_ms):

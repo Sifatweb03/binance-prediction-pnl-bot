@@ -1214,6 +1214,36 @@ class NewPairsTest(unittest.TestCase):
         self.assertEqual(parse_yahoo_candles({}, 900), [])
         self.assertEqual(parse_yahoo_candles(None, 900), [])
 
+    def test_nvda_yahoo_extra_bar_keeps_real_open(self):
+        # 2026-12-31: Yahoo appends an unaligned latest-price bar
+        # (open == close) after the real still-open bar; it made
+        # the current candle always green (Down showed Losing).
+        from auto_trade import parse_yahoo_candles, parse_yahoo_current
+        base = 1_700_000_100
+        base -= base % 900
+        payload = {"chart": {"result": [{
+            "timestamp": [base, base + 617],
+            "indicators": {"quote": [{
+                "open": [135.82, 135.56],
+                "close": [135.60, 135.56]}]}}]}}
+        now_ms = (base + 700) * 1000
+        cur = parse_yahoo_current(payload, 900, now_ms=now_ms)
+        self.assertEqual(cur["open_px"], 135.82)
+        self.assertEqual(cur["close_px"], 135.56)  # latest price
+        closed = parse_yahoo_candles(
+            payload, 900, now_ms=(base + 900) * 1000)
+        self.assertEqual(len(closed), 1)
+        self.assertEqual(closed[0]["colour"], "red")
+        # Extra bar alone is not a candle.
+        only_extra = {"chart": {"result": [{
+            "timestamp": [base + 617],
+            "indicators": {"quote": [{
+                "open": [135.56], "close": [135.56]}]}}]}}
+        self.assertIsNone(
+            parse_yahoo_current(only_extra, 900, now_ms=now_ms))
+        self.assertEqual(parse_yahoo_candles(
+            only_extra, 900, now_ms=(base + 900) * 1000), [])
+
 
 class YesterdayTest(unittest.TestCase):
     """Yesterday PnL: full Dhaka calendar day before today."""
