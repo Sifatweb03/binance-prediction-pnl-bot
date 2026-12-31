@@ -6848,48 +6848,73 @@ class NoteBatch20261230Test(unittest.TestCase):
 
 
 class TradeVaultSyncTest(unittest.TestCase):
-    def test_sync_posts_live_days_only(self):
+    def test_sync_prediction_total_at_0010_with_message(self):
         import bot as botmod
         from datetime import datetime as _dt
+        from decimal import Decimal
         from pnl import DHAKA as _DH
-        calls = []
+        calls, msgs = [], []
 
         class Resp:
             ok = True
             status_code = 200
 
             def json(self):
-                return {"ok": True, "status": "created"}
+                return {"ok": True, "status": "updated"}
 
         def fake_post(url, json=None, headers=None, timeout=None):
             calls.append((url, json, headers))
             return Resp()
 
-        orig_post = botmod.requests.post
-        orig_result = botmod.AUTO.bot_day_result
-        orig_key, orig_demo = botmod.SYNC_KEY, botmod.DEMO
+        # Prediction settled rows (manual + bot): Dec 31 total
+        # -7.93 over 2 rows; Jan 1 incomplete row must not sync.
+        def row(day, pnl):
+            ts = int(_dt(day.year, day.month, day.day, 12,
+                         tzinfo=_DH).timestamp() * 1000)
+            return {"settled_ms": ts, "pnl": Decimal(str(pnl)),
+                    "cost": Decimal("1"), "claim": Decimal("0"),
+                    "title": "BTC 15m", "market_title": "",
+                    "pair_label": "BTC 15m"}
+        from datetime import date as _date
+        data = [row(_date(2026, 12, 31), -8.93),
+                row(_date(2026, 12, 31), 1.00),
+                row(_date(2027, 1, 1), 0.77)]
+        orig = (botmod.requests.post, botmod.positions,
+                botmod._notify, botmod.SYNC_KEY, botmod.DEMO,
+                botmod.AUTO.trade_vault_sync_notified)
         try:
             botmod.requests.post = fake_post
+            botmod.positions = lambda: data
+            botmod._notify = lambda text: msgs.append(text) or True
             botmod.SYNC_KEY = "test-key"
             botmod.DEMO = False
-            # Dec 31 final total AND Jan 1 incomplete both have
-            # rounds; only the finished day may post (midnight
-            # final total only, never today).
-            botmod.AUTO.bot_day_result = lambda day, mode: (
-                {"mode": mode, "rounds": 2, "pnl": 0.52,
-                 "wins": 1, "losses": 1, "staked": 3.0}
-                if day.isoformat() in ("2026-12-31", "2027-01-01")
-                else {"mode": mode, "rounds": 0, "pnl": 0,
-                      "wins": 0, "losses": 0, "staked": 0})
+            botmod.AUTO.trade_vault_sync_notified = ""
+            # Before 00:10 Dhaka: nothing writes, no message.
             out = botmod.sync_trade_vault_once(
                 _dt(2027, 1, 1, 0, 5, tzinfo=_DH))
+            self.assertEqual(out, [])
+            self.assertEqual(calls, [])
+            # At/after 00:10: yesterday Prediction total -7.93
+            # (manual included), today never; one message.
+            out = botmod.sync_trade_vault_once(
+                _dt(2027, 1, 1, 0, 10, tzinfo=_DH))
+            self.assertEqual(out, [("2026-12-31", "updated")])
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(calls[0][0].endswith(
+                "/api/sync/binance-live"))
+            self.assertEqual(calls[0][1]["pnl"], -7.93)
+            self.assertEqual(calls[0][1]["rounds"], 2)
+            self.assertEqual(calls[0][2]["X-Sync-Key"], "test-key")
+            self.assertEqual(len(msgs), 1)
+            self.assertIn("p.autofun: -$7.93", msgs[0])
+            self.assertIn("Prediction total", msgs[0])
+            # Repeat sync: row updates, message NOT resent.
+            botmod.sync_trade_vault_once(
+                _dt(2027, 1, 1, 0, 15, tzinfo=_DH))
+            self.assertEqual(len(msgs), 1)
         finally:
-            botmod.requests.post = orig_post
-            botmod.AUTO.bot_day_result = orig_result
-            botmod.SYNC_KEY, botmod.DEMO = orig_key, orig_demo
-        self.assertEqual(out, [("2026-12-31", "created")])
-        self.assertEqual(len(calls), 1)
-        self.assertTrue(calls[0][0].endswith(
-            "/api/sync/binance-live"))
-        self.assertEqual(calls[0][1]["pnl"], 0.52)
-        self.assertEqual(calls[0][2]["X-Sync-Key"], "test-key")
+            (botmod.requests.post, botmod.positions,
+             botmod._notify, botmod.SYNC_KEY, botmod.DEMO,
+             botmod.AUTO.trade_vault_sync_notified) = orig
+
+

@@ -219,12 +219,13 @@ serve হয়, error toast একবারই দেখায় (spam না)
   window-তে যাবে, bot midnight-এর আগে থেকে চালু থাকলেই; restart/
   update-এর পর catch-up resend হবে না (duplicate বন্ধ)। Bot
   midnight-এ বন্ধ থাকলে সেদিনের report skip।
-- **🧾 Trade Vault sync:** রাত ১২টার পর গত দিনের Bot Live
-  final total PnL (আজকের incomplete কখনো না; আগের ৭ finished
-  দিন re-check, ৫ মিনিটে check) Trade Vault-এর Trade
-  Ledger-এ `p.autofun` type-এ auto বসে/Update হয় — এক তারিখে
+- **🧾 Trade Vault sync:** রাত ১২:১০-এ (Dhaka) গত দিনের
+  Prediction PnL TOTAL (Home-এর Total Profit, manual trade-সহ,
+  after fees; আজকের incomplete কখনো না; আগের ৭ finished দিন
+  re-check) Trade Vault-এর Trade Ledger-এ `p.autofun` type-এ
+  auto বসে/Update হয়, তারপর Telegram message যায় — এক তারিখে
   একটাই row, duplicate হয় না; ওই তারিখে manual p.autofun থাকলে
-  sync skip করে। Demo/Prediction PnL যায় না। Key: `SYNC_SECRET`
+  sync skip করে। Bot Trade/Demo PnL যায় না। Key: `SYNC_SECRET`
   বা না থাকলে `APP_PASSWORD` (দুই service-এই আছে)।
 - **🔴 Live trade notification:** live trade নিলেই সাথে সাথে message
   (pair, Up/Down, step, $, payout, সময়), result হলেও message

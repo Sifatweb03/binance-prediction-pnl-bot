@@ -1286,6 +1286,7 @@ one tick thread, Live first."""
                          "view_mode": "demo"}
         self.daily_report_last_sent = ""  # YYYY-MM-DD reported
         self.monthly_report_last_sent = ""  # YYYY-MM reported
+        self.trade_vault_sync_notified = ""  # YYYY-MM-DD messaged
         # Message id of the bot's own pinned daily PnL photo, so
         # only that pin is replaced next day (never his other pins).
         self.daily_pinned_message_id = None
@@ -1393,6 +1394,8 @@ one tick thread, Live first."""
                 s.get("daily_report_last_sent") or "")
             self.monthly_report_last_sent = str(
                 s.get("monthly_report_last_sent") or "")
+            self.trade_vault_sync_notified = str(
+                s.get("trade_vault_sync_notified") or "")
             pv = s.get("pending_verify") or {}
             if isinstance(pv, dict):
                 self.pending_verify = {
@@ -1693,6 +1696,8 @@ one tick thread, Live first."""
                                self.daily_report_last_sent,
                            "monthly_report_last_sent":
                                self.monthly_report_last_sent,
+                           "trade_vault_sync_notified":
+                               self.trade_vault_sync_notified,
                            "daily_pinned_message_id":
                                self.daily_pinned_message_id,
                            "pending_verify": self.pending_verify,
@@ -2044,6 +2049,11 @@ one tick thread, Live first."""
     def mark_monthly_report_sent(self, month_str):
         with self.lock:
             self.monthly_report_last_sent = month_str
+            self._save_state()
+
+    def mark_trade_vault_sync_notified(self, date_str):
+        with self.lock:
+            self.trade_vault_sync_notified = date_str
             self._save_state()
 
     def set_daily_pinned_message_id(self, message_id):

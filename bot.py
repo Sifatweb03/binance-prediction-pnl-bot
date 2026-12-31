@@ -220,35 +220,61 @@ def send_bot_card(chat_id, range_key="1d", mode=None):
        files={"photo": ("bot-trade-card.png", png, "image/png")})
 
 
-# ---------- Trade Vault daily Live PnL sync ----------
+# ---------- Trade Vault daily Prediction PnL sync ----------
+_sync_last_run = 0.0
+
+
 def sync_trade_vault_once(now=None):
-    """Push each recent Dhaka day's Bot Live PnL to Trade Vault.
+    """Push each recent Dhaka day's Prediction PnL total to Trade Vault.
+
+    Source is Prediction PnL (settled history, all pairs, after
+    fees) -- the TOTAL PROFIT figure on the Home screen, manual
+    trades included (Sifat 2027-01-01: "total profit theke hishab
+    hobe", his own trades were missing from the Bot Live ledger
+    figure). Never Bot Trade/Demo PnL.
 
     Trade Vault upserts one p.autofun Trade Ledger row per date
     (deterministic id), so repeat syncs update in place, never
     duplicate; a manual p.autofun row for a date makes it skip.
-    FINAL TOTAL ONLY (Sifat 2027-01-01): today never syncs, so no
-    incomplete row appears during the day. Yesterday's total posts
-    in the first sync after midnight (00:00 Dhaka); the last 7
-    finished days re-sync too, catching late settlements and
-    deploy gaps. Bot ledger Live only, never Demo/Prediction PnL.
+    Timing (Sifat 2027-01-01): the day's total is written at
+    00:10 Dhaka the next night, then a Telegram message confirms
+    it. Before 00:10 nothing syncs, so no incomplete row shows
+    during the day. The last 7 finished days re-sync (5 min
+    cadence) catching late settlements/deploy gaps; only
+    yesterday's write is messaged, once (persisted marker).
     Returns [(date, status), ...]. Errors go to healthz only.
     """
+    global _sync_last_run
     if DEMO or not SYNC_KEY or not TRADE_VAULT_URL:
         return []
-    today = (now or datetime.now(DHAKA)).date()
+    now_dt = now or datetime.now(DHAKA)
+    if (now_dt.hour, now_dt.minute) < (0, 10):
+        return []  # write at 00:10 Dhaka, not before
+    if now is None and time.time() - _sync_last_run < 290:
+        return []  # 5 min cadence; loop wakes every 30s for 00:10
+    _sync_last_run = time.time()
+    today = now_dt.date()
+    yesterday = today - timedelta(days=1)
+    try:
+        _cache["at"] = 0  # fresh settled history for final totals
+        data = positions()
+    except Exception as e:
+        _error_alert(f"trade vault sync: {type(e).__name__}: {e}")
+        return []
     out = []
     for back in range(7, 0, -1):  # finished days only, never today
         day = today - timedelta(days=back)
-        res = AUTO.bot_day_result(day, "live")
-        if not res["rounds"]:
+        summary = day_summary(data, day)
+        if not summary["count"]:
             continue
+        pnl = float(summary["total"])
         try:
             r = requests.post(
                 f"{TRADE_VAULT_URL}/api/sync/binance-live",
-                json={"date": day.isoformat(), "pnl": res["pnl"],
-                      "rounds": res["rounds"],
-                      "wins": res["wins"], "losses": res["losses"]},
+                json={"date": day.isoformat(), "pnl": pnl,
+                      "rounds": summary["count"],
+                      "wins": summary["wins"],
+                      "losses": summary["losses"]},
                 headers={"X-Sync-Key": SYNC_KEY}, timeout=15)
             status = (r.json().get("status", "?")
                       if r.ok else f"http{r.status_code}")
@@ -258,6 +284,20 @@ def sync_trade_vault_once(now=None):
         out.append((day.isoformat(), status))
         print(f"trade vault sync {day.isoformat()}: {status}",
               flush=True)
+        # Message Sifat once, right after yesterday's total is
+        # written (created/updated, or unchanged on a retry after
+        # a failed message). Marker persists across restarts.
+        if (day == yesterday
+                and status in ("created", "updated", "unchanged")
+                and AUTO.trade_vault_sync_notified
+                < day.isoformat()):
+            text = (f"✅ Trade Vault updated — "
+                    f"{day.strftime('%B')} {day.day}, {day.year}\n"
+                    f"p.autofun: {money(summary['total'])} "
+                    f"(Prediction total · "
+                    f"{summary['count']} settled)")
+            if _notify(text):
+                AUTO.mark_trade_vault_sync_notified(day.isoformat())
     return out
 
 
@@ -271,7 +311,7 @@ def _trade_vault_sync_loop():
                   flush=True)
             _error_alert(
                 f"trade vault sync: {type(e).__name__}: {e}")
-        time.sleep(300)
+        time.sleep(30)  # wake often so the 00:10 write is on time
 
 
 # ---------- daily midnight report (Dhaka) ----------
@@ -738,8 +778,8 @@ def main():
     threading.Thread(target=_daily_report_loop, daemon=True).start()
     threading.Thread(target=_trade_vault_sync_loop,
                      daemon=True).start()
-    print("Trade Vault daily Live PnL sync started "
-          "(midnight final total, 5 min check).")
+    print("Trade Vault daily Prediction PnL sync started "
+          "(00:10 Dhaka final total + message).")
     print("Daily midnight report scheduler started (Asia/Dhaka).")
     offset = None
     while True:
