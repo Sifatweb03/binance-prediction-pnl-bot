@@ -6872,14 +6872,17 @@ class TradeVaultSyncTest(unittest.TestCase):
             botmod.requests.post = fake_post
             botmod.SYNC_KEY = "test-key"
             botmod.DEMO = False
+            # Dec 31 final total AND Jan 1 incomplete both have
+            # rounds; only the finished day may post (midnight
+            # final total only, never today).
             botmod.AUTO.bot_day_result = lambda day, mode: (
                 {"mode": mode, "rounds": 2, "pnl": 0.52,
                  "wins": 1, "losses": 1, "staked": 3.0}
-                if day.isoformat() == "2026-12-31"
+                if day.isoformat() in ("2026-12-31", "2027-01-01")
                 else {"mode": mode, "rounds": 0, "pnl": 0,
                       "wins": 0, "losses": 0, "staked": 0})
             out = botmod.sync_trade_vault_once(
-                _dt(2026, 12, 31, 20, 0, tzinfo=_DH))
+                _dt(2027, 1, 1, 0, 5, tzinfo=_DH))
         finally:
             botmod.requests.post = orig_post
             botmod.AUTO.bot_day_result = orig_result

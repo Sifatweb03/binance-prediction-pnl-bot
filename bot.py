@@ -227,8 +227,10 @@ def sync_trade_vault_once(now=None):
     Trade Vault upserts one p.autofun Trade Ledger row per date
     (deterministic id), so repeat syncs update in place, never
     duplicate; a manual p.autofun row for a date makes it skip.
-    Today syncs live as rounds settle and finalizes after midnight;
-    the last 7 days re-sync too, catching late settlements and
+    FINAL TOTAL ONLY (Sifat 2027-01-01): today never syncs, so no
+    incomplete row appears during the day. Yesterday's total posts
+    in the first sync after midnight (00:00 Dhaka); the last 7
+    finished days re-sync too, catching late settlements and
     deploy gaps. Bot ledger Live only, never Demo/Prediction PnL.
     Returns [(date, status), ...]. Errors go to healthz only.
     """
@@ -236,7 +238,7 @@ def sync_trade_vault_once(now=None):
         return []
     today = (now or datetime.now(DHAKA)).date()
     out = []
-    for back in range(7, -1, -1):
+    for back in range(7, 0, -1):  # finished days only, never today
         day = today - timedelta(days=back)
         res = AUTO.bot_day_result(day, "live")
         if not res["rounds"]:
@@ -736,7 +738,8 @@ def main():
     threading.Thread(target=_daily_report_loop, daemon=True).start()
     threading.Thread(target=_trade_vault_sync_loop,
                      daemon=True).start()
-    print("Trade Vault daily Live PnL sync started (5 min).")
+    print("Trade Vault daily Live PnL sync started "
+          "(midnight final total, 5 min check).")
     print("Daily midnight report scheduler started (Asia/Dhaka).")
     offset = None
     while True:
