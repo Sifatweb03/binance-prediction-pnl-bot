@@ -213,7 +213,7 @@ box-shadow:0 2px 8px rgba(0,0,0,.35)}
 .switch.on{background:var(--gold)}.switch.on::after{left:25px}
 .pair-card .switch{background:linear-gradient(180deg,rgba(120,120,128,.42),rgba(120,120,128,.30));box-shadow:inset 0 1px 3px rgba(0,0,0,.35),inset 0 -1px 0 rgba(255,255,255,.08)}
 .pair-card .switch::after{background:linear-gradient(180deg,#ffffff,#e8e8ec);box-shadow:0 3px 8px rgba(0,0,0,.35),0 1px 2px rgba(0,0,0,.25),inset 0 1px 0 #fff}
-.pair-card .switch.on{background:linear-gradient(180deg,#3ddc74,#22b84f 55%,#159947);box-shadow:inset 0 1px 3px rgba(0,0,0,.28),inset 0 -1px 0 rgba(255,255,255,.22)}
+.pair-card .switch.on{background:linear-gradient(180deg,#ffd84d,#f0b90b 55%,#c99400);box-shadow:inset 0 1px 3px rgba(0,0,0,.28),inset 0 -1px 0 rgba(255,255,255,.22)}
 .round-row{display:flex;gap:9px;align-items:center;background:var(--panel);
 border:1px solid var(--border);border-radius:15px;padding:13px 16px;margin-bottom:8px;font-size:14.5px}
 .round-row .amt{margin-left:auto;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap;flex:0 0 auto}
@@ -521,7 +521,7 @@ nav.bottom button.active:nth-child(5) svg{animation:navBlink 3.6s ease-in-out in
 @keyframes navBars{0%,100%{transform:translateY(-3px) scale(1.14,1.05)}50%{transform:translateY(-3px) scale(1.14,1.22)}}
 @keyframes navSlide{0%,100%{transform:translate(-4px,-3px) scale(1.14)}50%{transform:translate(-2px,-3px) scale(1.14)}}
 @keyframes navBlink{0%,88%,100%{transform:translateY(-3px) scale(1.14,1.14)}93%{transform:translateY(-3px) scale(1.14,.18)}}
-@keyframes navGear{from{transform:translateY(-3px) scale(1.14) rotate(0)}to{transform:translateY(-3px) scale(1.14) rotate(360deg)}}
+@keyframes navGear{from{transform:rotate(0)}to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.gn .gn-path,.date-panel.open,.edit-body,.anim-ic svg,.anim-ic .b1,.anim-ic .b2,.anim-ic .b3,.sug-keep,.sug-stop,.adv-tag,.live-pulse,.demo-bob,#themeBtn,#settingsBtn svg,nav.bottom button.active svg{animation:none!important}}
 
 
@@ -535,7 +535,7 @@ nav.bottom button.active:nth-child(5) svg{animation:navBlink 3.6s ease-in-out in
 .gn-edit{color:#FFD84D}
 .gn .gn-path{stroke-dasharray:24;stroke-dashoffset:24;animation:gnDraw 2.6s ease-in-out infinite}
 @keyframes gnDraw{0%{stroke-dashoffset:24}45%,100%{stroke-dashoffset:0}}
-#settingsBtn svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;animation:navGear 7s linear infinite}#settingsBtn.active{color:var(--gold);filter:drop-shadow(0 0 7px rgba(240,185,11,.95))}
+#settingsBtn{display:grid;place-items:center}#settingsBtn svg{width:20px;height:20px;display:block;fill:none;stroke:currentColor;stroke-width:2;animation:navGear 7s linear infinite}#settingsBtn.active{color:var(--gold);filter:drop-shadow(0 0 7px rgba(240,185,11,.95))}
 .seg .cal-ic{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;vertical-align:-4px}
 .date-panel{display:none;gap:8px;align-items:end;margin-top:10px;padding:13px;border-radius:18px;border:1px solid rgba(240,185,11,.3);background:rgba(255,255,255,.04)}
 .date-panel.open{display:flex;animation:dIn .28s var(--ease)}
@@ -633,7 +633,7 @@ body.light .date-panel input{color-scheme:light}
 <button data-filter="bot">🤖 Bot</button>
 <button data-filter="mine">👤 My trades</button></nav>
 <nav class="seg" id="histRanges"><span class="thumb"></span>
-<button data-range="1d" class="active">1D</button><button data-range="7d">7D</button>
+<button data-range="1d" class="active">1D</button><button data-range="yesterday">Yday</button><button data-range="7d">7D</button>
 <button data-range="30d">30D</button><button data-range="all">All</button></nav>
 <div><h2 id="histCount">Trades</h2><div id="histList"></div>
 <button class="ghost-btn" id="histMore" style="display:none">Load more ↓</button>

@@ -6548,7 +6548,7 @@ class AdvanceFilterSuggestion20261230Test(unittest.TestCase):
         for txt in ("Advance suggestion","Advance floor suggestion",
                     "Filter suggestion","obsAdvSug","obsFloorSug",
                     "obsFilterSug","sugIcon","pair-switch",
-                    "#22b84f","Dec30 Observation new-gen"):
+                    "#f0b90b","Dec30 Observation new-gen"):
             self.assertIn(txt,html)
 
     def test_advance_off_needs_100_rounds(self):
@@ -6824,9 +6824,26 @@ class NoteBatch20261230Test(unittest.TestCase):
         self.assertIn("const was=$(p+\"DP\")", html)
         self.assertIn('$("homeDP").classList.remove("open")', html)
         self.assertIn('$("pnlDP").classList.remove("open")', html)
-        # Settings: previous animated gear, only at top
-        self.assertIn("#settingsBtn svg{width:24px", html)
+        # Settings: animated gear at top, logo sized/centred
+        # to match its box (Jan 1 fix)
+        self.assertIn("#settingsBtn{display:grid;place-items:center}",
+                      html)
+        self.assertIn("#settingsBtn svg{width:20px", html)
         self.assertIn("animation:navGear 7s linear infinite", html)
+        self.assertIn(
+            "@keyframes navGear{from{transform:rotate(0)}", html)
+        # History ranges include Yday (backend already supports
+        # range=yesterday), between 1D and 7D
+        hist = html.split('id="histRanges"')[1].split("</nav>")[0]
+        self.assertIn('data-range="yesterday">Yday', hist)
+        self.assertLess(hist.index('data-range="1d"'),
+                        hist.index('data-range="yesterday"'))
+        self.assertLess(hist.index('data-range="yesterday"'),
+                        hist.index('data-range="7d"'))
+        # Pair toggle ON is yellow/gold, not green (Jan 1)
+        self.assertIn(".pair-card .switch.on{background:"
+                      "linear-gradient(180deg,#ffd84d,#f0b90b", html)
+        self.assertNotIn("#3ddc74", html)
         self.assertNotIn('data-view="settings"', nav)
         # OFF-mode error never toasts in the app
         self.assertIn("_offErr", html)
