@@ -3268,7 +3268,8 @@ class GzipResponsiveSanityRetryTest(unittest.TestCase):
                 self.assertEqual(resp.headers.get("Content-Encoding"),
                                  "gzip")
             html = gz.decompress(body).decode()
-            self.assertLess(len(body), 40000)
+            # 40100: password gate for other ids (Dec31)
+            self.assertLess(len(body), 40100)
             for needle in ("overflow-x:hidden", "max-width:400px",
                            "overflow-wrap:anywhere",
                            "text-size-adjust:100%"):

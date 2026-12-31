@@ -85,6 +85,7 @@ API কাজ করতে এই ৪টা লাগবে (Binance-এর ন�
 | `BINANCE_API_KEY` | তোমার API key |
 | `BINANCE_API_SECRET` | তোমার secret key |
 | `ALLOWED_TELEGRAM_USER_ID` | তোমার Telegram user id (নিচে দেখো) |
+| `APP_PASSWORD` | অন্য Telegram id-র জন্য password (owner-এর লাগবে না) |
 
 3. Deploy হলে bot চালু হবে। `Procfile` আর `requirements.txt` দেওয়া আছে।
 

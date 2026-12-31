@@ -849,7 +849,7 @@ function pairNameText(name){
   return (typeof appSettings!=="undefined"&&appSettings.blur_n)
     ? String(name||"").replace(/\s*[Nn]=\d+/g,"") : String(name||"");
 }
-const headers = () => initData ? {"X-Telegram-Init-Data": initData} : {};
+const headers=()=>{const h={},v=localStorage.getItem("app-pw");if(initData)h["X-Telegram-Init-Data"]=initData;if(v)h["X-App-Password"]=v;return h};
 const haptic = s => { try { tg && tg.HapticFeedback.impactOccurred(s || "light"); } catch(e) {} try { navigator.vibrate && navigator.vibrate(s==="heavy"?[35,40,35]:s==="medium"?25:12); } catch(e){} };
 const notify = t => { try { tg && tg.HapticFeedback.notificationOccurred(t); } catch(e) {} };
 /* ---------- sound system (WebAudio, no files, on/off + styles) ----------
@@ -1133,6 +1133,8 @@ async function api(path, opts) {
     {headers: Object.assign({"Content-Type": "application/json"}, headers())}, opts));
   if (!r.ok) {
     const d = await r.json().catch(() => ({}));
+    const v = d.error == "password_required" && prompt("Enter password:");
+    if (v) { localStorage.setItem("app-pw", v); location.reload(); }
     throw new Error(d.error || (r.status === 403
       ? "Unauthorized — open this app from the bot." : "Server error " + r.status));
   }

@@ -50,6 +50,7 @@ def _minified_page():
         def _css(m):
             css = re.sub(r"\s+", " ", m.group(1))
             css = re.sub(r"\s*([{}:;,>])\s*", r"\1", css)
+            css = re.sub(r"\b0px\b", "0", css)
             return "<style>" + css.replace(";}", "}") + "</style>"
 
         text = re.sub(r"<style>(.*?)</style>", _css, text,
@@ -58,29 +59,58 @@ def _minified_page():
         body = "\n".join(
             line.strip() for line in text.splitlines()
             if line.strip()
-            and not line.strip().startswith("//")).encode()
+            and not line.strip().startswith("//"))
+        body = body.replace(";}", "}").encode()
         _page_cache.update(mtime=mtime, body=body)
     return _page_cache["body"]
 
 
-def valid_init_data(init_data, token, allowed_id):
-    """Verify Telegram WebApp initData HMAC + allowed user id."""
-    if not init_data or not token or not allowed_id:
-        return False
+def init_user_id(init_data, token):
+    """Telegram user id from HMAC-verified initData, else None."""
+    if not init_data or not token:
+        return None
     fields = dict(parse_qsl(init_data, keep_blank_values=True))
     received = fields.pop("hash", "")
     if not received:
-        return False
-    check = "\n".join(f"{k}={fields[k]}" for k in sorted(fields))
-    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
-    expected = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        return None
+    check = chr(10).join(f"{k}={fields[k]}" for k in sorted(fields))
+    secret = hmac.new(b"WebAppData", token.encode(),
+                      hashlib.sha256).digest()
+    expected = hmac.new(secret, check.encode(),
+                        hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected, received):
-        return False
+        return None
     try:
         user = json.loads(fields.get("user", "{}"))
     except ValueError:
-        return False
-    return str(user.get("id")) == str(allowed_id)
+        return None
+    return str(user.get("id")) if user.get("id") is not None else None
+
+
+def password_ok(given, password=None):
+    if password is None:
+        password = os.environ.get("APP_PASSWORD", "")
+    return bool(password) and bool(given) and \
+        hmac.compare_digest(str(given), str(password))
+
+
+def auth_state(init_data, given_password, token, allowed_id):
+    """'owner' (no password) / 'password' / 'password_required' /
+    'unauthorized'. Other ids need APP_PASSWORD (Railway Variable);
+    unset means denied (fail closed)."""
+    uid = init_user_id(init_data, token)
+    if uid is None or not allowed_id:
+        return "unauthorized"
+    if uid == str(allowed_id):
+        return "owner"
+    if password_ok(given_password):
+        return "password"
+    return "password_required"
+
+
+def valid_init_data(init_data, token, allowed_id):
+    """Verify Telegram WebApp initData HMAC + allowed user id."""
+    return auth_state(init_data, "", token, allowed_id) == "owner"
 
 
 def _series_json(summary, max_points=140):
@@ -315,11 +345,16 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
             self.end_headers()
             self.wfile.write(body)
 
-        def _authed(self):
+        def _auth_state(self):
             if demo:
-                return True
-            init = self.headers.get("X-Telegram-Init-Data", "")
-            return valid_init_data(init, token, allowed_id)
+                return "owner"
+            return auth_state(
+                self.headers.get("X-Telegram-Init-Data", ""),
+                self.headers.get("X-App-Password", ""),
+                token, allowed_id)
+
+        def _authed(self):
+            return self._auth_state() in ("owner", "password")
 
         def _selection(self, qs):
             rng = (qs.get("range") or ["7d"])[0]
@@ -402,6 +437,17 @@ def make_handler(get_positions, demo, token, allowed_id, auto=None,
                     self._send(200, page, "text/html; charset=utf-8",
                                {"ETag": etag,
                                 "Cache-Control": "no-cache"})
+                elif url.path == "/api/auth":
+                    st = self._auth_state()
+                    if st in ("owner", "password"):
+                        self._send(200, json.dumps(
+                            {"ok": True,
+                             "owner": st == "owner"}).encode(),
+                            "application/json")
+                    else:
+                        self._send(403, json.dumps(
+                            {"error": st}).encode(),
+                            "application/json")
                 elif url.path == "/api/profit":
                     if not self._authed():
                         self._send(403, b'{"error":"unauthorized"}',

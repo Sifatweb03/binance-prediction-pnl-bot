@@ -5,8 +5,8 @@ Env vars (set in Railway Variables, never in chat / code):
   BINANCE_API_KEY             Binance API key (Prediction Trading ON,
                               Withdrawals OFF)
   BINANCE_API_SECRET          Binance API secret
-  ALLOWED_TELEGRAM_USER_ID    only this Telegram user can use the bot
-                              (send /myid to the bot to learn your id)
+  ALLOWED_TELEGRAM_USER_ID    owner id, no password needed
+  APP_PASSWORD                password other Telegram ids must enter
   DEMO_MODE=1                 optional: sample data, no Binance keys needed
   WEBAPP_URL                  public Railway URL; enables 📊 Open App
                               Mini App button + HTTP server on PORT
@@ -15,6 +15,7 @@ Env vars (set in Railway Variables, never in chat / code):
 Auto Trade (Bot PnL, separate ledger) is PAPER by default; live
 starts with /autolive + one inline confirmation.
 """
+import hmac
 import os
 import threading
 import time
@@ -33,6 +34,9 @@ from auto_trade import AutoTrader, ErrorAlerter
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 ALLOWED_ID = os.environ.get("ALLOWED_TELEGRAM_USER_ID", "").strip()
+APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
+_unlocked = set()   # other ids that entered the password
+_pw_fails = {}      # uid -> (fails, locked_until)
 DEMO = os.environ.get("DEMO_MODE", "") == "1"
 API = f"https://api.telegram.org/bot{TOKEN}"
 
@@ -451,7 +455,13 @@ def _daily_report_loop():
 
 
 def allowed(user_id):
-    return bool(ALLOWED_ID) and str(user_id) == ALLOWED_ID
+    return bool(ALLOWED_ID) and (str(user_id) == ALLOWED_ID
+                                 or str(user_id) in _unlocked)
+
+
+def password_ok(given):
+    return bool(APP_PASSWORD) and bool(given) and \
+        hmac.compare_digest(str(given), str(APP_PASSWORD))
 
 
 def auto_status_text():
@@ -501,10 +511,25 @@ def handle_message(msg):
                                 "text": f"Your Telegram user id: {user_id}"})
         return
     if not allowed(user_id):
-        tg("sendMessage", json={
-            "chat_id": chat_id,
-            "text": "Private bot. Owner: set ALLOWED_TELEGRAM_USER_ID "
-                    f"in Railway Variables (your id: {user_id})."})
+        # Other ids: password gate (owner never sees it). The raw
+        # text is used here, so passwords stay case-sensitive.
+        raw = (msg.get("text") or "").strip()
+        uid = str(user_id)
+        fails, until = _pw_fails.get(uid, (0, 0))
+        if time.time() < until:
+            reply = "Too many tries. Try again later."
+        elif password_ok(raw):
+            _unlocked.add(uid)
+            _pw_fails.pop(uid, None)
+            reply = "Unlocked. Send /start to open the app."
+        else:
+            if raw and not raw.startswith("/"):
+                fails += 1
+                _pw_fails[uid] = (fails, time.time() + 900
+                                  if fails >= 5 else 0)
+            reply = ("🔒 This bot is made for personal use only.\n"
+                     "Enter password:")
+        tg("sendMessage", json={"chat_id": chat_id, "text": reply})
         return
     if text.startswith(("/start", "/app")):
         # Instant welcome + Open App button; never fetch Binance here,
