@@ -6815,3 +6815,48 @@ class NoteBatch20261230Test(unittest.TestCase):
         t.last_error = "Live entry BTC15: enough USDT"
         t.stop_mode("live")
         self.assertEqual(t.last_error, "")
+
+
+class TradeVaultSyncTest(unittest.TestCase):
+    def test_sync_posts_live_days_only(self):
+        import bot as botmod
+        from datetime import datetime as _dt
+        from pnl import DHAKA as _DH
+        calls = []
+
+        class Resp:
+            ok = True
+            status_code = 200
+
+            def json(self):
+                return {"ok": True, "status": "created"}
+
+        def fake_post(url, json=None, headers=None, timeout=None):
+            calls.append((url, json, headers))
+            return Resp()
+
+        orig_post = botmod.requests.post
+        orig_result = botmod.AUTO.bot_day_result
+        orig_key, orig_demo = botmod.SYNC_KEY, botmod.DEMO
+        try:
+            botmod.requests.post = fake_post
+            botmod.SYNC_KEY = "test-key"
+            botmod.DEMO = False
+            botmod.AUTO.bot_day_result = lambda day, mode: (
+                {"mode": mode, "rounds": 2, "pnl": 0.52,
+                 "wins": 1, "losses": 1, "staked": 3.0}
+                if day.isoformat() == "2026-12-31"
+                else {"mode": mode, "rounds": 0, "pnl": 0,
+                      "wins": 0, "losses": 0, "staked": 0})
+            out = botmod.sync_trade_vault_once(
+                _dt(2026, 12, 31, 20, 0, tzinfo=_DH))
+        finally:
+            botmod.requests.post = orig_post
+            botmod.AUTO.bot_day_result = orig_result
+            botmod.SYNC_KEY, botmod.DEMO = orig_key, orig_demo
+        self.assertEqual(out, [("2026-12-31", "created")])
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0][0].endswith(
+            "/api/sync/binance-live"))
+        self.assertEqual(calls[0][1]["pnl"], 0.52)
+        self.assertEqual(calls[0][2]["X-Sync-Key"], "test-key")

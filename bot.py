@@ -7,6 +7,9 @@ Env vars (set in Railway Variables, never in chat / code):
   BINANCE_API_SECRET          Binance API secret
   ALLOWED_TELEGRAM_USER_ID    owner id, no password needed
   APP_PASSWORD                password other Telegram ids must enter
+  SYNC_SECRET                 optional Trade Vault sync key
+                              (default: APP_PASSWORD, already on both)
+  TRADE_VAULT_URL             optional Trade Vault service URL
   DEMO_MODE=1                 optional: sample data, no Binance keys needed
   WEBAPP_URL                  public Railway URL; enables 📊 Open App
                               Mini App button + HTTP server on PORT
@@ -41,6 +44,11 @@ DEMO = os.environ.get("DEMO_MODE", "") == "1"
 API = f"https://api.telegram.org/bot{TOKEN}"
 
 WEBAPP_URL = os.environ.get("WEBAPP_URL", "").strip()
+TRADE_VAULT_URL = os.environ.get(
+    "TRADE_VAULT_URL",
+    "https://trade-vault-telegram-production.up.railway.app",
+).strip().rstrip("/")
+SYNC_KEY = os.environ.get("SYNC_SECRET", "") or APP_PASSWORD
 # Process start (Dhaka). Daily report fires only if this process was
 # already running before midnight — a restart/deploy after midnight
 # must never resend it (dedupe state is ephemeral on Railway).
@@ -210,6 +218,58 @@ def send_bot_card(chat_id, range_key="1d", mode=None):
     png = render_bot_card(summary, demo=DEMO)
     tg("sendPhoto", data={"chat_id": chat_id},
        files={"photo": ("bot-trade-card.png", png, "image/png")})
+
+
+# ---------- Trade Vault daily Live PnL sync ----------
+def sync_trade_vault_once(now=None):
+    """Push each recent Dhaka day's Bot Live PnL to Trade Vault.
+
+    Trade Vault upserts one p.autofun Trade Ledger row per date
+    (deterministic id), so repeat syncs update in place, never
+    duplicate; a manual p.autofun row for a date makes it skip.
+    Today syncs live as rounds settle and finalizes after midnight;
+    the last 7 days re-sync too, catching late settlements and
+    deploy gaps. Bot ledger Live only, never Demo/Prediction PnL.
+    Returns [(date, status), ...]. Errors go to healthz only.
+    """
+    if DEMO or not SYNC_KEY or not TRADE_VAULT_URL:
+        return []
+    today = (now or datetime.now(DHAKA)).date()
+    out = []
+    for back in range(7, -1, -1):
+        day = today - timedelta(days=back)
+        res = AUTO.bot_day_result(day, "live")
+        if not res["rounds"]:
+            continue
+        try:
+            r = requests.post(
+                f"{TRADE_VAULT_URL}/api/sync/binance-live",
+                json={"date": day.isoformat(), "pnl": res["pnl"],
+                      "rounds": res["rounds"],
+                      "wins": res["wins"], "losses": res["losses"]},
+                headers={"X-Sync-Key": SYNC_KEY}, timeout=15)
+            status = (r.json().get("status", "?")
+                      if r.ok else f"http{r.status_code}")
+        except Exception as e:
+            status = f"error:{type(e).__name__}"
+            _error_alert(f"trade vault sync: {type(e).__name__}: {e}")
+        out.append((day.isoformat(), status))
+        print(f"trade vault sync {day.isoformat()}: {status}",
+              flush=True)
+    return out
+
+
+def _trade_vault_sync_loop():
+    time.sleep(10)  # let state restore finish first
+    while True:
+        try:
+            sync_trade_vault_once()
+        except Exception as e:  # never crash the bot
+            print("trade vault sync error:", type(e).__name__, e,
+                  flush=True)
+            _error_alert(
+                f"trade vault sync: {type(e).__name__}: {e}")
+        time.sleep(300)
 
 
 # ---------- daily midnight report (Dhaka) ----------
@@ -674,6 +734,9 @@ def main():
         print("WEBAPP_URL not set — Mini App button hidden, "
               "buttons-only mode.")
     threading.Thread(target=_daily_report_loop, daemon=True).start()
+    threading.Thread(target=_trade_vault_sync_loop,
+                     daemon=True).start()
+    print("Trade Vault daily Live PnL sync started (5 min).")
     print("Daily midnight report scheduler started (Asia/Dhaka).")
     offset = None
     while True:

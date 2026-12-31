@@ -219,6 +219,12 @@ serve হয়, error toast একবারই দেখায় (spam না)
   window-তে যাবে, bot midnight-এর আগে থেকে চালু থাকলেই; restart/
   update-এর পর catch-up resend হবে না (duplicate বন্ধ)। Bot
   midnight-এ বন্ধ থাকলে সেদিনের report skip।
+- **🧾 Trade Vault sync:** প্রতি ৫ মিনিটে Bot Live-এর প্রতিদিনের
+  PnL (আজকেরটা live, আগের ৭ দিন re-check) Trade Vault-এর Trade
+  Ledger-এ `p.autofun` type-এ auto বসে/Update হয় — এক তারিখে
+  একটাই row, duplicate হয় না; ওই তারিখে manual p.autofun থাকলে
+  sync skip করে। Demo/Prediction PnL যায় না। Key: `SYNC_SECRET`
+  বা না থাকলে `APP_PASSWORD` (দুই service-এই আছে)।
 - **🔴 Live trade notification:** live trade নিলেই সাথে সাথে message
   (pair, Up/Down, step, $, payout, সময়), result হলেও message
   (WIN/LOSS/STOP, round profit/loss)। Live notification সবসময় on।
