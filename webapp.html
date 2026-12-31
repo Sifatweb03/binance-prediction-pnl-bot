@@ -514,16 +514,15 @@ body.light #view-observation .stat,body.light #view-observation .round-row{backg
 .round-row:active .coin,.pair:active .coin{transform:rotate(-14deg) scale(1.12)}
 nav.bottom button.active:nth-child(1) svg{animation:navBob 2.4s ease-in-out infinite}
 nav.bottom button.active:nth-child(2) svg{animation:navBars 2.2s ease-in-out infinite;transform-origin:50% 90%}
-nav.bottom button.active:nth-child(3) svg{animation:navSlide 2.6s ease-in-out infinite}
-nav.bottom button.active:nth-child(4) svg{animation:navBob 1.9s ease-in-out infinite}
+nav.bottom button.active:nth-child(3) svg{animation:navBob 1.9s ease-in-out infinite}
+nav.bottom button.active:nth-child(4) svg{animation:navSlide 2.6s ease-in-out infinite}
 nav.bottom button.active:nth-child(5) svg{animation:navBlink 3.6s ease-in-out infinite;transform-origin:center}
-nav.bottom button.active:nth-child(6) svg{animation:navGear 7s linear infinite}
 @keyframes navBob{0%,100%{transform:translateY(-3px) scale(1.14)}50%{transform:translateY(-5px) scale(1.14)}}
 @keyframes navBars{0%,100%{transform:translateY(-3px) scale(1.14,1.05)}50%{transform:translateY(-3px) scale(1.14,1.22)}}
 @keyframes navSlide{0%,100%{transform:translate(-4px,-3px) scale(1.14)}50%{transform:translate(-2px,-3px) scale(1.14)}}
 @keyframes navBlink{0%,88%,100%{transform:translateY(-3px) scale(1.14,1.14)}93%{transform:translateY(-3px) scale(1.14,.18)}}
 @keyframes navGear{from{transform:translateY(-3px) scale(1.14) rotate(0)}to{transform:translateY(-3px) scale(1.14) rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.gn .gn-path,.date-panel.open,.edit-body,.anim-ic svg,.anim-ic .b1,.anim-ic .b2,.anim-ic .b3,.sug-keep,.sug-stop,.adv-tag,.live-pulse,.demo-bob,#themeBtn,nav.bottom button.active svg{animation:none!important}}
+@media (prefers-reduced-motion:reduce){.gn .gn-path,.date-panel.open,.edit-body,.anim-ic svg,.anim-ic .b1,.anim-ic .b2,.anim-ic .b3,.sug-keep,.sug-stop,.adv-tag,.live-pulse,.demo-bob,#themeBtn,#settingsBtn svg,nav.bottom button.active svg{animation:none!important}}
 
 
 
@@ -536,7 +535,7 @@ nav.bottom button.active:nth-child(6) svg{animation:navGear 7s linear infinite}
 .gn-edit{color:#FFD84D}
 .gn .gn-path{stroke-dasharray:24;stroke-dashoffset:24;animation:gnDraw 2.6s ease-in-out infinite}
 @keyframes gnDraw{0%{stroke-dashoffset:24}45%,100%{stroke-dashoffset:0}}
-#settingsBtn svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;transition:transform .35s var(--ease)}
+#settingsBtn svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;animation:navGear 7s linear infinite}#settingsBtn.active{color:var(--gold);filter:drop-shadow(0 0 7px rgba(240,185,11,.95))}
 .seg .cal-ic{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;vertical-align:-4px}
 .date-panel{display:none;gap:8px;align-items:end;margin-top:10px;padding:13px;border-radius:18px;border:1px solid rgba(240,185,11,.3);background:rgba(255,255,255,.04)}
 .date-panel.open{display:flex;animation:dIn .28s var(--ease)}
@@ -808,8 +807,8 @@ body.light .date-panel input{color-scheme:light}
 <nav class="bottom" id="bottomNav">
 <button data-view="home" class="active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>Home</button>
 <button data-view="pnl"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg>PnL</button>
-<button data-view="history"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>History</button>
 <button data-view="bot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M8 4h8"/><circle cx="9" cy="14" r="1" fill="currentColor"/><circle cx="15" cy="14" r="1" fill="currentColor"/></svg>Bot</button>
+<button data-view="history"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>History</button>
 <button data-view="observation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>Observe</button>
 </nav>
 <div id="toast"></div>
@@ -1034,6 +1033,7 @@ function goto(v) {
   });
   document.querySelectorAll("#bottomNav button").forEach(b =>
     b.classList.toggle("active", b.dataset.view === v));
+  $("settingsBtn").classList.toggle("active", v === "settings");
   scrollTo(0, 0);
   requestAnimationFrame(moveAllThumbs);
   if (v === "bot" || v === "observation") loadBot();
@@ -1095,7 +1095,9 @@ function dhakaDate(off){
     .format(new Date(Date.now()+(off||0)*864e5));
 }
 function openDP(p){
-  ["home","pnl"].forEach(x=>$(x+"DP").classList.toggle("open",x===p));
+  const was=$(p+"DP").classList.contains("open");
+  ["home","pnl"].forEach(x=>$(x+"DP").classList.toggle("open",x===p&&!was));
+  if(was)return;
   if(!$(p+"DF").value) $(p+"DF").value=dhakaDate(-6);
   if(!$(p+"DT").value) $(p+"DT").value=dhakaDate(0);
 }
@@ -1110,11 +1112,11 @@ function applyDP(p){
 ["home","pnl"].forEach(x=>$(x+"DA").onclick=()=>applyDP(x));
 bindSeg("homeRanges", () => range, v => {
   if(v==="custom"){ openDP("home"); syncSegs(); return; }
-  range = v; load();
+  $("homeDP").classList.remove("open"); range = v; load();
 });
 bindSeg("pnlRanges", () => range, v => {
   if(v==="custom"){ openDP("pnl"); syncSegs(); return; }
-  range = v; load();
+  $("pnlDP").classList.remove("open"); range = v; load();
 });
 bindSeg("cardRanges", () => cardRange, v => { cardRange = v; hideCard(); });
 bindSeg("botCardRanges", () => botCardRange,
@@ -1810,7 +1812,9 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
         + '<span class="amt ' + (r.pnl >= 0 ? "green" : "red") + '">'
         + money(r.pnl) + "</span></div>").join("")
     : '<div class="empty"><span class="eic">🤖</span>No bot rounds yet. Start Demo to begin.</div>';
-  if (st.last_error && st.last_error !== window._lastErrToast) {
+  const _e=st.last_error||"",_r=st.running_modes||[];
+  const _offErr=_e.startsWith("Live ")&&!_r.includes("live")||_e.startsWith("Demo ")&&!_r.includes("paper");
+  if (st.last_error && !_offErr && st.last_error !== window._lastErrToast) {
     window._lastErrToast = st.last_error;
     toast("⚠️ " + st.last_error, "error");
   }

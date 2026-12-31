@@ -1816,6 +1816,9 @@ one tick thread, Live first."""
                 raise ValueError(f"Unknown mode {mode}.")
             was = mode in self.running_modes
             self.running_modes.discard(mode)
+            _lbl = "Live " if mode == "live" else "Demo "
+            if self.last_error.startswith(_lbl):
+                self.last_error = ""
             for rnd in self._contexts[mode]["active"].values():
                 if rnd["state"] == "awaiting_entry":
                     rnd["state"] = "cancelled"
@@ -1831,6 +1834,8 @@ one tick thread, Live first."""
         with self.lock:
             was = self.mode
             self.running_modes = set()
+            if self.last_error.startswith(("Live ", "Demo ")):
+                self.last_error = ""
             for rnd in self._all_active():
                 if rnd["state"] == "awaiting_entry":
                     rnd["state"] = "cancelled"
@@ -2201,7 +2206,10 @@ one tick thread, Live first."""
         # healthz/decision log only, never an app toast (Demo
         # toast Dec26 confused Sifat: Live was not even on).
         # Other entry errors toast with clear Demo/Live label.
-        if is_liquidity_error(exc):
+        if is_liquidity_error(exc) or (
+                mode and mode not in self.running_modes):
+            # OFF mode: healthz only, never a toast (Dec31:
+            # Live-off balance error kept toasting).
             self._log_error_healthz(msg)
         elif mode:
             label = "Demo" if mode != "live" else "Live"

@@ -3268,8 +3268,8 @@ class GzipResponsiveSanityRetryTest(unittest.TestCase):
                 self.assertEqual(resp.headers.get("Content-Encoding"),
                                  "gzip")
             html = gz.decompress(body).decode()
-            # 40100: password gate for other ids (Dec31)
-            self.assertLess(len(body), 40100)
+            # 40200: password gate + Dec31 note batch
+            self.assertLess(len(body), 40200)
             for needle in ("overflow-x:hidden", "max-width:400px",
                            "overflow-wrap:anywhere",
                            "text-size-adjust:100%"):
@@ -6783,3 +6783,35 @@ class NoteBatch20261230Test(unittest.TestCase):
                     "Miss step 2",
                     "Step 1 miss → Step 2 $1 try"):
             self.assertIn(txt, html)
+
+    def test_note_batch_dec31_ui(self):
+        html = open("webapp.html", encoding="utf-8").read()
+        nav = html.split('id="bottomNav"')[1].split("</nav>")[0]
+        order = [nav.index('data-view="%s"' % v) for v in
+                 ("home", "pnl", "bot", "history", "observation")]
+        self.assertEqual(order, sorted(order))  # Bot in middle
+        # Calendar panel toggles closed, other range closes it
+        self.assertIn("const was=$(p+\"DP\")", html)
+        self.assertIn('$("homeDP").classList.remove("open")', html)
+        self.assertIn('$("pnlDP").classList.remove("open")', html)
+        # Settings: previous animated gear, only at top
+        self.assertIn("#settingsBtn svg{width:24px", html)
+        self.assertIn("animation:navGear 7s linear infinite", html)
+        self.assertNotIn('data-view="settings"', nav)
+        # OFF-mode error never toasts in the app
+        self.assertIn("_offErr", html)
+
+    def test_off_mode_entry_error_no_toast(self):
+        t = make_trader()
+        self.addCleanup(t.stop)
+        exc = RuntimeError(
+            "Binance error -9000: Please ensure your account "
+            "has enough USDT.")
+        t._entry_error("entry BTC15: %s" % exc, exc, "live")
+        self.assertEqual(t.last_error, "")  # Live OFF: no toast
+        errs = [e["error"] for e in t.health()["last_errors"]]
+        self.assertTrue(any("BTC15" in e for e in errs))
+        # Stale Live error clears when Live is stopped.
+        t.last_error = "Live entry BTC15: enough USDT"
+        t.stop_mode("live")
+        self.assertEqual(t.last_error, "")
