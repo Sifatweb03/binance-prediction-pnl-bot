@@ -315,7 +315,7 @@ border-radius:26px 26px 0 0;padding:14px 22px calc(30px + env(safe-area-inset-bo
 #sheet .grab{width:44px;height:5px;border-radius:99px;background:rgba(128,128,128,.45);
 margin:0 auto 18px}
 /* responsive guard: no horizontal overflow / clipped left edge */
-html,body{width:100%;max-width:100%;overflow-x:hidden}
+html,body{width:100%;max-width:100%;overflow-x:hidden;overflow-anchor:none}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 img,svg,canvas,video{max-width:100%}
 main,header,.hero,.pair,.pair-card,.round-row,.hist-row,.stat{min-width:0;max-width:100%}
@@ -375,8 +375,8 @@ body.scrolled header{box-shadow:0 14px 30px rgba(0,0,0,.45)}
 .hero,.stat,.pair,.pair-card,.round-row,.hist-row,.switch-row{box-shadow:0 4px 14px rgba(0,0,0,.22),inset 0 1px 0 rgba(255,255,255,.06)}
 .view.show .stagger>*{animation-duration:.28s}
 .view.slide-l,.view.slide-r{animation-duration:.24s}
-.hist-row,.round-row,.pair-card{content-visibility:auto;contain-intrinsic-size:auto 74px}
-img{content-visibility:auto}
+/* Jan1 stable scroll: content-visibility guessed 74px heights
+   for taller cards, so the page jumped while scrolling/refreshing. */
 
 /* Dec25 neon batch: static glow only, no extra animation loops (smooth) */
 /* 1 button border neon */
@@ -1013,6 +1013,8 @@ function toast(msg, kind) {
   if (!kind) playSound("toast");
 }
 function countUp(el, from, to, fmt, dur) {
+  if (el._countTo === to) { el.innerHTML = fmt(to); return; }
+  el._countTo = to;
   dur = reduced ? 0 : (dur || 800);
   if (!dur) { el.innerHTML = fmt(to); return; }
   const t0 = performance.now();
@@ -1537,6 +1539,13 @@ function editingNow() {
   return !!((a && /INPUT|SELECT|TEXTAREA/.test(a.tagName))
     || $("sheet").classList.contains("show"));
 }
+// Stable scroll (Jan 1): only touch a section when its HTML really
+// changed, so the 3s refresh does not rebuild (and shift) the page
+// under Sifat's finger. Countdowns still tick separately.
+function setHtml(el, html) {
+  if (!el || el._stableHtml === html) return false;
+  el._stableHtml = html; el.innerHTML = html; return true;
+}
 let lastRoundId = null; let botDataMode=(viewMode==="live"?"real":"demo"),botDataTouched=true;
 function tickCountdowns() {
   document.querySelectorAll("[data-countdown]").forEach(el => {
@@ -1686,16 +1695,16 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
   $("botTotal").className = "total " + (total >= 0 ? "green" : "red");
   countUp($("botTotal"), 0, total,
     v => (v > 0 ? "+" : "") + v.toFixed(2) + " <small>USDT</small>", 650);
-  $("botMeta").innerHTML = "<b>Bot PnL (" + (live ? "live" : "demo")
+  setHtml($("botMeta"), "<b>Bot PnL (" + (live ? "live" : "demo")
     + ")</b> · " + bp.wins + "W/" + bp.losses + "L · " + bp.rounds
     + " rounds" + (live ? "<br>Live balance <b>$" + Number(st.live_balance||50).toFixed(2) + "</b> · separate from Prediction PnL"
       : "<br>Demo balance <b>$" + st.paper_balance.toFixed(2)
-        + "</b> · separate from Prediction PnL");
-  $("botGrid").innerHTML = [["Today", bp.windows.today],
+        + "</b> · separate from Prediction PnL"));
+  setHtml($("botGrid"), [["Today", bp.windows.today],
       ["Yesterday", bp.windows.yesterday || 0],
       ["7 days", bp.windows["7d"]], ["30 days", bp.windows["30d"]],
       ["All time", bp.windows.all]].map(([lb, v]) =>
-    statCard("Bot PnL · " + lb, money(v), "", v >= 0 ? "green" : "red")).join("");
+    statCard("Bot PnL · " + lb, money(v), "", v >= 0 ? "green" : "red")).join(""));
   const running = st.running_modes || [];
   $("btnPaper").textContent = running.includes("paper")
     ? "⏹ Stop Demo" : "▶ Start Demo";
@@ -1703,7 +1712,7 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
     : running.includes("live") ? "⏹ Stop Live" : "🔴 Live";
   const open = (st.open_trades || []).filter(
     r => live ? r.mode === "live" : r.mode !== "live");
-  $("openTrades").innerHTML = open.length ? open.map(r => {
+  setHtml($("openTrades"), open.length ? open.map(r => {
     const dir = r.direction === "UP" ? "Up" : "Down";
     const state = r.display_label
       ? escapeHtml(r.display_label)
@@ -1727,9 +1736,22 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
         : '')
       + '<br><span class="ct" data-countdown="'
       + r.settle_at_ms + '"></span></span></div>';
-  }).join("") : '<div class="empty"><span class="eic">💤</span>No open trade</div>';
-  tickCountdowns(); renderAnalytics(st,botDataMode==="real"); renderObservation(st);
+  }).join("") : '<div class="empty"><span class="eic">💤</span>No open trade</div>');
+  tickCountdowns(); renderAnalytics(st,botDataMode==="real");
+  if (view === "observation") renderObservation(st);
   const box = $("botPairs");
+  // Skip the pair-card rebuild entirely when nothing on the cards
+  // changed (Jan 1 stable scroll): rebuilding every 3s shifted the
+  // page. When it does change, build off-DOM and swap atomically so
+  // the page height never collapses mid-render.
+  const _pairSig = JSON.stringify([live,
+    (st.pairs_on_by_mode || {}), st.pair_stakes,
+    live ? st.run_state_live : st.run_state_paper,
+    Object.fromEntries(Object.entries(st.pair_settings || {})
+      .map(([k, v]) => [k, !!(v && v.custom)]))]);
+  if (box._pairSig !== _pairSig) {
+  box._pairSig = _pairSig;
+  const _frag = document.createDocumentFragment();
   // Keep unsaved stake edits across a rebuild (Jan 1 stable fix).
   const _dirty = {};
   box.querySelectorAll("[data-stake1]").forEach(a => {
@@ -1738,12 +1760,11 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
     if (a.value !== a.dataset.orig || b.value !== b.dataset.orig)
       _dirty[k] = [a.value, b.value];
   });
-  box.innerHTML = "";
   BOT_PAIR_GROUPS.forEach(([groupLabel, keys]) => {
     const head = document.createElement("div");
     head.className = "pair-group";
     head.textContent = groupLabel;
-    box.appendChild(head);
+    _frag.appendChild(head);
     const pairOnMap = ((st.pairs_on_by_mode || {})[live ? "live" : "paper"]) || st.pairs_on;
     keys.forEach(k => {
       if (!(k in pairOnMap)) return;
@@ -1813,10 +1834,12 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
             + " · max loss $" + (s1 + s2).toFixed(2), "ok");
         } catch (e) { toast(e.message, "error"); }
       };
-      box.appendChild(card);
+      _frag.appendChild(card);
     });
   });
-  $("botPairPnl").innerHTML = Object.keys(BOT_PAIRS)
+  box.replaceChildren(_frag);
+  }
+  setHtml($("botPairPnl"), Object.keys(BOT_PAIRS)
     .filter(k => bp.per_pair[k])
     .map(k => {
       const p = bp.per_pair[k];
@@ -1824,9 +1847,9 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
         + p.wins + "W/" + p.losses + 'L · ' + p.rounds + ' rounds</span>'
         + '<span class="amt ' + (p.pnl >= 0 ? "green" : "red") + '">= '
         + money(p.pnl) + '</span></div>';
-    }).join("");
+    }).join(""));
   const _rr=st.recent_rounds.filter(r=>live?r.mode==="live":r.mode!=="live");
-  $("botRounds").innerHTML = _rr.length
+  setHtml($("botRounds"), _rr.length
     ? _rr.map(r =>
         '<div class="round-row"><span>' + (r.pnl > 0 ? "🟢" : r.pnl < 0 ? "🔴" : "⚪")
         + " " + pairNameHtml(BOT_PAIRS[r.pair]||r.label||r.pair) + " " + r.direction + " " + r.result
@@ -1837,7 +1860,7 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
         + '</span>'
         + '<span class="amt ' + (r.pnl >= 0 ? "green" : "red") + '">'
         + money(r.pnl) + "</span></div>").join("")
-    : '<div class="empty"><span class="eic">🤖</span>No bot rounds yet. Start Demo to begin.</div>';
+    : '<div class="empty"><span class="eic">🤖</span>No bot rounds yet. Start Demo to begin.</div>');
   const _e=st.last_error||"",_r=st.running_modes||[];
   const _offErr=_e.startsWith("Live ")&&!_r.includes("live")||_e.startsWith("Demo ")&&!_r.includes("paper");
   if (st.last_error && !_offErr && st.last_error !== window._lastErrToast) {
@@ -1846,6 +1869,9 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
   }
   if (!st.last_error) window._lastErrToast = "";
   if (Math.abs(window.scrollY - _sy) > 2) window.scrollTo(0, _sy);
+  requestAnimationFrame(() => {
+    if (Math.abs(window.scrollY - _sy) > 2) window.scrollTo(0, _sy);
+  });
 }
 async function botAction(path, body, okMsg, soundName) {
   haptic("medium");

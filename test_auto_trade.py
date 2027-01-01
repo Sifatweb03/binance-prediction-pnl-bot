@@ -3299,7 +3299,7 @@ class GzipResponsiveSanityRetryTest(unittest.TestCase):
                                  "gzip")
             html = gz.decompress(body).decode()
             # 40200: password gate + Dec31 note batch
-            self.assertLess(len(body), 40600)  # +stable stake edit Jan 1
+            self.assertLess(len(body), 40800)  # +stable scroll Jan 1
             for needle in ("overflow-x:hidden", "max-width:400px",
                            "overflow-wrap:anywhere",
                            "text-size-adjust:100%"):
@@ -7049,3 +7049,26 @@ class PairDetailDrawdownTest(unittest.TestCase):
             html = f.read()
         self.assertIn('statCard("DRAWDOWN"', html)
         self.assertIn("p.drawdown", html)
+
+
+class StableScrollRefreshTest(unittest.TestCase):
+    def test_refresh_does_not_rebuild_or_shift_page(self):
+        with open("webapp.html", encoding="utf-8") as f:
+            html = f.read()
+        # No guessed-height content-visibility, no scroll anchoring.
+        self.assertNotIn("content-visibility:auto", html)
+        self.assertIn("overflow-anchor:none", html)
+        # Unchanged sections are not rewritten on the 3s refresh.
+        self.assertIn("function setHtml(el, html)", html)
+        self.assertIn("el._stableHtml === html", html)
+        for sec in ('setHtml($("botGrid")', 'setHtml($("openTrades")',
+                    'setHtml($("botPairPnl")', 'setHtml($("botRounds")'):
+            self.assertIn(sec, html)
+        # Pair cards: skipped when unchanged, atomic swap otherwise
+        # (never emptied in place, which collapsed page height).
+        self.assertIn("box._pairSig !== _pairSig", html)
+        self.assertIn("box.replaceChildren(_frag)", html)
+        self.assertNotIn('const _dirty = {};\n  box.innerHTML', html)
+        # Observation (hidden) is not rebuilt while on Bot tab.
+        self.assertIn('if (view === "observation") renderObservation(st);',
+                      html)
