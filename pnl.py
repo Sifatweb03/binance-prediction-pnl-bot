@@ -299,6 +299,23 @@ def chart_buckets(in_range, range_key, period_start_ms, now_ms):
     return buckets
 
 
+def pair_drawdown(events):
+    """Max peak-to-trough fall of cumulative settled profit.
+
+    events: (settled_ms, pnl) for ONE pair inside the selected
+    timeframe, pnl after fees (the sheet's own basis). Sorted
+    chronologically here; cumulative profit starts at 0 at the
+    timeframe start, the same convention as compute_risk and the
+    Observation Drawdown-by-pair. Empty / all-win -> Decimal(0).
+    """
+    cum = peak = max_dd = Decimal(0)
+    for _settled_ms, pnl in sorted(events, key=lambda e: e[0]):
+        cum += pnl
+        peak = max(peak, cum)
+        max_dd = max(max_dd, peak - cum)
+    return max_dd
+
+
 def available_pairs(positions):
     """All pair names in history, sorted by all-time pnl (for bot buttons)."""
     return [p["name"] for p in aggregate(positions, "all")["pairs"]]
@@ -324,7 +341,11 @@ def aggregate(positions, range_key, now_ms=None, pair=None):
     period_end = min(end_excl - 1, now_ms) if end_excl else now_ms
     pairs = defaultdict(lambda: {"pnl": Decimal(0), "cost": Decimal(0),
                                   "claim": Decimal(0),
+                                  "drawdown": Decimal(0),
                                   "wins": 0, "losses": 0, "count": 0})
+    # Per-pair settled events in this timeframe only, for the
+    # pair-detail Drawdown (same rows/basis as pnl/cost/claim).
+    pair_events = defaultdict(list)
     total = cost = claim = Decimal(0)
     wins = losses = count = 0
     for p in positions:
@@ -334,6 +355,8 @@ def aggregate(positions, range_key, now_ms=None, pair=None):
         name = p.get("pair_label") or pair_name(p["title"], p.get("market_title", ""))
         if pair is not None and name != pair:
             continue
+        pair_events[name].append(
+            (p["settled_ms"] or period_end, p["pnl"]))
         row = pairs[name]
         row["pnl"] += p["pnl"]; row["cost"] += p["cost"]; row["count"] += 1
         row["claim"] += p.get("claim") or Decimal(0)
@@ -343,6 +366,8 @@ def aggregate(positions, range_key, now_ms=None, pair=None):
             row["wins"] += 1; wins += 1
         elif p["pnl"] < 0:
             row["losses"] += 1; losses += 1
+    for name, events in pair_events.items():
+        pairs[name]["drawdown"] = pair_drawdown(events)
     pair_rows = [{"name": k, **v} for k, v in pairs.items()]
     pair_rows.sort(key=lambda r: r["pnl"], reverse=True)
     # Cumulative PnL time series for the card chart + period bounds.
@@ -388,12 +413,16 @@ def _period_summary(rows, period_start_ms, period_end_ms, label,
                     date_str):
     """Card-compatible all-pairs summary over pre-filtered rows."""
     pairs = defaultdict(lambda: {"pnl": Decimal(0), "cost": Decimal(0),
-                                  "claim": Decimal(0), "wins": 0,
+                                  "claim": Decimal(0),
+                                  "drawdown": Decimal(0), "wins": 0,
                                   "losses": 0, "count": 0})
+    pair_events = defaultdict(list)
     total = cost = claim = Decimal(0)
     wins = losses = 0
     for p in rows:
         name = p.get("pair_label") or pair_name(p["title"], p.get("market_title", ""))
+        pair_events[name].append(
+            (p.get("settled_ms") or period_end_ms, p["pnl"]))
         r = pairs[name]
         r["pnl"] += p["pnl"]; r["cost"] += p["cost"]; r["count"] += 1
         r["claim"] += p.get("claim") or Decimal(0)
@@ -403,6 +432,8 @@ def _period_summary(rows, period_start_ms, period_end_ms, label,
             r["wins"] += 1; wins += 1
         elif p["pnl"] < 0:
             r["losses"] += 1; losses += 1
+    for name, events in pair_events.items():
+        pairs[name]["drawdown"] = pair_drawdown(events)
     pair_rows = [{"name": k, **v} for k, v in pairs.items()]
     pair_rows.sort(key=lambda r: r["pnl"], reverse=True)
     return {"range": "1d", "label": label, "pair": None,

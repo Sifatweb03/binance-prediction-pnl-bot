@@ -148,11 +148,13 @@ def _summary_json(summary, pairs_all, breakdown=None):
         "count": summary["count"],
         "pairs": [{"name": p["name"], "pnl": float(p["pnl"]),
                    "cost": float(p["cost"]), "claim": float(p["claim"]),
+                   "drawdown": float(p.get("drawdown") or 0),
                    "wins": p["wins"], "losses": p["losses"],
                    "count": p["count"]} for p in summary["pairs"]],
         "available_pairs": pairs_all,
         "breakdown": [{"name": p["name"], "pnl": float(p["pnl"]),
                        "cost": float(p["cost"]), "claim": float(p["claim"]),
+                       "drawdown": float(p.get("drawdown") or 0),
                        "wins": p["wins"], "losses": p["losses"],
                        "count": p["count"]}
                       for p in (breakdown or summary["pairs"])],

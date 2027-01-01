@@ -1409,6 +1409,8 @@ function openSheet(p) {
     + statCard("Win / Loss", p.wins + "W / " + p.losses + "L", p.count + " trades")
     + statCard("Cost", "$" + p.cost.toFixed(2), "")
     + statCard("Claim", "$" + p.claim.toFixed(2), "")
+    + statCard("DRAWDOWN", money(-p.drawdown || 0), "",
+               p.drawdown ? "red" : "green")
     + "</div>"
     + (pnlMode === "demo" ? "" : '<button class="big-btn" id="sheetCard">📸 PnL Card (All Pairs)</button>');
   $("sheet").classList.add("show");
@@ -1526,6 +1528,15 @@ async function loadBot() {
   try { renderBot(await botApi("/api/auto/status")); }
   catch (e) { toast(e.message, "error"); }
 }
+// Stable editing (Jan 1): the 3s auto-refresh rebuilds the pair
+// cards, which destroyed the focused stake input (keyboard closed,
+// page jumped). Pause refresh while any field is being edited or
+// the Advance sheet is open; countdowns keep ticking.
+function editingNow() {
+  const a = document.activeElement;
+  return !!((a && /INPUT|SELECT|TEXTAREA/.test(a.tagName))
+    || $("sheet").classList.contains("show"));
+}
 let lastRoundId = null; let botDataMode=(viewMode==="live"?"real":"demo"),botDataTouched=true;
 function tickCountdowns() {
   document.querySelectorAll("[data-countdown]").forEach(el => {
@@ -1640,6 +1651,7 @@ function openPairSettings(k) {
 function flashHero(c){const h=document.querySelector("#view-bot .hero");if(!h)return;h.classList.remove("flash-win","flash-loss");void h.offsetWidth;h.classList.add(c);}
 function tradeTime(ms){if(!ms)return "";const t=typeof ms==="number"?ms:Date.parse(ms);return isNaN(t)?"":new Intl.DateTimeFormat("en-US",{timeZone:"Asia/Dhaka",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}).format(t);}
 function renderBot(st) {
+  const _sy = window.scrollY;
   botState = st;
   if (st.settings) {
     appSettings = Object.assign({}, appSettings, st.settings);
@@ -1718,6 +1730,14 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
   }).join("") : '<div class="empty"><span class="eic">💤</span>No open trade</div>';
   tickCountdowns(); renderAnalytics(st,botDataMode==="real"); renderObservation(st);
   const box = $("botPairs");
+  // Keep unsaved stake edits across a rebuild (Jan 1 stable fix).
+  const _dirty = {};
+  box.querySelectorAll("[data-stake1]").forEach(a => {
+    const k = a.dataset.stake1;
+    const b = box.querySelector('[data-stake2="' + k + '"]');
+    if (a.value !== a.dataset.orig || b.value !== b.dataset.orig)
+      _dirty[k] = [a.value, b.value];
+  });
   box.innerHTML = "";
   BOT_PAIR_GROUPS.forEach(([groupLabel, keys]) => {
     const head = document.createElement("div");
@@ -1746,10 +1766,12 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
         + (on ? " on" : "") + '"></span></div>' + runHtml
         + '<div class="stake-row"><label>Step 1 $</label>'
         + '<input type="number" inputmode="decimal" min="0.5" max="5" '
-        + 'step="0.5" value="' + stakes.step1 + '" data-stake1="' + k + '">'
+        + 'step="0.5" value="' + stakes.step1 + '" data-orig="'
+        + stakes.step1 + '" data-stake1="' + k + '">'
         + '<label>Step 2 $</label>'
         + '<input type="number" inputmode="decimal" min="0.5" max="10" '
-        + 'step="0.5" value="' + stakes.step2 + '" data-stake2="' + k + '">'
+        + 'step="0.5" value="' + stakes.step2 + '" data-orig="'
+        + stakes.step2 + '" data-stake2="' + k + '">'
         + '<button class="stake-save" data-stakesave="' + k + '">Save</button>'
         + '<span class="maxloss">max loss $'
         + Number(stakes.max_loss).toFixed(2) + '</span></div>'
@@ -1758,6 +1780,10 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
         + ((st.pair_settings && st.pair_settings[k]
             && st.pair_settings[k].custom) ? " · Custom" : "")
         + '</button>';
+      if (_dirty[k]) {
+        card.querySelector("[data-stake1]").value = _dirty[k][0];
+        card.querySelector("[data-stake2]").value = _dirty[k][1];
+      }
       let _lp;card.addEventListener("pointerdown",()=>{_lp=setTimeout(()=>{haptic("medium");openPairSettings(k);},550)});card.addEventListener("pointerup",()=>clearTimeout(_lp));card.addEventListener("pointerleave",()=>clearTimeout(_lp));
       card.querySelector(".top").onclick = async () => {
         haptic("light");
@@ -1819,6 +1845,7 @@ document.querySelectorAll("#botDataModes button").forEach(b=>b.classList.toggle(
     toast("⚠️ " + st.last_error, "error");
   }
   if (!st.last_error) window._lastErrToast = "";
+  if (Math.abs(window.scrollY - _sy) > 2) window.scrollTo(0, _sy);
 }
 async function botAction(path, body, okMsg, soundName) {
   haptic("medium");
@@ -1881,7 +1908,7 @@ $("btnLiveBalance").onclick = () => {
   botAction("/api/auto/live-balance", {amount},
     "Live balance updated");
 };
-setInterval(() => { if ((view === "bot" || view === "observation") && botState && ((botState.open_trades||[]).length || (botState.running_modes||[]).length)) loadBot(); }, 3000);
+setInterval(() => { if (!editingNow() && (view === "bot" || view === "observation") && botState && ((botState.open_trades||[]).length || (botState.running_modes||[]).length)) loadBot(); }, 3000);
 
 
 /* ---------- Stats + Calendar + Settings ---------- */

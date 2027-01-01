@@ -3299,7 +3299,7 @@ class GzipResponsiveSanityRetryTest(unittest.TestCase):
                                  "gzip")
             html = gz.decompress(body).decode()
             # 40200: password gate + Dec31 note batch
-            self.assertLess(len(body), 40250)  # +focus polish Jan 1
+            self.assertLess(len(body), 40600)  # +stable stake edit Jan 1
             for needle in ("overflow-x:hidden", "max-width:400px",
                            "overflow-wrap:anywhere",
                            "text-size-adjust:100%"):
@@ -6847,6 +6847,14 @@ class NoteBatch20261230Test(unittest.TestCase):
         self.assertNotIn('data-view="settings"', nav)
         # OFF-mode error never toasts in the app
         self.assertIn("_offErr", html)
+        # Stable stake editing (Jan 1): 3s refresh pauses while a
+        # field is focused / Advance sheet open, unsaved stake
+        # values survive a rebuild, scroll position is kept.
+        self.assertIn("function editingNow()", html)
+        self.assertIn("if (!editingNow() && (view ===", html)
+        self.assertIn("data-orig=", html)
+        self.assertIn("_dirty[k]", html)
+        self.assertIn("window.scrollTo(0, _sy)", html)
 
     def test_off_mode_entry_error_no_toast(self):
         t = make_trader()
@@ -6937,3 +6945,107 @@ class TradeVaultSyncTest(unittest.TestCase):
              botmod.AUTO.trade_vault_sync_notified) = orig
 
 
+class PairDetailDrawdownTest(unittest.TestCase):
+    """Sifat 2027-01-01 01:27: Drawdown in the Profit-by-pair
+    detail sheet, following the selected timeframe."""
+
+    def _pos(self, settled, pnl, label="BTC 5m N=4"):
+        from decimal import Decimal
+        return {"title": label, "market_title": "",
+                "pair_label": label, "settled_ms": settled,
+                "pnl": Decimal(pnl), "cost": Decimal(1),
+                "claim": Decimal(1)}
+
+    def _ms(self, y, mo, d, h, mi=0):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        return int(datetime(y, mo, d, h, mi,
+                            tzinfo=ZoneInfo("Asia/Dhaka"))
+                   .timestamp() * 1000)
+
+    def _dd(self, summary, name="BTC 5m N=4"):
+        rows = {p["name"]: p for p in summary["pairs"]}
+        return rows[name]["drawdown"]
+
+    def test_peak_to_trough_known_sequence_chronological(self):
+        from decimal import Decimal
+        from pnl import aggregate
+        base = self._ms(2026, 12, 31, 10)
+        # Chronological cum: 3, 2, -0.5, 3.5, 2.5 -> peak 3,
+        # trough -0.5, max Drawdown 3.5. Input shuffled on
+        # purpose: settled_ms order must win, not list order.
+        seq = [(0, "3"), (1, "-1"), (2, "-2.5"), (3, "4"),
+               (4, "-1")]
+        positions = [self._pos(base + i * 3600_000, pnl)
+                     for i, pnl in (seq[2], seq[4], seq[0],
+                                    seq[3], seq[1])]
+        # Another pair's losses never enter this pair's curve.
+        positions.append(self._pos(base, "-9", "ETH 5m N=7"))
+        out = aggregate(positions, "yesterday",
+                        now_ms=self._ms(2027, 1, 1, 1, 27))
+        self.assertEqual(self._dd(out), Decimal("3.5"))
+        self.assertEqual(self._dd(out, "ETH 5m N=7"),
+                         Decimal("9"))
+
+    def test_drawdown_follows_selected_timeframe(self):
+        from decimal import Decimal
+        from pnl import aggregate
+        positions = [
+            self._pos(self._ms(2026, 12, 31, 10), "5"),
+            self._pos(self._ms(2026, 12, 31, 11), "-4"),
+            self._pos(self._ms(2027, 1, 1, 0, 30), "-1"),
+            self._pos(self._ms(2027, 1, 1, 1), "2"),
+        ]
+        now = self._ms(2027, 1, 1, 1, 27)
+        # Yesterday cum 5 -> 1: DD 4. Today cum -1 -> 1: DD 1.
+        # Last 7 days cum 5 -> 1 -> 0 -> 2: DD 5.
+        self.assertEqual(
+            self._dd(aggregate(positions, "yesterday",
+                               now_ms=now)), Decimal("4"))
+        self.assertEqual(
+            self._dd(aggregate(positions, "1d", now_ms=now)),
+            Decimal("1"))
+        self.assertEqual(
+            self._dd(aggregate(positions, "7d", now_ms=now)),
+            Decimal("5"))
+
+    def test_all_win_empty_and_single_trade(self):
+        from decimal import Decimal
+        from pnl import aggregate, pair_drawdown
+        now = self._ms(2027, 1, 1, 1, 27)
+        wins = [self._pos(self._ms(2027, 1, 1, 0, 10), "1"),
+                self._pos(self._ms(2027, 1, 1, 0, 20), "2")]
+        self.assertEqual(
+            self._dd(aggregate(wins, "1d", now_ms=now)),
+            Decimal("0"))
+        self.assertEqual(pair_drawdown([]), Decimal("0"))
+        self.assertEqual(
+            aggregate([], "1d", now_ms=now)["pairs"], [])
+        single_win = [self._pos(self._ms(2027, 1, 1, 0, 10),
+                                "1.5")]
+        self.assertEqual(
+            self._dd(aggregate(single_win, "1d", now_ms=now)),
+            Decimal("0"))
+        # Cumulative starts at 0 (same convention as
+        # compute_risk / Observation Drawdown by pair), so a
+        # single losing trade is a Drawdown of its loss.
+        single_loss = [self._pos(self._ms(2027, 1, 1, 0, 10),
+                                 "-2")]
+        self.assertEqual(
+            self._dd(aggregate(single_loss, "1d", now_ms=now)),
+            Decimal("2"))
+
+    def test_sheet_json_and_ui_carry_drawdown(self):
+        from pnl import aggregate
+        from webapp import _summary_json
+        now = self._ms(2027, 1, 1, 1, 27)
+        positions = [self._pos(self._ms(2026, 12, 31, 10), "5"),
+                     self._pos(self._ms(2026, 12, 31, 11), "-4")]
+        summary = aggregate(positions, "yesterday", now_ms=now)
+        out = _summary_json(summary, [], summary["pairs"])
+        self.assertEqual(out["breakdown"][0]["drawdown"], 4.0)
+        self.assertEqual(out["pairs"][0]["drawdown"], 4.0)
+        with open("webapp.html", encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn('statCard("DRAWDOWN"', html)
+        self.assertIn("p.drawdown", html)
